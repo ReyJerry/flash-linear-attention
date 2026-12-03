@@ -763,6 +763,11 @@ class _StateMoERecurrentFunction(torch.autograd.Function):
             dfinal = torch.zeros(B, H, E, K, V, device=q.device, dtype=torch.float32) if dfinal is None else dfinal.contiguous()
         else:
             dfinal = torch.empty(0, device=q.device, dtype=torch.float32)
+        upstream_scale = do.float().abs().amax().detach().clamp_min(1.0)
+        if ctx.output_final_state:
+            upstream_scale = torch.maximum(upstream_scale, dfinal.float().abs().amax().detach()).clamp_min(1.0)
+        do_kernel = (do.float() / upstream_scale).to(v.dtype).contiguous()
+        dfinal_kernel = (dfinal.float() / upstream_scale).contiguous() if ctx.output_final_state else dfinal
         NV = triton.cdiv(V, 16)
         dq_read = torch.zeros(B, T, H, Kr, NV, K, device=q.device, dtype=torch.float32)
         dread_weight = torch.zeros(B, T, Kr, device=q.device, dtype=torch.float32)
@@ -775,7 +780,7 @@ class _StateMoERecurrentFunction(torch.autograd.Function):
         _state_moe_compact_bwd_kernel[grid](
             q, k, v, g, beta,
             write_tokens, write_offsets, read_tokens, read_slots, read_offsets,
-            write_updates, read_weight, do, dfinal, final_state,
+            write_updates, read_weight, do_kernel, dfinal_kernel, final_state,
             dq_read, dread_weight, dk, dv, dg, dbeta, dinitial,
             B, T, H, E, K, V, Kr,
             K ** -0.5 if ctx.scale is None else ctx.scale,
@@ -790,13 +795,13 @@ class _StateMoERecurrentFunction(torch.autograd.Function):
             read_slots.stride(0), read_slots.stride(1),
             read_offsets.stride(0), read_offsets.stride(1),
             write_updates.stride(0), write_updates.stride(1), write_updates.stride(2), write_updates.stride(3),
-            do.stride(0), do.stride(1), do.stride(2), do.stride(3),
+            do_kernel.stride(0), do_kernel.stride(1), do_kernel.stride(2), do_kernel.stride(3),
             read_weight.stride(0), read_weight.stride(1), read_weight.stride(2),
-            dfinal.stride(0) if ctx.output_final_state else 0,
-            dfinal.stride(1) if ctx.output_final_state else 0,
-            dfinal.stride(2) if ctx.output_final_state else 0,
-            dfinal.stride(3) if ctx.output_final_state else 0,
-            dfinal.stride(4) if ctx.output_final_state else 0,
+            dfinal_kernel.stride(0) if ctx.output_final_state else 0,
+            dfinal_kernel.stride(1) if ctx.output_final_state else 0,
+            dfinal_kernel.stride(2) if ctx.output_final_state else 0,
+            dfinal_kernel.stride(3) if ctx.output_final_state else 0,
+            dfinal_kernel.stride(4) if ctx.output_final_state else 0,
             final_state.stride(0), final_state.stride(1), final_state.stride(2), final_state.stride(3), final_state.stride(4),
             dq_read.stride(0), dq_read.stride(1), dq_read.stride(2), dq_read.stride(3), dq_read.stride(4), dq_read.stride(5),
             dread_weight.stride(0), dread_weight.stride(1), dread_weight.stride(2),
@@ -816,13 +821,13 @@ class _StateMoERecurrentFunction(torch.autograd.Function):
             num_warps=4,
             num_stages=2,
         )
-        dq = dq_read.sum(dim=4).sum(dim=3).to(q.dtype)
-        dk = dk.sum(dim=3).to(k.dtype)
-        dv = dv.to(v.dtype)
-        dg = dg.sum(dim=3).to(g.dtype)
-        dbeta = dbeta.sum(dim=3).to(beta.dtype)
-        dread = dread_weight.to(read_weight.dtype)
-        dinitial = dinitial.to(initial_saved.dtype) if ctx.has_initial_state else None
+        dq = (dq_read.sum(dim=4).sum(dim=3) * upstream_scale).to(q.dtype)
+        dk = (dk.sum(dim=3) * upstream_scale).to(k.dtype)
+        dv = (dv * upstream_scale).to(v.dtype)
+        dg = (dg.sum(dim=3) * upstream_scale).to(g.dtype)
+        dbeta = (dbeta.sum(dim=3) * upstream_scale).to(beta.dtype)
+        dread = (dread_weight * upstream_scale).to(read_weight.dtype)
+        dinitial = (dinitial * upstream_scale).to(initial_saved.dtype) if ctx.has_initial_state else None
         return dq, dk, dv, dg, dbeta, None, None, dread, None, dinitial, None, None
 
 

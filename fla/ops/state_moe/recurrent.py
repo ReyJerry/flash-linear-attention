@@ -164,6 +164,7 @@ def _state_moe_compact_fwd_kernel(
     read_tokens_ptr,
     read_slots_ptr,
     read_offsets_ptr,
+    write_update_ptr,
     read_value_ptr,
     initial_state_ptr,
     final_state_ptr,
@@ -200,6 +201,10 @@ def _state_moe_compact_fwd_kernel(
     stride_read_slots_t,
     stride_read_offsets_b,
     stride_read_offsets_e,
+    stride_write_update_b,
+    stride_write_update_h,
+    stride_write_update_t,
+    stride_write_update_v,
     stride_read_value_b,
     stride_read_value_t,
     stride_read_value_h,
@@ -280,6 +285,13 @@ def _state_moe_compact_fwd_kernel(
         state = tl.where(is_write, updated_state, state)
 
         read_value = tl.sum(state * q[:, None], axis=0)
+        write_update_offsets = (
+            batch * stride_write_update_b
+            + head * stride_write_update_h
+            + token * stride_write_update_t
+            + offsets_v * stride_write_update_v
+        )
+        tl.store(write_update_ptr + write_update_offsets, update, mask=mask_v & is_write)
         read_slot = tl.load(
             read_slots_ptr + batch * stride_read_slots_b + read_pos * stride_read_slots_t,
             mask=is_read,
@@ -298,6 +310,242 @@ def _state_moe_compact_fwd_kernel(
 
     if STORE_FINAL_STATE:
         tl.store(final_state_ptr + state_offsets, state, mask=mask_k[:, None] & mask_v[None, :])
+
+
+@triton.jit
+def _state_moe_compact_bwd_kernel(
+    q_ptr,
+    k_ptr,
+    v_ptr,
+    g_ptr,
+    beta_ptr,
+    write_tokens_ptr,
+    write_offsets_ptr,
+    read_tokens_ptr,
+    read_slots_ptr,
+    read_offsets_ptr,
+    write_update_ptr,
+    read_weight_ptr,
+    do_ptr,
+    dfinal_ptr,
+    final_state_ptr,
+    dq_read_ptr,
+    dread_weight_ptr,
+    dk_ptr,
+    dv_ptr,
+    dg_ptr,
+    dbeta_ptr,
+    dinitial_ptr,
+    B,
+    T,
+    H,
+    E,
+    K,
+    V,
+    KR,
+    scale,
+    stride_q_b,
+    stride_q_t,
+    stride_q_h,
+    stride_k_b,
+    stride_k_t,
+    stride_k_h,
+    stride_v_b,
+    stride_v_t,
+    stride_v_h,
+    stride_g_b,
+    stride_g_t,
+    stride_g_h,
+    stride_beta_b,
+    stride_beta_t,
+    stride_beta_h,
+    stride_write_tokens_b,
+    stride_write_tokens_t,
+    stride_write_offsets_b,
+    stride_write_offsets_e,
+    stride_read_tokens_b,
+    stride_read_tokens_t,
+    stride_read_slots_b,
+    stride_read_slots_t,
+    stride_read_offsets_b,
+    stride_read_offsets_e,
+    stride_write_update_b,
+    stride_write_update_h,
+    stride_write_update_t,
+    stride_write_update_v,
+    stride_do_b,
+    stride_do_t,
+    stride_do_h,
+    stride_do_v,
+    stride_weight_b,
+    stride_weight_t,
+    stride_weight_r,
+    stride_dfinal_b,
+    stride_dfinal_h,
+    stride_dfinal_e,
+    stride_dfinal_k,
+    stride_dfinal_v,
+    stride_final_state_b,
+    stride_final_state_h,
+    stride_final_state_e,
+    stride_final_state_k,
+    stride_final_state_v,
+    stride_dq_read_b,
+    stride_dq_read_t,
+    stride_dq_read_h,
+    stride_dq_read_r,
+    stride_dq_read_k,
+    stride_dread_weight_b,
+    stride_dread_weight_t,
+    stride_dread_weight_r,
+    stride_dk_b,
+    stride_dk_t,
+    stride_dk_h,
+    stride_dk_k,
+    stride_dv_b,
+    stride_dv_t,
+    stride_dv_h,
+    stride_dv_v,
+    stride_dg_b,
+    stride_dg_t,
+    stride_dg_h,
+    stride_dbeta_b,
+    stride_dbeta_t,
+    stride_dbeta_h,
+    stride_dinitial_b,
+    stride_dinitial_h,
+    stride_dinitial_e,
+    stride_dinitial_k,
+    stride_dinitial_v,
+    HAS_FINAL_GRAD: tl.constexpr,
+    STORE_INITIAL_GRAD: tl.constexpr,
+    BK: tl.constexpr,
+    BV: tl.constexpr,
+):
+    pid = tl.program_id(0)
+    num_v_tiles = tl.cdiv(V, BV)
+    tile_v = pid % num_v_tiles
+    expert_head = pid // num_v_tiles
+    expert = expert_head % E
+    head_batch = expert_head // E
+    head = head_batch % H
+    batch = head_batch // H
+
+    offsets_k = tl.arange(0, BK)
+    offsets_v = tile_v * BV + tl.arange(0, BV)
+    mask_k = offsets_k < K
+    mask_v = offsets_v < V
+    state_offsets = (
+        batch * stride_final_state_b
+        + head * stride_final_state_h
+        + expert * stride_final_state_e
+        + offsets_k[:, None] * stride_final_state_k
+        + offsets_v[None, :] * stride_final_state_v
+    )
+    state = tl.load(final_state_ptr + state_offsets, mask=mask_k[:, None] & mask_v[None, :], other=0).to(tl.float32)
+    if HAS_FINAL_GRAD:
+        dstate = tl.load(dfinal_ptr + state_offsets, mask=mask_k[:, None] & mask_v[None, :], other=0).to(tl.float32)
+    else:
+        dstate = tl.zeros((BK, BV), dtype=tl.float32)
+
+    write_start = tl.load(write_offsets_ptr + batch * stride_write_offsets_b + expert * stride_write_offsets_e).to(tl.int64)
+    write_end = tl.load(write_offsets_ptr + batch * stride_write_offsets_b + (expert + 1) * stride_write_offsets_e).to(tl.int64)
+    read_start = tl.load(read_offsets_ptr + batch * stride_read_offsets_b + expert * stride_read_offsets_e).to(tl.int64)
+    read_end = tl.load(read_offsets_ptr + batch * stride_read_offsets_b + (expert + 1) * stride_read_offsets_e).to(tl.int64)
+    write_pos = write_end
+    read_pos = read_end
+    max_events = (write_end - write_start) + (read_end - read_start)
+
+    for _ in tl.range(0, max_events):
+        prev_write_pos = write_pos - 1
+        prev_read_pos = read_pos - 1
+        prev_write = tl.load(
+            write_tokens_ptr + batch * stride_write_tokens_b + prev_write_pos * stride_write_tokens_t,
+            mask=write_pos > write_start,
+            other=-1,
+        ).to(tl.int64)
+        prev_read = tl.load(
+            read_tokens_ptr + batch * stride_read_tokens_b + prev_read_pos * stride_read_tokens_t,
+            mask=read_pos > read_start,
+            other=-1,
+        ).to(tl.int64)
+        token = tl.maximum(prev_write, prev_read)
+        active = token >= 0
+        is_write = active & (prev_write == token)
+        is_read = active & (prev_read == token)
+        safe_token = tl.maximum(token, 0)
+
+        q_offsets = batch * stride_q_b + safe_token * stride_q_t + head * stride_q_h + offsets_k
+        k_offsets = batch * stride_k_b + safe_token * stride_k_t + head * stride_k_h + offsets_k
+        v_offsets = batch * stride_v_b + safe_token * stride_v_t + head * stride_v_h + offsets_v
+        q = tl.load(q_ptr + q_offsets, mask=mask_k, other=0).to(tl.float32) * scale
+        k = tl.load(k_ptr + k_offsets, mask=mask_k, other=0).to(tl.float32)
+        v = tl.load(v_ptr + v_offsets, mask=mask_v, other=0).to(tl.float32)
+
+        read_slot = tl.load(
+            read_slots_ptr + batch * stride_read_slots_b + prev_read_pos * stride_read_slots_t,
+            mask=is_read,
+            other=0,
+        ).to(tl.int64)
+        do_offsets = batch * stride_do_b + safe_token * stride_do_t + head * stride_do_h + offsets_v
+        do = tl.load(do_ptr + do_offsets, mask=mask_v, other=0).to(tl.float32)
+        read_weight = tl.load(
+            read_weight_ptr + batch * stride_weight_b + safe_token * stride_weight_t + read_slot * stride_weight_r,
+            mask=is_read,
+            other=0,
+        ).to(tl.float32)
+        read_value = tl.sum(state * q[:, None], axis=0)
+        d_read_value = do * read_weight
+        dq_part = tl.sum(state * d_read_value[None, :], axis=1) * scale
+        dstate += q[:, None] * d_read_value[None, :]
+        dq_offsets = (
+            batch * stride_dq_read_b
+            + safe_token * stride_dq_read_t
+            + head * stride_dq_read_h
+            + read_slot * stride_dq_read_r
+            + offsets_k * stride_dq_read_k
+        )
+        tl.atomic_add(dq_read_ptr + dq_offsets, dq_part, mask=mask_k & is_read)
+        dw = tl.sum(do * read_value, axis=0)
+        tl.store(
+            dread_weight_ptr + batch * stride_dread_weight_b + safe_token * stride_dread_weight_t + read_slot * stride_dread_weight_r,
+            dw,
+            mask=is_read,
+        )
+
+        update_offsets = (
+            batch * stride_write_update_b
+            + head * stride_write_update_h
+            + safe_token * stride_write_update_t
+            + offsets_v * stride_write_update_v
+        )
+        update = tl.load(write_update_ptr + update_offsets, mask=mask_v, other=0).to(tl.float32)
+        alpha = tl.exp(tl.load(g_ptr + batch * stride_g_b + safe_token * stride_g_t + head * stride_g_h).to(tl.float32))
+        beta = tl.load(beta_ptr + batch * stride_beta_b + safe_token * stride_beta_t + head * stride_beta_h).to(tl.float32)
+        previous_state = state - k[:, None] * update[None, :]
+        du = tl.sum(dstate * k[:, None], axis=0)
+        dprevious = dstate - beta * k[:, None] * du[None, :]
+        d_k = tl.sum(dstate * update[None, :], axis=1) - beta * tl.sum(previous_state * du[None, :], axis=1)
+        d_v = beta * du
+        residual = v - tl.sum(previous_state * k[:, None], axis=0)
+        d_beta = tl.sum(du * residual, axis=0)
+        d_g = tl.sum(tl.sum(dprevious * previous_state, axis=0), axis=0)
+        dstate = tl.where(is_write, dprevious * alpha, dstate)
+        state = tl.where(is_write, previous_state / alpha, state)
+
+        dk_offsets = batch * stride_dk_b + safe_token * stride_dk_t + head * stride_dk_h + offsets_k * stride_dk_k
+        dv_offsets = batch * stride_dv_b + safe_token * stride_dv_t + head * stride_dv_h + offsets_v * stride_dv_v
+        dg_offset = batch * stride_dg_b + safe_token * stride_dg_t + head * stride_dg_h
+        dbeta_offset = batch * stride_dbeta_b + safe_token * stride_dbeta_t + head * stride_dbeta_h
+        tl.atomic_add(dk_ptr + dk_offsets, d_k, mask=mask_k & is_write)
+        tl.store(dv_ptr + dv_offsets, d_v, mask=mask_v & is_write)
+        tl.atomic_add(dg_ptr + dg_offset, d_g, mask=is_write)
+        tl.atomic_add(dbeta_ptr + dbeta_offset, d_beta, mask=is_write)
+        write_pos -= is_write.to(tl.int64)
+        read_pos -= is_read.to(tl.int64)
+
+    if STORE_INITIAL_GRAD:
+        tl.store(dinitial_ptr + state_offsets, dstate, mask=mask_k[:, None] & mask_v[None, :])
 
 
 def _validate_inputs(
@@ -427,8 +675,12 @@ class _StateMoERecurrentFunction(torch.autograd.Function):
         read_idx = read_idx.to(torch.int32).contiguous()
         read_weight = read_weight.contiguous()
         write_tokens, write_offsets, read_tokens, read_slots, read_offsets = _prepare_compact_metadata(write_idx, read_idx, E)
+        write_updates = torch.empty(B, H, T, V, device=q.device, dtype=torch.float32)
         read_values = torch.empty(B, T, H, Kr, V, device=q.device, dtype=v.dtype)
-        final_state = torch.empty(B, H, E, K, V, device=q.device, dtype=torch.float32) if output_final_state else None
+        # Keep a compact final state for the reverse event scan even when the
+        # caller does not request it as an output.  This is one state bank,
+        # not a dense time history.
+        final_state = torch.empty(B, H, E, K, V, device=q.device, dtype=torch.float32)
         grid = (B * H * E * triton.cdiv(V, 16),)
         _state_moe_compact_fwd_kernel[grid](
             q,
@@ -441,6 +693,7 @@ class _StateMoERecurrentFunction(torch.autograd.Function):
             read_tokens,
             read_slots,
             read_offsets,
+            write_updates,
             read_values,
             initial_state,
             final_state,
@@ -462,6 +715,7 @@ class _StateMoERecurrentFunction(torch.autograd.Function):
             read_tokens.stride(0), read_tokens.stride(1),
             read_slots.stride(0), read_slots.stride(1),
             read_offsets.stride(0), read_offsets.stride(1),
+            write_updates.stride(0), write_updates.stride(1), write_updates.stride(2), write_updates.stride(3),
             read_values.stride(0), read_values.stride(1), read_values.stride(2), read_values.stride(3), read_values.stride(4),
             final_state.stride(0) if final_state is not None else 0,
             final_state.stride(1) if final_state is not None else 0,
@@ -469,14 +723,19 @@ class _StateMoERecurrentFunction(torch.autograd.Function):
             final_state.stride(3) if final_state is not None else 0,
             final_state.stride(4) if final_state is not None else 0,
             HAS_INITIAL_STATE=initial_state is not None,
-            STORE_FINAL_STATE=output_final_state,
+            STORE_FINAL_STATE=True,
             BK=triton.next_power_of_2(K),
             BV=16,
             num_warps=4,
             num_stages=2,
         )
         output = (read_values.float() * read_weight.float().unsqueeze(2).unsqueeze(-1)).sum(dim=3).to(v.dtype)
-        ctx.save_for_backward(q, k, v, g, beta, write_idx, read_idx, read_weight, initial_state if initial_state is not None else torch.empty(0, device=q.device))
+        ctx.save_for_backward(
+            q, k, v, g, beta, write_idx, read_idx, read_weight,
+            write_tokens, write_offsets, read_tokens, read_slots, read_offsets, write_updates,
+            final_state,
+            initial_state if initial_state is not None else torch.empty(0, device=q.device),
+        )
         ctx.has_initial_state = initial_state is not None
         ctx.scale = scale
         ctx.output_final_state = output_final_state
@@ -485,25 +744,79 @@ class _StateMoERecurrentFunction(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, do, dfinal):
-        q, k, v, g, beta, write_idx, read_idx, read_weight, initial_saved = ctx.saved_tensors
-        tensors = [x.detach().requires_grad_(True) for x in (q, k, v, g, beta, read_weight)]
-        q_, k_, v_, g_, beta_, read_weight_ = tensors
-        initial_ = None
-        if ctx.has_initial_state:
-            initial_ = initial_saved.detach().requires_grad_(True)
-        with torch.enable_grad():
-            output, final = state_moe_recurrent_ref(
-                q_, k_, v_, g_, beta_, write_idx, read_idx, read_weight_,
-                scale=ctx.scale, initial_state=initial_, output_final_state=ctx.output_final_state,
-                num_experts=ctx.num_experts,
-            )
-            grad_outputs = (do, dfinal) if ctx.output_final_state else (do,)
-            grad_inputs = [q_, k_, v_, g_, beta_, read_weight_]
-            if ctx.has_initial_state:
-                grad_inputs.append(initial_)
-            grads = torch.autograd.grad((output, final) if ctx.output_final_state else output, grad_inputs, grad_outputs, allow_unused=True)
-        dq, dk, dv, dg, dbeta, dread = grads[:6]
-        dinitial = grads[6] if ctx.has_initial_state else None
+        (
+            q, k, v, g, beta, write_idx, read_idx, read_weight,
+            write_tokens, write_offsets, read_tokens, read_slots, read_offsets, write_updates,
+            final_state, initial_saved,
+        ) = ctx.saved_tensors
+        B, T, H, K = q.shape
+        V = v.shape[-1]
+        Kr = read_idx.shape[-1]
+        E = ctx.num_experts
+        do = torch.zeros(B, T, H, V, device=q.device, dtype=v.dtype) if do is None else do.contiguous()
+        if ctx.output_final_state:
+            dfinal = torch.zeros(B, H, E, K, V, device=q.device, dtype=torch.float32) if dfinal is None else dfinal.contiguous()
+        else:
+            dfinal = torch.empty(0, device=q.device, dtype=torch.float32)
+        dq_read = torch.zeros(B, T, H, Kr, K, device=q.device, dtype=torch.float32)
+        dread_weight = torch.zeros(B, T, Kr, device=q.device, dtype=torch.float32)
+        dk = torch.zeros(B, T, H, K, device=q.device, dtype=torch.float32)
+        dv = torch.zeros(B, T, H, V, device=q.device, dtype=torch.float32)
+        dg = torch.zeros(B, T, H, device=q.device, dtype=torch.float32)
+        dbeta = torch.zeros(B, T, H, device=q.device, dtype=torch.float32)
+        dinitial = torch.zeros_like(initial_saved, dtype=torch.float32) if ctx.has_initial_state else torch.empty(0, device=q.device, dtype=torch.float32)
+        grid = (B * H * E * triton.cdiv(V, 16),)
+        _state_moe_compact_bwd_kernel[grid](
+            q, k, v, g, beta,
+            write_tokens, write_offsets, read_tokens, read_slots, read_offsets,
+            write_updates, read_weight, do, dfinal, final_state,
+            dq_read, dread_weight, dk, dv, dg, dbeta, dinitial,
+            B, T, H, E, K, V, Kr,
+            K ** -0.5 if ctx.scale is None else ctx.scale,
+            q.stride(0), q.stride(1), q.stride(2),
+            k.stride(0), k.stride(1), k.stride(2),
+            v.stride(0), v.stride(1), v.stride(2),
+            g.stride(0), g.stride(1), g.stride(2),
+            beta.stride(0), beta.stride(1), beta.stride(2),
+            write_tokens.stride(0), write_tokens.stride(1),
+            write_offsets.stride(0), write_offsets.stride(1),
+            read_tokens.stride(0), read_tokens.stride(1),
+            read_slots.stride(0), read_slots.stride(1),
+            read_offsets.stride(0), read_offsets.stride(1),
+            write_updates.stride(0), write_updates.stride(1), write_updates.stride(2), write_updates.stride(3),
+            do.stride(0), do.stride(1), do.stride(2), do.stride(3),
+            read_weight.stride(0), read_weight.stride(1), read_weight.stride(2),
+            dfinal.stride(0) if ctx.output_final_state else 0,
+            dfinal.stride(1) if ctx.output_final_state else 0,
+            dfinal.stride(2) if ctx.output_final_state else 0,
+            dfinal.stride(3) if ctx.output_final_state else 0,
+            dfinal.stride(4) if ctx.output_final_state else 0,
+            final_state.stride(0), final_state.stride(1), final_state.stride(2), final_state.stride(3), final_state.stride(4),
+            dq_read.stride(0), dq_read.stride(1), dq_read.stride(2), dq_read.stride(3), dq_read.stride(4),
+            dread_weight.stride(0), dread_weight.stride(1), dread_weight.stride(2),
+            dk.stride(0), dk.stride(1), dk.stride(2), dk.stride(3),
+            dv.stride(0), dv.stride(1), dv.stride(2), dv.stride(3),
+            dg.stride(0), dg.stride(1), dg.stride(2),
+            dbeta.stride(0), dbeta.stride(1), dbeta.stride(2),
+            dinitial.stride(0) if ctx.has_initial_state else 0,
+            dinitial.stride(1) if ctx.has_initial_state else 0,
+            dinitial.stride(2) if ctx.has_initial_state else 0,
+            dinitial.stride(3) if ctx.has_initial_state else 0,
+            dinitial.stride(4) if ctx.has_initial_state else 0,
+            HAS_FINAL_GRAD=ctx.output_final_state,
+            STORE_INITIAL_GRAD=ctx.has_initial_state,
+            BK=triton.next_power_of_2(K),
+            BV=16,
+            num_warps=4,
+            num_stages=2,
+        )
+        dq = dq_read.sum(dim=3).to(q.dtype)
+        dk = dk.to(k.dtype)
+        dv = dv.to(v.dtype)
+        dg = dg.to(g.dtype)
+        dbeta = dbeta.to(beta.dtype)
+        dread = dread_weight.to(read_weight.dtype)
+        dinitial = dinitial.to(initial_saved.dtype) if ctx.has_initial_state else None
         return dq, dk, dv, dg, dbeta, None, None, dread, None, dinitial, None, None
 
 

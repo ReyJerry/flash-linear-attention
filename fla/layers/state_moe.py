@@ -21,7 +21,7 @@ class StateMoE(nn.Module):
 
     def __init__(self, hidden_size: int, head_dim: int = 64, num_heads: int = 8, num_experts: int = 16,
                  read_topk: int = 2, use_gate: bool = True, use_short_conv: bool = True,
-                 conv_size: int = 4, norm_eps: float = 1e-5, **kwargs) -> None:
+                 conv_size: int = 4, norm_eps: float = 1e-5, residual_scale: float = 1.0, **kwargs) -> None:
         super().__init__()
         if kwargs:
             raise TypeError(f'Unexpected StateMoE arguments: {sorted(kwargs)}')
@@ -29,6 +29,7 @@ class StateMoE(nn.Module):
             raise ValueError('read_topk must be between 1 and num_experts.')
         self.hidden_size, self.head_dim, self.num_heads = hidden_size, head_dim, num_heads
         self.num_experts, self.read_topk = num_experts, read_topk
+        self.residual_scale = residual_scale
         self.key_dim = num_heads * head_dim
         self.head_v_dim, self.value_dim = head_dim * 2, num_heads * head_dim * 2
         self.use_gate, self.use_short_conv = use_gate, use_short_conv
@@ -77,6 +78,6 @@ class StateMoE(nn.Module):
             o = self.o_norm(o, output_gate)
         else:
             o = self.o_norm(o)
-        output = self.o_proj(rearrange(o, 'b t h d -> b t (h d)'))
+        output = self.o_proj(rearrange(o, 'b t h d -> b t (h d)')) * self.residual_scale
         return output, None, kwargs.get('past_key_values')
 

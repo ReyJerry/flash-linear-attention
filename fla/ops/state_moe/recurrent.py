@@ -394,6 +394,7 @@ def _state_moe_compact_bwd_kernel(
     stride_dq_read_t,
     stride_dq_read_h,
     stride_dq_read_r,
+    stride_dq_read_nv,
     stride_dq_read_k,
     stride_dread_weight_b,
     stride_dread_weight_t,
@@ -401,6 +402,7 @@ def _state_moe_compact_bwd_kernel(
     stride_dk_b,
     stride_dk_t,
     stride_dk_h,
+    stride_dk_nv,
     stride_dk_k,
     stride_dv_b,
     stride_dv_t,
@@ -409,9 +411,11 @@ def _state_moe_compact_bwd_kernel(
     stride_dg_b,
     stride_dg_t,
     stride_dg_h,
+    stride_dg_nv,
     stride_dbeta_b,
     stride_dbeta_t,
     stride_dbeta_h,
+    stride_dbeta_nv,
     stride_dinitial_b,
     stride_dinitial_h,
     stride_dinitial_e,
@@ -503,9 +507,10 @@ def _state_moe_compact_bwd_kernel(
             + safe_token * stride_dq_read_t
             + head * stride_dq_read_h
             + read_slot * stride_dq_read_r
+            + tile_v * stride_dq_read_nv
             + offsets_k * stride_dq_read_k
         )
-        tl.atomic_add(dq_read_ptr + dq_offsets, dq_part, mask=mask_k & is_read)
+        tl.store(dq_read_ptr + dq_offsets, dq_part, mask=mask_k & is_read)
         dw = tl.sum(do * read_value, axis=0)
         tl.store(
             dread_weight_ptr + batch * stride_dread_weight_b + safe_token * stride_dread_weight_t + read_slot * stride_dread_weight_r,
@@ -533,14 +538,14 @@ def _state_moe_compact_bwd_kernel(
         dstate = tl.where(is_write, dprevious * alpha, dstate)
         state = tl.where(is_write, previous_state / alpha, state)
 
-        dk_offsets = batch * stride_dk_b + safe_token * stride_dk_t + head * stride_dk_h + offsets_k * stride_dk_k
+        dk_offsets = batch * stride_dk_b + safe_token * stride_dk_t + head * stride_dk_h + tile_v * stride_dk_nv + offsets_k * stride_dk_k
         dv_offsets = batch * stride_dv_b + safe_token * stride_dv_t + head * stride_dv_h + offsets_v * stride_dv_v
-        dg_offset = batch * stride_dg_b + safe_token * stride_dg_t + head * stride_dg_h
-        dbeta_offset = batch * stride_dbeta_b + safe_token * stride_dbeta_t + head * stride_dbeta_h
-        tl.atomic_add(dk_ptr + dk_offsets, d_k, mask=mask_k & is_write)
+        dg_offset = batch * stride_dg_b + safe_token * stride_dg_t + head * stride_dg_h + tile_v * stride_dg_nv
+        dbeta_offset = batch * stride_dbeta_b + safe_token * stride_dbeta_t + head * stride_dbeta_h + tile_v * stride_dbeta_nv
+        tl.store(dk_ptr + dk_offsets, d_k, mask=mask_k & is_write)
         tl.store(dv_ptr + dv_offsets, d_v, mask=mask_v & is_write)
-        tl.atomic_add(dg_ptr + dg_offset, d_g, mask=is_write)
-        tl.atomic_add(dbeta_ptr + dbeta_offset, d_beta, mask=is_write)
+        tl.store(dg_ptr + dg_offset, d_g, mask=is_write)
+        tl.store(dbeta_ptr + dbeta_offset, d_beta, mask=is_write)
         write_pos -= is_write.to(tl.int64)
         read_pos -= is_read.to(tl.int64)
 
@@ -758,12 +763,13 @@ class _StateMoERecurrentFunction(torch.autograd.Function):
             dfinal = torch.zeros(B, H, E, K, V, device=q.device, dtype=torch.float32) if dfinal is None else dfinal.contiguous()
         else:
             dfinal = torch.empty(0, device=q.device, dtype=torch.float32)
-        dq_read = torch.zeros(B, T, H, Kr, K, device=q.device, dtype=torch.float32)
+        NV = triton.cdiv(V, 16)
+        dq_read = torch.zeros(B, T, H, Kr, NV, K, device=q.device, dtype=torch.float32)
         dread_weight = torch.zeros(B, T, Kr, device=q.device, dtype=torch.float32)
-        dk = torch.zeros(B, T, H, K, device=q.device, dtype=torch.float32)
+        dk = torch.zeros(B, T, H, NV, K, device=q.device, dtype=torch.float32)
         dv = torch.zeros(B, T, H, V, device=q.device, dtype=torch.float32)
-        dg = torch.zeros(B, T, H, device=q.device, dtype=torch.float32)
-        dbeta = torch.zeros(B, T, H, device=q.device, dtype=torch.float32)
+        dg = torch.zeros(B, T, H, NV, device=q.device, dtype=torch.float32)
+        dbeta = torch.zeros(B, T, H, NV, device=q.device, dtype=torch.float32)
         dinitial = torch.zeros_like(initial_saved, dtype=torch.float32) if ctx.has_initial_state else torch.empty(0, device=q.device, dtype=torch.float32)
         grid = (B * H * E * triton.cdiv(V, 16),)
         _state_moe_compact_bwd_kernel[grid](
@@ -792,12 +798,12 @@ class _StateMoERecurrentFunction(torch.autograd.Function):
             dfinal.stride(3) if ctx.output_final_state else 0,
             dfinal.stride(4) if ctx.output_final_state else 0,
             final_state.stride(0), final_state.stride(1), final_state.stride(2), final_state.stride(3), final_state.stride(4),
-            dq_read.stride(0), dq_read.stride(1), dq_read.stride(2), dq_read.stride(3), dq_read.stride(4),
+            dq_read.stride(0), dq_read.stride(1), dq_read.stride(2), dq_read.stride(3), dq_read.stride(4), dq_read.stride(5),
             dread_weight.stride(0), dread_weight.stride(1), dread_weight.stride(2),
-            dk.stride(0), dk.stride(1), dk.stride(2), dk.stride(3),
+            dk.stride(0), dk.stride(1), dk.stride(2), dk.stride(3), dk.stride(4),
             dv.stride(0), dv.stride(1), dv.stride(2), dv.stride(3),
-            dg.stride(0), dg.stride(1), dg.stride(2),
-            dbeta.stride(0), dbeta.stride(1), dbeta.stride(2),
+            dg.stride(0), dg.stride(1), dg.stride(2), dg.stride(3),
+            dbeta.stride(0), dbeta.stride(1), dbeta.stride(2), dbeta.stride(3),
             dinitial.stride(0) if ctx.has_initial_state else 0,
             dinitial.stride(1) if ctx.has_initial_state else 0,
             dinitial.stride(2) if ctx.has_initial_state else 0,
@@ -810,11 +816,11 @@ class _StateMoERecurrentFunction(torch.autograd.Function):
             num_warps=4,
             num_stages=2,
         )
-        dq = dq_read.sum(dim=3).to(q.dtype)
-        dk = dk.to(k.dtype)
+        dq = dq_read.sum(dim=4).sum(dim=3).to(q.dtype)
+        dk = dk.sum(dim=3).to(k.dtype)
         dv = dv.to(v.dtype)
-        dg = dg.to(g.dtype)
-        dbeta = dbeta.to(beta.dtype)
+        dg = dg.sum(dim=3).to(g.dtype)
+        dbeta = dbeta.sum(dim=3).to(beta.dtype)
         dread = dread_weight.to(read_weight.dtype)
         dinitial = dinitial.to(initial_saved.dtype) if ctx.has_initial_state else None
         return dq, dk, dv, dg, dbeta, None, None, dread, None, dinitial, None, None

@@ -40,7 +40,7 @@ The forward benchmark includes compact metadata construction, event dispatch, sp
 | State MoE compact fwd+bwd | 1024 | 0.003332 | 307,288 | 0.0728 |
 | State MoE compact fwd+bwd | 2048 | 0.006175 | 331,682 | 0.1418 |
 
-The ordinary FLA GDN chunk reference measured approximately 1.27–1.30M tokens/s for fwd+bwd at `T=2048` in the same legacy image environment. This comparison is a kernel-level reference and does not include transformer projections or DDP. State MoE backward is currently about four times slower at the tested shape, so the 90% end-to-end target is not met.
+The ordinary FLA GDN chunk reference measured approximately 1.27–1.30M tokens/s for fwd+bwd at `T=2048` in the same legacy image environment. The FP64 reverse StateMoE measurement was `0.329M tokens/s` at the same shape, with `0.142 GiB` peak allocated memory. This comparison is a kernel-level reference and does not include transformer projections or DDP. State MoE backward is currently about four times slower at the tested shape, so the 90% end-to-end target is not met.
 
 ## Training bring-up
 

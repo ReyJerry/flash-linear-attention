@@ -52,5 +52,5 @@ Every run must have a unique run ID, code commit SHA, configuration, seed, effec
 ## Blockers
 
 - The 340M State MoE stack is finite through 24 layers after FP64 reverse adjoints and explicit harness residual scales of `0.1` for the StateMoE output and block residual branches.
-- The stable FineWeb smoke completed 10 optimizer steps with CE decreasing from `10.3753` to `9.8122`. The FP64 reverse path remains substantially slower than ordinary GDN and needs a performance decision before long training.
+- The stable FineWeb smoke completed 10 optimizer steps with CE decreasing from `10.3753` to `9.8122`. The FP64 reverse path measured `0.329M tok/s` at operator-only `T=2048`, versus approximately `1.27–1.30M tok/s` for ordinary GDN chunk, and needs a performance decision before long training.
 

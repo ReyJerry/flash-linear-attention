@@ -47,8 +47,10 @@ Every run must have a unique run ID, code commit SHA, configuration, seed, effec
 - The 340M harness model instantiated with 374,288,384 parameters and completed a 64-token forward/backward smoke.
 - FineWeb-Edu streaming reached the first optimizer step with CE `10.3737` before the subsequent non-finite-loss gate stopped the run.
 - A same-backbone ordinary GDN depth audit at 12 and 24 layers had finite gradients under the same mixed-precision setup.
+- The ordinary GDN 340M FineWeb control completed 10 optimizer steps with train CE decreasing from `10.3748` to `9.0913`.
 
 ## Blockers
 
 - The 340M State MoE stack first produced non-finite block gradients at depth 16 in the current harness. The issue remains under investigation and no long State MoE training run is authorized by the evidence yet.
+- Upstream-gradient normalization keeps local State MoE numerical checks green but does not yet make the 24-layer State MoE stack finite.
 

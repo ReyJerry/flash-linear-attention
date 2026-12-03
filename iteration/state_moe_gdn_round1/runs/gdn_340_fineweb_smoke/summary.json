@@ -1,0 +1,1 @@
+{"status":"passed","variant":"ordinary GDN","model":"gdn_340M_control","parameters":399724928,"dataset":"FineWeb-Edu sample 100BT","steps":10,"first_train_ce":10.3748,"last_train_ce":9.0913,"tokens":40960,"tokens_per_s_gpu_step10":380.0,"peak_allocated_gib":13.71,"evidence":"NiceData job gdn-fineweb-smoke-control"}

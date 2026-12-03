@@ -44,7 +44,7 @@ The ordinary FLA GDN chunk reference measured approximately 1.27–1.30M tokens/
 
 ## Training bring-up
 
-The public branch contains the operator and layer smoke tests. The temporary GSA2 harness instantiated the 374M model and completed a random-token forward/backward smoke. The FineWeb-Edu streaming harness reached one optimizer step with CE `10.3737`, then stopped on non-finite loss. A same-backbone ordinary GDN depth control remained finite at 24 layers. The State MoE run remains a bring-up failure until the deep-stack backward stability issue is corrected.
+The public branch contains the operator and layer smoke tests. The temporary GSA2 harness instantiated the 374M model and completed a random-token forward/backward smoke. The FineWeb-Edu streaming harness reached one optimizer step with CE `10.3737`, then stopped on non-finite loss. A same-backbone ordinary GDN depth control remained finite at 24 layers. The State MoE run remains a bring-up failure until the deep-stack backward stability issue is corrected. Upstream-gradient normalization was added to the compact backward and preserves local gradient checks, but the current 24-layer harness still produces non-finite gradients. The GDN control demonstrates that the same data and optimizer chain can train through the corresponding smoke window.
 
 No architecture ranking or loss-based selection is made from these results.
 

@@ -1,0 +1,1 @@
+{"status":"failed","code_sha":"9b5a3f07","model":"state_moe_340M","parameters":374288384,"dataset":"FineWeb-Edu sample 100BT","effective_tokens":4096,"first_step_train_ce":10.3737,"reason":"non-finite loss after first optimizer step in temporary GSA2 harness","evidence":"NiceData job state-moe-fineweb-smoke-9b5a3f07-r2"}

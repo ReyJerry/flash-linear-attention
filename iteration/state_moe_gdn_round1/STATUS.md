@@ -2,25 +2,29 @@
 
 ## Current state
 
-- Phase: 0, repository and environment bring-up
+- Phase: 0, Triton validation and training bring-up
 - Research branch: `research/state_moe_gdn_round1`
 - Upstream baseline: `de713d5bfddf1d7835258d259e63f75c19059f89`
 - Repository: `ReyJerry/flash-linear-attention`
 - Target model resource: NiceData model `2102819`, organization `0`
 - Guidance snapshot: `docs/GUIDANCE_SHA256SUMS.txt`
-- Results: no correctness, benchmark, or training result has been recorded yet
+- Results: compact State MoE forward/backward passed small-shape numerical checks and H20 benchmarks are recorded below
 
 ## Completed
 
 - Created the branch from the fetched official FLA `main` commit.
 - Recorded the three local guidance document SHA-256 values.
 - Created the public experiment-recording layout without copying training data, weights, or private logs.
+- Implemented compact expert-major write/read event dispatch without a dense State history.
+- Implemented a reverse compact-event Triton backward with partial-buffer reductions instead of cross-value-tile atomics.
+- Added a shared-projection static State MoE layer wrapper and a 374,288,384-parameter GSA2 harness configuration.
 
 ## In progress
 
 - Push the clean baseline and initial research records.
 - Inspect the upstream GDN, MoM, chunk/WY/UT, recurrent, and varlen interfaces.
 - Verify the NiceData Pod topology, data format, software versions, and available training harness.
+- Resolve deep-stack mixed-precision NaN in the State MoE backward before starting a long training run.
 
 ## Gates before long training
 
@@ -33,7 +37,18 @@
 
 Every run must have a unique run ID, code commit SHA, configuration, seed, effective token count, raw metrics, resource record, and an explicit terminal status. Missing measurements remain blank and are not inferred.
 
+## Verified evidence
+
+- H20 compact forward, BF16, `B=1,H=8,K=64,V=128,E=16,Kr=2` reached 1.54M tokens/s at `T=4096` including metadata construction and final-state retention. Peak allocated memory was 0.114 GiB for the operator-only benchmark.
+- The same operator's fwd+bwd reached 0.332M tokens/s at `T=2048`, with 0.142 GiB peak allocated memory.
+- FP32 small-shape forward error was at most `1.91e-6` and final-state error at most `5.72e-6` against the reference recurrence.
+- Small-shape gradients for q, k, v, g, beta, and read weights matched the reference with maximum absolute error below `5e-7`.
+- A single State MoE layer at `T=4096` in BF16 had finite output and finite gradients.
+- The 340M harness model instantiated with 374,288,384 parameters and completed a 64-token forward/backward smoke.
+- FineWeb-Edu streaming reached the first optimizer step with CE `10.3737` before the subsequent non-finite-loss gate stopped the run.
+- A same-backbone ordinary GDN depth audit at 12 and 24 layers had finite gradients under the same mixed-precision setup.
+
 ## Blockers
 
-None recorded yet.
+- The 340M State MoE stack first produced non-finite block gradients at depth 16 in the current harness. The issue remains under investigation and no long State MoE training run is authorized by the evidence yet.
 

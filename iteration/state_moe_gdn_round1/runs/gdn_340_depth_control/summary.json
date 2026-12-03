@@ -1,0 +1,1 @@
+{"status":"passed","variant":"ordinary GDN","model":"state_moe_340M backbone dimensions","depths":[12,24],"finite_gradients":true,"evidence":"NiceData job gdn-340-depth-audit"}

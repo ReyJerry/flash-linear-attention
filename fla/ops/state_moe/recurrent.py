@@ -121,9 +121,10 @@ def _state_moe_recurrent_fwd_kernel(
         write_match = write_idx == expert
         decay = tl.exp(tl.load(g_ptr + batch * stride_g_b + t * stride_g_t + head * stride_g_h).to(tl.float32))
         beta = tl.load(beta_ptr + batch * stride_beta_b + t * stride_beta_t + head * stride_beta_h).to(tl.float32)
-        correction = tl.sum(state * k[:, None], axis=0)
+        decayed_state = state * decay
+        correction = tl.sum(decayed_state * k[:, None], axis=0)
         update = beta * (v - correction)
-        updated_state = state * decay + k[:, None] * update[None, :]
+        updated_state = decayed_state + k[:, None] * update[None, :]
         state = tl.where(write_match, updated_state, state)
 
         read_value = tl.sum(state * q[:, None], axis=0)
@@ -142,10 +143,161 @@ def _state_moe_recurrent_fwd_kernel(
                 + r * stride_read_value_r
                 + offsets_v * stride_read_value_v
             )
-            tl.store(read_value_ptr + value_offsets, tl.where(read_match, read_value, 0), mask=mask_v)
+            # Exactly one expert owns each unique top-k slot.  Non-matching
+            # expert programs must leave that slot untouched to avoid a write
+            # race with the matching program.
+            tl.store(read_value_ptr + value_offsets, read_value, mask=mask_v & read_match)
 
         if STORE_FINAL_STATE:
             tl.store(final_state_ptr + state_offsets, state, mask=mask_k[:, None] & mask_v[None, :])
+
+
+@triton.jit
+def _state_moe_compact_fwd_kernel(
+    q_ptr,
+    k_ptr,
+    v_ptr,
+    g_ptr,
+    beta_ptr,
+    write_tokens_ptr,
+    write_offsets_ptr,
+    read_tokens_ptr,
+    read_slots_ptr,
+    read_offsets_ptr,
+    read_value_ptr,
+    initial_state_ptr,
+    final_state_ptr,
+    B,
+    T,
+    H,
+    E,
+    K,
+    V,
+    KR,
+    scale,
+    stride_q_b,
+    stride_q_t,
+    stride_q_h,
+    stride_k_b,
+    stride_k_t,
+    stride_k_h,
+    stride_v_b,
+    stride_v_t,
+    stride_v_h,
+    stride_g_b,
+    stride_g_t,
+    stride_g_h,
+    stride_beta_b,
+    stride_beta_t,
+    stride_beta_h,
+    stride_write_tokens_b,
+    stride_write_tokens_t,
+    stride_write_offsets_b,
+    stride_write_offsets_e,
+    stride_read_tokens_b,
+    stride_read_tokens_t,
+    stride_read_slots_b,
+    stride_read_slots_t,
+    stride_read_offsets_b,
+    stride_read_offsets_e,
+    stride_read_value_b,
+    stride_read_value_t,
+    stride_read_value_h,
+    stride_read_value_r,
+    stride_read_value_v,
+    stride_state_b,
+    stride_state_h,
+    stride_state_e,
+    stride_state_k,
+    stride_state_v,
+    HAS_INITIAL_STATE: tl.constexpr,
+    STORE_FINAL_STATE: tl.constexpr,
+    BK: tl.constexpr,
+    BV: tl.constexpr,
+):
+    pid = tl.program_id(0)
+    num_v_tiles = tl.cdiv(V, BV)
+    tile_v = pid % num_v_tiles
+    expert_head = pid // num_v_tiles
+    expert = expert_head % E
+    head_batch = expert_head // E
+    head = head_batch % H
+    batch = head_batch // H
+
+    offsets_k = tl.arange(0, BK)
+    offsets_v = tile_v * BV + tl.arange(0, BV)
+    mask_k = offsets_k < K
+    mask_v = offsets_v < V
+    state_offsets = (
+        batch * stride_state_b
+        + head * stride_state_h
+        + expert * stride_state_e
+        + offsets_k[:, None] * stride_state_k
+        + offsets_v[None, :] * stride_state_v
+    )
+    if HAS_INITIAL_STATE:
+        state = tl.load(initial_state_ptr + state_offsets, mask=mask_k[:, None] & mask_v[None, :], other=0).to(tl.float32)
+    else:
+        state = tl.zeros((BK, BV), dtype=tl.float32)
+
+    write_start = tl.load(write_offsets_ptr + batch * stride_write_offsets_b + expert * stride_write_offsets_e).to(tl.int64)
+    write_end = tl.load(write_offsets_ptr + batch * stride_write_offsets_b + (expert + 1) * stride_write_offsets_e).to(tl.int64)
+    read_start = tl.load(read_offsets_ptr + batch * stride_read_offsets_b + expert * stride_read_offsets_e).to(tl.int64)
+    read_end = tl.load(read_offsets_ptr + batch * stride_read_offsets_b + (expert + 1) * stride_read_offsets_e).to(tl.int64)
+    write_pos = write_start
+    read_pos = read_start
+
+    max_events = (write_end - write_start) + (read_end - read_start)
+    for _ in tl.range(0, max_events):
+        next_write = tl.load(
+            write_tokens_ptr + batch * stride_write_tokens_b + write_pos * stride_write_tokens_t,
+            mask=write_pos < write_end,
+            other=T,
+        ).to(tl.int64)
+        next_read = tl.load(
+            read_tokens_ptr + batch * stride_read_tokens_b + read_pos * stride_read_tokens_t,
+            mask=read_pos < read_end,
+            other=T,
+        ).to(tl.int64)
+        next_token = tl.minimum(next_write, next_read)
+        active = next_token < T
+        is_write = active & (next_write == next_token)
+        is_read = active & (next_read == next_token)
+        token = tl.minimum(next_token, T - 1)
+
+        q_offsets = batch * stride_q_b + token * stride_q_t + head * stride_q_h + offsets_k
+        k_offsets = batch * stride_k_b + token * stride_k_t + head * stride_k_h + offsets_k
+        v_offsets = batch * stride_v_b + token * stride_v_t + head * stride_v_h + offsets_v
+        q = tl.load(q_ptr + q_offsets, mask=mask_k, other=0).to(tl.float32) * scale
+        k = tl.load(k_ptr + k_offsets, mask=mask_k, other=0).to(tl.float32)
+        v = tl.load(v_ptr + v_offsets, mask=mask_v, other=0).to(tl.float32)
+        decay = tl.exp(tl.load(g_ptr + batch * stride_g_b + token * stride_g_t + head * stride_g_h).to(tl.float32))
+        beta = tl.load(beta_ptr + batch * stride_beta_b + token * stride_beta_t + head * stride_beta_h).to(tl.float32)
+        decayed_state = state * tl.where(is_write, decay, 1.0)
+        correction = tl.sum(decayed_state * k[:, None], axis=0)
+        update = beta * (v - correction)
+        updated_state = decayed_state + k[:, None] * update[None, :]
+        state = tl.where(is_write, updated_state, state)
+
+        read_value = tl.sum(state * q[:, None], axis=0)
+        read_slot = tl.load(
+            read_slots_ptr + batch * stride_read_slots_b + read_pos * stride_read_slots_t,
+            mask=is_read,
+            other=0,
+        ).to(tl.int64)
+        value_offsets = (
+            batch * stride_read_value_b
+            + token * stride_read_value_t
+            + head * stride_read_value_h
+            + read_slot * stride_read_value_r
+            + offsets_v * stride_read_value_v
+        )
+        tl.store(read_value_ptr + value_offsets, read_value, mask=mask_v & is_read)
+        write_pos += is_write.to(tl.int64)
+        read_pos += is_read.to(tl.int64)
+
+    if STORE_FINAL_STATE:
+        tl.store(final_state_ptr + state_offsets, state, mask=mask_k[:, None] & mask_v[None, :])
 
 
 def _validate_inputs(
@@ -232,6 +384,33 @@ def state_moe_recurrent_ref(
     return result.to(v.dtype), final.to(v.dtype) if output_final_state else None
 
 
+def _prepare_compact_metadata(write_idx: torch.Tensor, read_idx: torch.Tensor, num_experts: int):
+    """Build stable expert-major event streams without moving counts to CPU."""
+    B, T = write_idx.shape
+    Kr = read_idx.shape[-1]
+    device = write_idx.device
+    token_ids = torch.arange(T, device=device, dtype=torch.int64)
+    write_keys = write_idx.to(torch.int64) * T + token_ids
+    write_tokens = torch.argsort(write_keys, dim=1, stable=True).to(torch.int32)
+    write_counts = torch.zeros(B, num_experts, device=device, dtype=torch.int32)
+    write_counts.scatter_add_(1, write_idx, torch.ones_like(write_idx, dtype=torch.int32))
+    write_offsets = torch.cat((torch.zeros(B, 1, device=device, dtype=torch.int32), write_counts.cumsum(dim=1)), dim=1)
+
+    event_ids = torch.arange(T * Kr, device=device, dtype=torch.int64)
+    event_tokens = event_ids // Kr
+    event_slots = event_ids % Kr
+    read_flat = read_idx.reshape(B, T * Kr).to(torch.int64)
+    read_keys = read_flat * (T * Kr) + event_tokens
+    read_order = torch.argsort(read_keys, dim=1, stable=True)
+    read_tokens = event_tokens.expand(B, -1).gather(1, read_order).to(torch.int32)
+    read_slots = event_slots.expand(B, -1).gather(1, read_order).to(torch.int32)
+    sorted_read_experts = read_flat.gather(1, read_order).to(torch.int32)
+    read_counts = torch.zeros(B, num_experts, device=device, dtype=torch.int32)
+    read_counts.scatter_add_(1, sorted_read_experts, torch.ones_like(sorted_read_experts, dtype=torch.int32))
+    read_offsets = torch.cat((torch.zeros(B, 1, device=device, dtype=torch.int32), read_counts.cumsum(dim=1)), dim=1)
+    return write_tokens, write_offsets, read_tokens, read_slots, read_offsets
+
+
 class _StateMoERecurrentFunction(torch.autograd.Function):
     @staticmethod
     def forward(ctx, q, k, v, g, beta, write_idx, read_idx, read_weight, scale, initial_state, output_final_state, num_experts):
@@ -247,18 +426,21 @@ class _StateMoERecurrentFunction(torch.autograd.Function):
         write_idx = write_idx.to(torch.int32).contiguous()
         read_idx = read_idx.to(torch.int32).contiguous()
         read_weight = read_weight.contiguous()
+        write_tokens, write_offsets, read_tokens, read_slots, read_offsets = _prepare_compact_metadata(write_idx, read_idx, E)
         read_values = torch.empty(B, T, H, Kr, V, device=q.device, dtype=v.dtype)
         final_state = torch.empty(B, H, E, K, V, device=q.device, dtype=torch.float32) if output_final_state else None
         grid = (B * H * E * triton.cdiv(V, 16),)
-        _state_moe_recurrent_fwd_kernel[grid](
+        _state_moe_compact_fwd_kernel[grid](
             q,
             k,
             v,
             g,
             beta,
-            write_idx,
-            read_idx,
-            read_weight,
+            write_tokens,
+            write_offsets,
+            read_tokens,
+            read_slots,
+            read_offsets,
             read_values,
             initial_state,
             final_state,
@@ -275,9 +457,11 @@ class _StateMoERecurrentFunction(torch.autograd.Function):
             v.stride(0), v.stride(1), v.stride(2),
             g.stride(0), g.stride(1), g.stride(2),
             beta.stride(0), beta.stride(1), beta.stride(2),
-            write_idx.stride(0), write_idx.stride(1),
-            read_idx.stride(0), read_idx.stride(1), read_idx.stride(2),
-            read_weight.stride(0), read_weight.stride(1), read_weight.stride(2),
+            write_tokens.stride(0), write_tokens.stride(1),
+            write_offsets.stride(0), write_offsets.stride(1),
+            read_tokens.stride(0), read_tokens.stride(1),
+            read_slots.stride(0), read_slots.stride(1),
+            read_offsets.stride(0), read_offsets.stride(1),
             read_values.stride(0), read_values.stride(1), read_values.stride(2), read_values.stride(3), read_values.stride(4),
             final_state.stride(0) if final_state is not None else 0,
             final_state.stride(1) if final_state is not None else 0,

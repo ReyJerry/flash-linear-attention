@@ -1,0 +1,3 @@
+1250d6712cdcf7628c17aff72962113830da70aa7eb31d7371dba9d10629112d  ../guidance-snapshot/ARCHITECTURE_AND_TRITON.md
+eb0d4d453940ef3f46ce2c38a9d7b84fe5697a8c9362d7f483cbac8d1857fa8e  ../guidance-snapshot/GOAL.md
+a8a3d5cb96e4f4b6daedbe266c5d664889177137b76d025f29439ee84192f61d  ../guidance-snapshot/TRAINING_AND_DECISION.md

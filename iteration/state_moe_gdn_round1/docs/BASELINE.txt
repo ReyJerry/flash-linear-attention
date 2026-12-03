@@ -1,0 +1,3 @@
+upstream_main=de713d5bfddf1d7835258d259e63f75c19059f89
+source_branch=research/state_moe_gdn_round1
+source_documents=local workspace snapshot at work/guidance-snapshot

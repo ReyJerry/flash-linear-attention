@@ -25,7 +25,7 @@ The current layer wrapper is the static shared-address variant. It uses shared Q
 | q/k/v/g/beta/read-weight backward | max abs below `5e-7` |
 | non-divisible shape and E=16 BF16 forward | passed with recorded BF16 tolerance |
 | single-layer BF16 `T=4096` finite gradients | passed |
-| deep 340M State MoE mixed-precision gradient | failed at depth 16 in current harness |
+| deep 340M State MoE mixed-precision gradient | passed after FP64 reverse adjoints and explicit residual scales |
 
 ## H20 benchmarks
 
@@ -44,7 +44,7 @@ The ordinary FLA GDN chunk reference measured approximately 1.27–1.30M tokens/
 
 ## Training bring-up
 
-The public branch contains the operator and layer smoke tests. The temporary GSA2 harness instantiated the 374M model and completed a random-token forward/backward smoke. The FineWeb-Edu streaming harness reached one optimizer step with CE `10.3737`, then stopped on non-finite loss. A same-backbone ordinary GDN depth control remained finite at 24 layers. The State MoE run remains a bring-up failure until the deep-stack backward stability issue is corrected. Upstream-gradient normalization was added to the compact backward and preserves local gradient checks, but the current 24-layer harness still produces non-finite gradients. The GDN control demonstrates that the same data and optimizer chain can train through the corresponding smoke window.
+The public branch contains the operator and layer smoke tests. The temporary GSA2 harness instantiated the 374M model and completed a random-token forward/backward smoke. The StateMoE 340M run completed a 10-step FineWeb smoke with train CE moving from `10.3753` to `9.8122`. The stable harness used StateMoE residual scale `0.1`, block residual scale `0.1`, weak initial decay/beta gates, and FP64 reverse adjoints. The ordinary GDN control completed the same data and optimizer smoke. These are smoke observations, not architecture rankings.
 
 No architecture ranking or loss-based selection is made from these results.
 

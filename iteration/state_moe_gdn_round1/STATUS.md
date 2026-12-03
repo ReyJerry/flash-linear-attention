@@ -51,6 +51,6 @@ Every run must have a unique run ID, code commit SHA, configuration, seed, effec
 
 ## Blockers
 
-- The 340M State MoE stack first produced non-finite block gradients at depth 16 in the current harness. The issue remains under investigation and no long State MoE training run is authorized by the evidence yet.
-- Upstream-gradient normalization keeps local State MoE numerical checks green but does not yet make the 24-layer State MoE stack finite.
+- The 340M State MoE stack is finite through 24 layers after FP64 reverse adjoints and explicit harness residual scales of `0.1` for the StateMoE output and block residual branches.
+- The stable FineWeb smoke completed 10 optimizer steps with CE decreasing from `10.3753` to `9.8122`. The FP64 reverse path remains substantially slower than ordinary GDN and needs a performance decision before long training.
 

@@ -69,7 +69,7 @@ class StateMoE(nn.Module):
         write_idx = write_logits.argmax(dim=-1)
         read_logits, read_idx = read_logits.topk(self.read_topk, dim=-1)
         o, _ = state_moe_recurrent(
-            q, k, v, -F.softplus(self.a_proj(hidden_states)), self.b_proj(hidden_states).sigmoid(),
+            q, k, v, -F.softplus(self.a_proj(hidden_states) - 4.0), self.b_proj(hidden_states).sigmoid(),
             write_idx, read_idx, read_logits.softmax(dim=-1), num_experts=self.num_experts,
         )
         if self.use_gate:
@@ -77,5 +77,6 @@ class StateMoE(nn.Module):
             o = self.o_norm(o, output_gate)
         else:
             o = self.o_norm(o)
-        return self.o_proj(rearrange(o, 'b t h d -> b t (h d)'))
+        output = self.o_proj(rearrange(o, 'b t h d -> b t (h d)'))
+        return output, None, kwargs.get('past_key_values')
 

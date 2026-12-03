@@ -25,16 +25,15 @@ class StateMoE(nn.Module):
         super().__init__()
         if kwargs:
             raise TypeError(f'Unexpected StateMoE arguments: {sorted(kwargs)}')
-        if hidden_size != head_dim * num_heads:
-            raise ValueError('The first StateMoE wrapper requires hidden_size == head_dim * num_heads.')
         if not 1 <= read_topk <= num_experts:
             raise ValueError('read_topk must be between 1 and num_experts.')
         self.hidden_size, self.head_dim, self.num_heads = hidden_size, head_dim, num_heads
         self.num_experts, self.read_topk = num_experts, read_topk
+        self.key_dim = num_heads * head_dim
         self.head_v_dim, self.value_dim = head_dim * 2, num_heads * head_dim * 2
         self.use_gate, self.use_short_conv = use_gate, use_short_conv
-        self.q_proj = nn.Linear(hidden_size, hidden_size, bias=False)
-        self.k_proj = nn.Linear(hidden_size, hidden_size, bias=False)
+        self.q_proj = nn.Linear(hidden_size, self.key_dim, bias=False)
+        self.k_proj = nn.Linear(hidden_size, self.key_dim, bias=False)
         self.v_proj = nn.Linear(hidden_size, self.value_dim, bias=False)
         self.a_proj = nn.Linear(hidden_size, num_heads, bias=False)
         self.b_proj = nn.Linear(hidden_size, num_heads, bias=False)

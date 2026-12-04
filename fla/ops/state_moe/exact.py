@@ -418,6 +418,12 @@ def _build_chunk_write_layout(
     the deterministic reference implementation.
     """
 
+    # The Triton kernel uses a compact [batch, length] pointer layout.  A
+    # sequence chunk is commonly a strided view of the full routing tensor,
+    # especially for later chunks and batch > 1.  Materialize only this small
+    # integer metadata tensor so the kernel cannot read across the parent
+    # sequence stride.
+    write_expert = write_expert.contiguous()
     if (
         triton is None
         or not write_expert.is_cuda
@@ -465,10 +471,12 @@ def _run_transition_first_chunk(
 ) -> tuple[torch.Tensor, ...]:
     """Run one chunk as compact write transition followed by vectorized reads.
 
-    ``event_states`` contains only states after real compact writes.  Query
-    tokens with no preceding write gather the incoming boundary state.  The
-    routing pass materializes projected state channels and scalar scores, but
-    never materializes a full ``[time, expert, key, value]`` state history.
+    The transition is evaluated in compact expert-major write order.  The
+    first pass retains only the leading ``index_dim`` value channels needed by
+    projected-state routing.  After routing selects the read experts, a second
+    transition pass gathers full states only for those selected reads.  This
+    removes the old full ``[expert, rank, head, key, value]`` State history
+    while preserving causal reads and the checkpoint boundary semantics.
     """
 
     batch, length, heads, key_dim = q.shape
@@ -486,8 +494,10 @@ def _run_transition_first_chunk(
 
     # The compact transition is key-side first.  Every rank updates all
     # expert rows in parallel, while invalid padded rows are identity events.
+    # Keep only the projected channels in this pass.  The full state is
+    # recomputed below after the sparse read choices are known.
     state_stream = state_boundary
-    event_states: list[torch.Tensor] = []
+    projected_event_states: list[torch.Tensor] = []
     for rank in range(length):
         active = event_mask[..., rank]
         k_rank = event_k[:, :, rank].float()
@@ -508,10 +518,10 @@ def _run_transition_first_chunk(
         if state_stream.dtype != torch.float32:
             updated_state = updated_state.to(state_stream.dtype)
         state_stream = torch.where(active[..., None, None, None], updated_state, state_stream)
-        event_states.append(state_stream)
+        projected_event_states.append(state_stream[..., :index_dim])
 
-    event_states_stacked = torch.stack(event_states, dim=2)
-    event_z = event_states_stacked[..., :index_dim]
+    projected_event_states_stacked = torch.stack(projected_event_states, dim=2)
+    event_z = projected_event_states_stacked
     safe_rank = rank_by_token.permute(0, 2, 1).clamp_min(0)
     gather_rank = safe_rank[..., None, None, None].expand(batch, experts, length, heads, key_dim, index_dim)
     projected_state = event_z.gather(2, gather_rank)
@@ -537,18 +547,46 @@ def _run_transition_first_chunk(
     selected_rank = rank_by_token.gather(-1, selected)
     selected_has_write = selected_rank >= 0
     selected_rank = selected_rank.clamp_min(0)
-    flat_event_states = event_states_stacked.reshape(batch, experts * length, heads, key_dim, value_dim)
-    flat_selected = selected * length + selected_rank
-    gather_index = flat_selected.reshape(batch, length * read_topk, 1, 1, 1).expand(
-        batch, length * read_topk, heads, key_dim, value_dim
-    )
-    selected_written_state = flat_event_states.gather(1, gather_index).reshape(
-        batch, length, read_topk, heads, key_dim, value_dim
-    )
+    # Recompute the compact transition once, then retain only the full states
+    # addressed by the sparse read decisions.  A flattened index_copy avoids
+    # allocating [B, E, length, H, K, V] while keeping the selected state
+    # connected to autograd through the transition pass.
     batch_index = torch.arange(batch, device=q.device, dtype=torch.long)[:, None, None].expand_as(selected)
     selected_boundary_state = state_boundary[batch_index, selected]
+    selected_state_flat = selected_boundary_state.reshape(batch * length * read_topk, heads, key_dim, value_dim)
+    state_stream = state_boundary
+    for rank in range(length):
+        active = event_mask[..., rank]
+        k_rank = event_k[:, :, rank].float()
+        v_rank = event_v[:, :, rank].float()
+        decay_rank = event_decay[:, :, rank].float().exp()
+        beta_rank = event_beta[:, :, rank].float()
+        gate_rank = event_gate[:, :, rank].float()
+        active_f = active[..., None]
+        decay_rank = torch.where(active_f, decay_rank, torch.ones_like(decay_rank))
+        beta_eff = beta_rank * gate_rank[..., None]
+        beta_eff = torch.where(active_f, beta_eff, torch.zeros_like(beta_eff))
+
+        state_float = state_stream.float()
+        decayed_state = state_float * decay_rank[..., None, None]
+        correction = torch.einsum('behk,behkv->behv', k_rank, decayed_state)
+        update = beta_eff[..., None] * (v_rank - correction)
+        updated_state = decayed_state + k_rank[..., None] * update[..., None, :]
+        if state_stream.dtype != torch.float32:
+            updated_state = updated_state.to(state_stream.dtype)
+        state_stream = torch.where(active[..., None, None, None], updated_state, state_stream)
+
+        matches = (selected_has_write & (selected_rank == rank)).reshape(-1)
+        if matches.any():
+            flat_slots = matches.nonzero(as_tuple=False).squeeze(-1)
+            flat_batch = torch.div(flat_slots, length * read_topk, rounding_mode='floor')
+            selected_experts = selected.reshape(-1).index_select(0, flat_slots)
+            selected_rows = state_stream[flat_batch, selected_experts]
+            selected_state_flat = selected_state_flat.index_copy(0, flat_slots, selected_rows)
+
+    selected_state = selected_state_flat.reshape(batch, length, read_topk, heads, key_dim, value_dim)
     selected_state = torch.where(
-        selected_has_write[..., None, None, None], selected_written_state, selected_boundary_state
+        selected_has_write[..., None, None, None], selected_state, selected_boundary_state
     )
     read_value = torch.einsum('bthk,btrhkv->bthrv', q_float * scale, selected_state.float())
     output = (read_value * selected_weights[:, :, None, :, None]).sum(dim=3)
@@ -942,6 +980,11 @@ def benchmark_exact_projected_state_routing(
     metadata_ms = measure_metadata(_build_chunk_write_layout)
     metadata_reference_ms = measure_metadata(_build_chunk_write_layout_reference)
     metadata_bytes = batch * experts * length * (4 + 1) + batch * length * experts * 4
+    state_element_bytes = 4  # benchmark uses the default FP32 recurrent state
+    full_event_state_bytes = batch * experts * chunk_size * heads * key_dim * value_dim * state_element_bytes
+    projected_event_state_bytes = batch * experts * chunk_size * heads * key_dim * index_dim * state_element_bytes
+    selected_state_bytes = batch * chunk_size * read_topk * heads * key_dim * value_dim * state_element_bytes
+    streaming_state_bytes = projected_event_state_bytes + selected_state_bytes
 
     def step():
         output, final_state, _ = exact_projected_state_routing(
@@ -1007,6 +1050,11 @@ def benchmark_exact_projected_state_routing(
         'metadata_reference_median_ms': metadata_reference_ms,
         'metadata_speedup_vs_reference': metadata_reference_ms / metadata_ms,
         'metadata_output_bytes': metadata_bytes,
+        'full_event_state_bytes': full_event_state_bytes,
+        'projected_event_state_bytes': projected_event_state_bytes,
+        'selected_state_bytes': selected_state_bytes,
+        'streaming_state_bytes': streaming_state_bytes,
+        'state_history_reduction_ratio': full_event_state_bytes / streaming_state_bytes,
         'cold_seconds': cold_seconds,
         'median_seconds': median_seconds,
         'tokens_per_second': batch * length / median_seconds,

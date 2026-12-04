@@ -1,0 +1,74 @@
+{
+  "candidate": "D",
+  "run_id": "d_exact_streaming_state_history_20261205",
+  "base_commit": "f70da819",
+  "source_sha256_before_commit": {
+    "fla/ops/state_moe/exact.py": "b2f945277ab9a9438c4ddf066204991ce00e57ff28660f9ac3e720057ee01d38",
+    "tests/ops/test_state_moe_exact.py": "ba368c5aacec4cbf996b8abb256894e8d62d258ad08d90805d28b3d178715d1a"
+  },
+  "device": "NVIDIA H20",
+  "precision": "BF16 inputs and outputs with FP32 transition accumulation",
+  "formal_fp64": false,
+  "formal_training_started": false,
+  "change": {
+    "state_history": "Replaced full [batch, expert, rank, head, key, value] event-state materialization with projected index-channel snapshots plus a second compact transition pass that gathers only selected Top-k full states.",
+    "metadata_stride_fix": "Contiguous materialization of the small write-expert integer view before the Triton compact-layout kernel, fixing later chunks for batch > 1.",
+    "checkpoint": "Existing tensor-only chunk checkpoint remains the recomputation boundary. No recurrent state inversion is used."
+  },
+  "correctness": {
+    "job_id": "d-exact-streaming-direct-v3-20261205",
+    "state": "succeeded",
+    "command": "Direct import of fla/ops/state_moe/exact.py, FP32 reference comparison, checkpoint backward comparison, and BF16 H20 finite-value gate",
+    "shape_fp32_reference": "B=2,T=7,H=2,K=4,V=6,E=3,index_dim=2,read_topk=2,reference_chunk=7,candidate_chunk=3",
+    "shape_bf16_h20": "B=1,T=128,H=8,K=64,V=128,E=16,index_dim=4,read_topk=2,chunk_size=32",
+    "fp32_forward_max_abs": 0.0,
+    "fp32_state_max_abs": 0.0,
+    "fp32_backward_max_abs": 1.1641532182693481e-10,
+    "bf16_output_dtype": "torch.bfloat16",
+    "bf16_state_dtype": "torch.float32",
+    "bf16_output_finite": true,
+    "bf16_state_finite": true,
+    "bf16_grad_finite": true,
+    "bf16_metadata_finite": true,
+    "bf16_metadata_shape": [2, 17, 2],
+    "bf16_peak_allocated_gib": 0.6975531578063965,
+    "bf16_elapsed_seconds": 0.35342834889888763
+  },
+  "benchmark": {
+    "job_id": "d-exact-streaming-benchmark-20261205",
+    "state": "succeeded",
+    "shape": "B=1,T=512,H=8,K=64,V=128,E=16,index_dim=4,read_topk=2,chunk_size=64",
+    "dtype": "torch.bfloat16",
+    "backward": true,
+    "variant": "exact_projected_state_routing_transition_first_pytorch",
+    "tokens_per_second": 502.96049462111705,
+    "median_seconds": 1.0179725952148437,
+    "peak_allocated_gib": 1.3241868019104004,
+    "peak_reserved_gib": 1.337890625,
+    "metadata_backend": "triton_fixed_capacity",
+    "metadata_median_ms": 0.2945919930934906,
+    "metadata_reference_median_ms": 0.2759679853916168,
+    "metadata_speedup_vs_reference": 0.9367803330080212,
+    "full_event_state_bytes": 268435456,
+    "projected_event_state_bytes": 8388608,
+    "selected_state_bytes": 33554432,
+    "streaming_state_bytes": 41943040,
+    "state_history_reduction_ratio": 6.4,
+    "triton_formal_gate": false
+  },
+  "environment_checks": {
+    "full_pytest_job_id": "d-state-history-streaming-20261204",
+    "full_pytest_state": "failed_before_test_collection",
+    "full_pytest_blocker": "The NiceData Pod checkout is a partial FLA source tree and imports fla.ops.cyfa during conftest collection. The direct D module test bypassed this unrelated package-tree blocker.",
+    "local_static_check": "python3 -m py_compile fla/ops/state_moe/exact.py tests/ops/test_state_moe_exact.py && git diff --check",
+    "local_static_check_state": "passed"
+  },
+  "remaining_blockers": [
+    "D full transition remains PyTorch and triton_formal_gate is false.",
+    "Full FLA pytest collection requires a complete unified Pod source tree."
+  ],
+  "raw_job_log_paths": [
+    "/data/codex-nicedata-jobs/d-exact-streaming-direct-v3-20261205/task-0000.log",
+    "/data/codex-nicedata-jobs/d-exact-streaming-benchmark-20261205/task-0000.log"
+  ]
+}

@@ -62,6 +62,21 @@ def test_compact_write_layout_triton_matches_reference():
         assert torch.equal(candidate_tensor, reference_tensor)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='GPU-native metadata requires CUDA')
+def test_compact_write_layout_handles_strided_batch_chunks():
+    full_write_expert = torch.tensor(
+        [[2, 0, 2, 1, 0, 2, 1], [0, 3, 3, 0, 2, 3, 1]],
+        device='cuda',
+        dtype=torch.int64,
+    )
+    chunk_view = full_write_expert[:, 2:7]
+    assert not chunk_view.is_contiguous()
+    candidate = _build_chunk_write_layout(chunk_view, experts=4)
+    reference = _build_chunk_write_layout_reference(chunk_view, experts=4)
+    for candidate_tensor, reference_tensor in zip(candidate, reference):
+        assert torch.equal(candidate_tensor, reference_tensor)
+
+
 def test_exact_matches_reference_and_is_chunk_invariant():
     inputs = _inputs()
     reference, reference_state, _ = exact_projected_state_routing_reference(

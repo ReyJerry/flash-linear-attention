@@ -1,0 +1,106 @@
+{
+  "run_id": "d3_exact_backward_gate_20261205",
+  "candidate": "D",
+  "stage": "D3",
+  "base_commit": "799144cb39200ebde9be985c5f6f475ade603af7",
+  "scope": "D3 compact transition backward gate",
+  "decision": "closed_with_explicit_backward_gate_false",
+  "precision": {
+    "inputs": "BF16",
+    "transition_accumulation": "FP32",
+    "formal_fp64": false
+  },
+  "implementation": {
+    "forward": "D2 Triton compact expert-major transition and selected-state read",
+    "backward": "PyTorch reference graph recomputation from the fixed compact route",
+    "compact_transition_backward": "not implemented",
+    "fused_backward_status": "incomplete",
+    "checkpoint_recompute": "D2 chunk boundary inputs are saved and the reference chunk is recomputed",
+    "reference_backward_is_fused": false
+  },
+  "source_sha256": {
+    "fla/ops/state_moe/exact.py": "45534542c92ca180bfded6e558dda8592376345a2d1ee7a4b11540875e0c19b9",
+    "benchmarks/ops/benchmark_state_moe_exact_d2.py": "0e1bdc6f2edcc84fa8fb2f0e809e85fe6cc082a7af0b7938a36d9febae876a17"
+  },
+  "nice_data": {
+    "model_id": 2102819,
+    "model_name": "fla4",
+    "org_id": 0,
+    "pod": "mpi-1917639778-launcher",
+    "gpu": "NVIDIA H20",
+    "job_id": "d2-triton-transition-gate-20261205-r8",
+    "job_state": "succeeded",
+    "exit_code": 0,
+    "log_path": "/data/codex-nicedata-jobs/d2-triton-transition-gate-20261205-r8/task-0000.log"
+  },
+  "d2_h20_evidence": {
+    "shape_correctness": {
+      "B": 1,
+      "T": 128,
+      "H": 8,
+      "K": 64,
+      "V": 128,
+      "E": 16,
+      "index_dim": 4,
+      "read_topk": 2,
+      "chunk_size": 64
+    },
+    "forward_gate": true,
+    "output_dtype": "torch.bfloat16",
+    "state_dtype": "torch.float32",
+    "output_finite": true,
+    "state_finite": true,
+    "output_max_abs_vs_reference": 0.00966501235961914,
+    "output_rms_vs_reference": 0.0005075016524642706,
+    "state_max_abs_vs_reference": 1.341104507446289e-07,
+    "state_rms_vs_reference": 1.563580198649106e-08,
+    "reference_backward_all_grad_finite": true,
+    "reference_backward_gradient_max_abs": {
+      "q": 3.1650415621697904e-10,
+      "k": 2.8467184165492654e-10,
+      "v": 2.0736479200422764e-10,
+      "log_decay": 7.450580596923828e-09,
+      "beta": 7.450580596923828e-09,
+      "address": 2.9103830456733704e-11,
+      "index_proj": 2.7284841053187847e-12,
+      "gamma": 8.731149137020111e-11
+    },
+    "benchmark": {
+      "B": 1,
+      "T": 512,
+      "H": 8,
+      "K": 64,
+      "V": 128,
+      "E": 16,
+      "index_dim": 4,
+      "read_topk": 2,
+      "chunk_size": 64,
+      "warmup": 1,
+      "repeats": 3,
+      "variant": "Triton forward plus reference backward",
+      "median_seconds": 0.7473981323242187,
+      "tokens_per_second": 685.0431889732047,
+      "peak_allocated_gib": 1.3352007865905762,
+      "peak_reserved_gib": 2.375,
+      "state_history_reduction_ratio": 6.4
+    }
+  },
+  "gates": {
+    "d2_triton_transition_forward_gate": true,
+    "d3_compact_transition_backward_gate": false,
+    "triton_formal_backward_gate": false,
+    "formal_training_ready": false
+  },
+  "evidence_refs": [
+    "../d2_triton_transition_h20_20261205/raw_results.json",
+    "../d2_triton_transition_h20_20261205/benchmark.csv",
+    "../d2_triton_transition_h20_20261205/infrastructure_evidence.json",
+    "../d2_triton_transition_h20_20261205/test.log"
+  ],
+  "infrastructure_evidence": {
+    "preserved": true,
+    "path": "../d2_triton_transition_h20_20261205/infrastructure_evidence.json",
+    "excluded_from_correctness": true
+  },
+  "conclusion": "D3 does not claim a fused Triton backward. D2 forward evidence remains valid, while the exact projected routing candidate stays blocked from formal training until compact transition backward and sparse readout/router gradient paths receive an independent correctness gate."
+}

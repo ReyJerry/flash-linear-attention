@@ -1,0 +1,1 @@
+{"status":"failed_after_bringup","variant":"state_moe_static","model":"state_moe_340M","gpu_count":8,"steps_completed":7,"first_train_ce":10.3756,"last_finite_train_ce":9.6021,"tokens":229376,"reason":"non-finite optimizer update at step 8","evidence":"NiceData job state-moe-ddp-smoke-8gpu-scale001"}

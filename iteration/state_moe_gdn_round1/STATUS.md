@@ -2,7 +2,7 @@
 
 ## Current state
 
-- Phase: 1, candidate gate and aligned screening
+- Phase: Round 1 architecture decision checkpoint
 - Research branch: `research/state_moe_gdn_round1`
 - Upstream baseline: `de713d5bfddf1d7835258d259e63f75c19059f89`
 - Repository: `ReyJerry/flash-linear-attention`
@@ -26,7 +26,9 @@
 - Validate D2 Triton-forward/reference-backward integration and continue toward a fused backward gate.
 - Reduce B3 full-sequence boundary checkpoint memory and validate the dynamic fused-scan gate.
 - Align S/B/D backbone, initialization, ShortConv, route budget, and provenance before formal screening.
-- Keep the 1B-token phase paused until the remaining candidate gates and fairness audit are complete.
+- Preserve the selected S implementation and evidence for the next scaling round.
+- Keep B/D out of long training until their remaining routing/backward gates are resolved.
+- Keep the 1B-token phase paused in this Round 1 task.
 
 ## Gates before long training
 

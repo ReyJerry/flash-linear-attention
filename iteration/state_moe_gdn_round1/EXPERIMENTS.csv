@@ -16,4 +16,4 @@ exact_h20_bf16_benchmark,D_exact_projected,0,9f57c104,benchmarks/ops/benchmark_s
 gdn_340_32gpu_20steps,gdn_340M_control,3407,gdn_control_harness_runtime,temporary GSA2 harness,2621440,7.7288,,,,0.60,,passed,32-GPU 20-step BF16 control,runs/gdn_340_32gpu_20steps/metrics.csv
 mom_340_8gpu_10steps,M_shared_mom,3407,95110a68,temporary GSA2 harness,327680,9.0035,,,,0.39,,passed,8-GPU BF16 smoke with official chunkwise transition,runs/mom_340_8gpu_10steps/metrics.csv
 gdn_340_250M_16gpu,gdn_340M_control,3407,f45015b7,temporary GSA2 harness,0,,,,,,running,250M screening in progress on 2x8 GPUs,runs/gdn_340_250M_16gpu/metrics.csv
-mom_340_250M_16gpu,M_shared_mom,3407,fcf47213,temporary GSA2 harness,0,,,,,,running,250M screening in progress on 2x8 GPUs,runs/mom_340_250M_16gpu/metrics.csv
+mom_340_250M_16gpu,M_shared_mom,3407,fcf47213,temporary GSA2 harness,249036800,3.1364,3.1364,14850,14850,10.6459,,passed_exploratory,actual batch 65536 tokens and formal protocol reconciliation pending,runs/mom_340_250M_16gpu/summary.json

@@ -20,10 +20,10 @@ The measurements below use NiceData `fla4`, one H20, `B=1,T=512,H=8,K=64,V=128,E
 | Variant | Public code SHA | Path | Median seconds | Tokens/s | Peak allocated GiB | Gate status |
 |---|---|---|---:|---:|---:|---|
 | S independent static | `60f92f03` | `StateMoEStatic -> chunk_state_moe_mom` | 0.009185 | 55,744 | 0.119 | BF16 H20 pass |
-| B boundary dynamic | `60f92f03` | boundary checkpoint reference | 1.142192 | 448 | 0.418 | BF16 H20 pass |
+| B boundary dynamic | `c5ce5f90` | official FLA GDN WY/UT transition with PyTorch compact dispatch and refresh-window checkpoint | 0.051863 at T=512; 0.199728 at T=2048 | 9,872 at T=512; 10,254 at T=2048 | 0.129 at T=512; 0.239 at T=2048 | BF16 H20 correctness and backward pass, final fused Boundary formal gate pending |
 | D exact projected | `60f92f03` | exact projected checkpoint reference | 1.983997 | 258 | 0.434 | BF16 H20 pass |
 
-The measurements are operator or layer microbenchmarks and are not end-to-end 340M training throughput. The raw JSONL, job IDs, and the earlier stale-code failure are under `runs/sbd_current_h20_bf16_t512/`.
+The measurements are operator or layer microbenchmarks and are not end-to-end 340M training throughput. The earlier 448 tok/s number was the stale PyTorch token-reference path. The current chunkwise results, raw benchmark CSV, test log, job IDs, and configuration are under `runs/b_boundary_chunkwise_h20/`.
 
 S also passed a separate long-sequence layer gate at `T=4096` with short convolution enabled. The BF16 forward/backward remained finite, measured `102.8 tok/s`, used `0.520 GiB` peak allocated memory, and produced nonzero finite write-route and read-route gradient norms of `5.60e-6` and `4.83e-7`.
 
@@ -32,7 +32,7 @@ S also passed a separate long-sequence layer gate at `T=4096` with short convolu
 - G has a formal BF16 baseline and a completed aligned 250M point.
 - M has a formal BF16 chunkwise bring-up and a completed aligned 250M point. Its implementation delegates transitions and backward to official GDN chunkwise code.
 - S has a current integrated chunkwise layer measurement at 55,744 tok/s at T=512. Its route metadata and sparse dispatch remain PyTorch code, so this is not a fused State MoE Triton result.
-- B has a current boundary reference measurement at 448 tok/s at T=512. It has no fused Triton candidate.
+- B now has an official FLA GDN chunkwise transition and backward path with GPU-resident compact write/read metadata. Eleven BF16 H20 tests pass, including causal prefix invariance, router gradients, official backward gradients, and tile-size consistency. Compact dispatch and refresh-window control remain PyTorch, so the final fused Boundary formal gate is pending and B has not entered the 340M training matrix.
 - D has a current exact projected reference measurement at 258 tok/s at T=512. It has no fused Triton candidate.
 
 ## Decision status

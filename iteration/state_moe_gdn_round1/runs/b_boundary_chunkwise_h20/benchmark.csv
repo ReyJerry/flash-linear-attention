@@ -1,0 +1,3 @@
+run_id,shape,dtype,refresh_interval,kernel_tile_size,read_topk,warmup,iterations,median_seconds,tokens_per_second,peak_allocated_gib,peak_reserved_gib,job_id,status
+b_boundary_chunkwise_h20_t512,"B1 T512 H8 K64 V128 E16",bfloat16,64,64,2,2,5,0.051863,9872.13,0.129198,0.132812,9ea95dd267de4f3681580d3c97e6329a,completed
+b_boundary_chunkwise_h20_t2048,"B1 T2048 H8 K64 V128 E16",bfloat16,64,64,2,1,3,0.199728,10253.96,0.238702,0.267578,4f2002b0cc9b4de0b515cdfb071c5d5f,completed

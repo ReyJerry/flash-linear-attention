@@ -1,0 +1,3 @@
+tests/ops/test_state_moe_boundary.py 11 passed in 29.76s
+
+Covered reference agreement, checkpoint backward, non-divisible windows, BF16 finite FP32 transition accumulation, GPU-local compact metadata, write-before-read ordering, causal prefix invariance, router and transition gradients, official tile16/32 agreement, and official BF16 backward router gradients.

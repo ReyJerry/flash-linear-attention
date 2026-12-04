@@ -39,10 +39,10 @@ Every run must have a unique run ID, code commit SHA, configuration, seed, effec
 
 ## Verified evidence
 
-- Current-code BF16 H20 candidate gate completed on one H20 at `B=1,T=512,H=8,K=64,V=128,E=16,Kr=2`. S used the integrated official GDN chunkwise transition and measured `55,744 tok/s` with `0.119 GiB` peak allocated memory. B measured `448 tok/s` with `0.418 GiB`, and D measured `258 tok/s` with `0.434 GiB`. These are microbenchmarks, not end-to-end 340M training throughput.
+- Earlier BF16 H20 reference gates at `B=1,T=512,H=8,K=64,V=128,E=16,Kr=2` measured 55,744 tok/s for the S layer, 448 tok/s for the B token-reference path, and 258 tok/s for the D checkpoint reference. These historical microbenchmarks are retained for comparison and are not end-to-end 340M training throughput.
 - S also passed a BF16 `T=4096` layer gate with short convolution enabled. The result was finite at `102.8 tok/s`, `0.520 GiB` peak allocated memory, with finite nonzero route-key gradients.
-- S's GPU-native metadata path passed 12 BF16 H20 tests and measured `131,164 tok/s` for operator fwd+bwd at T=512 with `0.041 GiB` peak allocated memory. The benchmark remains operator-level and device sort is still the main metadata cost.
-- D's transition-first PyTorch path passed 7 BF16 H20 tests and measured `1,040 tok/s` at T=512 with `1.383 GiB` peak allocated memory. It remains outside the Triton formal gate.
+- S's GPU-native metadata path passed 12 BF16 H20 tests and the integrated main-branch recheck measured `140,049 tok/s` for operator fwd+bwd at T=512 with `0.041 GiB` peak allocated memory. The benchmark remains operator-level and device sort is still the main metadata cost.
+- D's integrated transition-first PyTorch path passed 7 BF16 H20 tests and measured `1,084 tok/s` at T=512 with `1.383 GiB` peak allocated memory. It remains outside the Triton formal gate.
 - The first S retry is retained as a failed record because its remote launch used the pre-fix q/k/v dtype path. It is excluded from current-code evidence.
 - B chunkwise increment `c5ce5f90` uses GPU-resident expert-stream metadata and official FLA GDN WY/UT transition/backward inside each refresh window. The BF16 H20 test job passed 11 tests. Current warmed forward/backward measurements are `9,872 tok/s` at `T=512` with `0.129 GiB` allocated and `10,254 tok/s` at `T=2048` with `0.239 GiB` allocated. The final fused Boundary formal gate remains pending because compact dispatch and refresh control are still PyTorch. Raw records are under `runs/b_boundary_chunkwise_h20/`.
 

@@ -48,6 +48,10 @@ The aligned B Boundary smoke checkpoint was evaluated independently at context 4
 
 The aligned S final checkpoint was evaluated independently on the fixed FineWeb-Edu `val_sampled` Parquet split at context `4096`. Eight batches contributed `32,768` valid tokens under BF16 forward. Token-weighted Validation CE was `6.66405` with PPL `783.72`. The validation job used the clean FLA import path and is recorded in `runs/s_static_aligned_340M_bf16_r1/validation_ce.json`.
 
+## S route diagnostics
+
+The aligned S 250M checkpoint was profiled on eight held-out validation batches. All 24 layers produced write/read distributions and finite gate statistics. Mean write gate was `0.5898`, mean read-weight entropy was `0.6376`, and every layer activated at least 8 of 16 write experts in the sampled tokens. The per-layer raw counts are under `runs/s_static_aligned_route_diagnostics_20261205/`.
+
 ## Current-code H20 candidate gate
 
 The measurements below use NiceData `fla4`, one H20, `B=1,T=512,H=8,K=64,V=128,E=16,read_topk=2`, BF16 inputs and FP32 accumulation. S has both an operator-level GPU-native metadata benchmark and a layer-level measurement. B and D measurements are reported separately because their current paths have different transition organizations.

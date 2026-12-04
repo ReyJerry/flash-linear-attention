@@ -90,11 +90,14 @@ def main() -> None:
         torch.cuda.synchronize()
 
     elapsed = []
+    peak_allocated = []
+    peak_reserved = []
     for _ in range(args.iterations):
         for tensor in inputs:
             if tensor.grad is not None:
                 tensor.grad = None
         if args.device.startswith("cuda"):
+            torch.cuda.reset_peak_memory_stats()
             start_event = torch.cuda.Event(enable_timing=True)
             end_event = torch.cuda.Event(enable_timing=True)
             start_event.record()
@@ -102,6 +105,8 @@ def main() -> None:
             end_event.record()
             end_event.synchronize()
             elapsed.append(start_event.elapsed_time(end_event) / 1000.0)
+            peak_allocated.append(torch.cuda.max_memory_allocated() / 2**30)
+            peak_reserved.append(torch.cuda.max_memory_reserved() / 2**30)
         else:
             start = time.perf_counter()
             _run(args, inputs)
@@ -115,6 +120,9 @@ def main() -> None:
     print(f"refresh_interval={args.refresh_interval} kernel_tile_size={args.kernel_tile_size} read_topk={args.read_topk}")
     print(f"steady_state_forward_backward_seconds={seconds:.6f}")
     print(f"steady_state_tokens_per_second={tokens_per_second:.2f}")
+    if peak_allocated:
+        print(f"peak_memory_allocated_gib={max(peak_allocated):.6f}")
+        print(f"peak_memory_reserved_gib={max(peak_reserved):.6f}")
 
 
 if __name__ == "__main__":

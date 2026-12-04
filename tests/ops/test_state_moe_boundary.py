@@ -3,6 +3,7 @@
 import pytest
 import torch
 
+from fla.ops.state_moe.boundary import _build_compact_events
 from fla.ops.state_moe.boundary import state_moe_boundary, state_moe_boundary_ref
 
 
@@ -139,3 +140,107 @@ def test_bfloat16_forward_uses_finite_fp32_transition_accumulation():
     assert torch.isfinite(final.float()).all()
     torch.testing.assert_close(output.float(), expected.float(), atol=2e-2, rtol=2e-2)
     torch.testing.assert_close(final.float(), expected_final.float(), atol=2e-2, rtol=2e-2)
+
+
+def test_compact_metadata_is_device_local_and_write_then_read():
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    write_idx = torch.tensor([[0, 1, 0, 2]], device=device, dtype=torch.int64)
+    read_idx = torch.tensor([[[0, 2], [1, 0], [2, 1], [0, 1]]], device=device, dtype=torch.int64)
+    event_tokens, event_is_write, streams, cu_seqlens, read_positions = _build_compact_events(
+        write_idx, read_idx, num_experts=4
+    )
+    assert event_tokens.device.type == device.type
+    assert event_is_write.device.type == device.type
+    assert streams.device.type == device.type
+    assert cu_seqlens.device.type == device.type
+    assert read_positions.device.type == device.type
+    # The event shared by token 0 and expert 0 is marked as a write, so its
+    # official GDN output observes the write before the read is gathered.
+    read_positions = read_positions.reshape_as(read_idx)
+    assert event_is_write[read_positions[0, 0, 0]]
+
+
+def test_boundary_future_perturbation_does_not_change_prefix():
+    base = _inputs(batch=1, length=12, heads=1, key_dim=4, value_dim=6, experts=4)
+    output, _ = state_moe_boundary(
+        *base[:6],
+        index_proj=base[6],
+        gamma=base[7],
+        refresh_interval=4,
+        kernel_tile_size=3,
+        read_topk=2,
+    )
+    changed = [tensor.clone() for tensor in base]
+    changed[0][:, 8:] += 3.0
+    changed[1][:, 8:] -= 2.0
+    changed[2][:, 8:] *= -4.0
+    changed[3][:, 8:] = changed[3][:, 8:] - 0.2
+    changed[4][:, 8:] = changed[4][:, 8:].clamp(0.0, 1.0)
+    output_changed, _ = state_moe_boundary(
+        *changed[:6],
+        index_proj=changed[6],
+        gamma=changed[7],
+        refresh_interval=4,
+        kernel_tile_size=3,
+        read_topk=2,
+    )
+    torch.testing.assert_close(output[:, :8], output_changed[:, :8], atol=2e-5, rtol=2e-5)
+
+
+def test_boundary_router_and_transition_gradients_are_finite():
+    base = _inputs(batch=1, length=10, heads=2, key_dim=5, value_dim=7, experts=4)
+    tensors = [tensor.detach().clone().requires_grad_() for tensor in base]
+    output, final = state_moe_boundary(
+        *tensors[:6],
+        index_proj=tensors[6],
+        gamma=tensors[7],
+        refresh_interval=4,
+        kernel_tile_size=3,
+        read_topk=2,
+        output_final_state=True,
+    )
+    (output.float().square().mean() + 0.1 * final.float().square().mean()).backward()
+    for tensor in tensors:
+        assert tensor.grad is not None
+        assert torch.isfinite(tensor.grad.float()).all()
+    assert tensors[5].grad.abs().sum() > 0
+    assert tensors[6].grad.abs().sum() > 0
+    assert tensors[7].grad.abs().sum() > 0
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required for the official chunk path")
+def test_official_boundary_tile_sizes_match_bf16_reference():
+    inputs = _inputs(batch=1, length=37, heads=2, key_dim=8, value_dim=16, experts=4, dtype=torch.bfloat16)
+    inputs = tuple(tensor.cuda() for tensor in inputs)
+    output_16, final_16 = state_moe_boundary(
+        *inputs[:6], index_proj=inputs[6], gamma=inputs[7],
+        refresh_interval=7, kernel_tile_size=16, read_topk=2, output_final_state=True,
+    )
+    output_32, final_32 = state_moe_boundary(
+        *inputs[:6], index_proj=inputs[6], gamma=inputs[7],
+        refresh_interval=7, kernel_tile_size=32, read_topk=2, output_final_state=True,
+    )
+    torch.testing.assert_close(output_16.float(), output_32.float(), atol=8e-2, rtol=8e-2)
+    torch.testing.assert_close(final_16.float(), final_32.float(), atol=8e-2, rtol=8e-2)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required for the official chunk path")
+def test_official_boundary_backward_has_finite_router_gradients():
+    base = _inputs(batch=1, length=29, heads=2, key_dim=8, value_dim=16, experts=4, dtype=torch.bfloat16)
+    tensors = tuple(tensor.cuda().detach().requires_grad_() for tensor in base)
+    output, final = state_moe_boundary(
+        *tensors[:6],
+        index_proj=tensors[6],
+        gamma=tensors[7],
+        refresh_interval=7,
+        kernel_tile_size=16,
+        read_topk=2,
+        output_final_state=True,
+    )
+    (output.float().square().mean() + 0.1 * final.float().square().mean()).backward()
+    for tensor in tensors:
+        assert tensor.grad is not None
+        assert torch.isfinite(tensor.grad.float()).all()
+    assert tensors[5].grad.abs().sum() > 0
+    assert tensors[6].grad.abs().sum() > 0
+    assert tensors[7].grad.abs().sum() > 0

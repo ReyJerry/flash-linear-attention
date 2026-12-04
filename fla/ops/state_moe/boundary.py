@@ -32,6 +32,9 @@ from typing import Any
 import torch
 from torch.utils.checkpoint import checkpoint
 
+from fla.ops.gated_delta_rule import chunk_gated_delta_rule
+from fla.ops.gated_delta_rule import naive_recurrent_gated_delta_rule
+
 
 def _validate_inputs(
     q: torch.Tensor,
@@ -183,7 +186,103 @@ def _write_indices(k: torch.Tensor, route_keys: torch.Tensor) -> torch.Tensor:
     return logits.mean(dim=2).argmax(dim=-1)
 
 
-def _segment_forward(
+def _stable_topk(logits: torch.Tensor, topk: int) -> torch.Tensor:
+    """Select a deterministic Top-K entirely on the activation device."""
+    expert = torch.arange(logits.shape[-1], device=logits.device, dtype=logits.dtype)
+    adjusted = logits - expert.view(1, 1, -1) * torch.finfo(logits.dtype).eps
+    return adjusted.topk(topk, dim=-1, sorted=True).indices
+
+
+def _build_compact_events(
+    write_idx: torch.Tensor,
+    read_idx: torch.Tensor,
+    num_experts: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Build a GPU-resident write/read event stream for one refresh window.
+
+    Each batch/expert pair is a causal stream.  A token can contribute a write
+    event, one or more read-only events, or one event that is both a write and
+    a read.  Stable integer keys make the write-before-read tie at the same
+    token explicit without moving routing metadata to the host.
+    """
+    batch, length = write_idx.shape
+    topk = read_idx.shape[-1]
+    device = write_idx.device
+    total_tokens = batch * length
+    token_ids = torch.arange(total_tokens, device=device, dtype=torch.long)
+    batch_ids = token_ids.div(length, rounding_mode="floor")
+    write_experts = write_idx.reshape(-1).long()
+    read_experts = read_idx.reshape(-1).long()
+    read_tokens = token_ids[:, None].expand(-1, topk).reshape(-1)
+    read_batches = batch_ids[:, None].expand(-1, topk).reshape(-1)
+
+    write_streams = batch_ids * num_experts + write_experts
+    read_streams = read_batches * num_experts + read_experts
+    write_keys = write_streams * total_tokens + token_ids
+    read_keys = read_streams * total_tokens + read_tokens
+
+    event_keys = torch.cat((write_keys, read_keys)).unique(sorted=True)
+    write_positions = torch.searchsorted(event_keys, write_keys)
+    event_is_write = torch.zeros(event_keys.numel(), device=device, dtype=torch.bool)
+    event_is_write[write_positions] = True
+    read_positions = torch.searchsorted(event_keys, read_keys)
+
+    event_tokens = event_keys.remainder(total_tokens)
+    event_streams = event_keys.div(total_tokens, rounding_mode="floor")
+    sequence_streams = event_streams.unique(sorted=True)
+    sequence_ids = torch.searchsorted(sequence_streams, event_streams)
+    sequence_lengths = torch.bincount(sequence_ids, minlength=sequence_streams.numel())
+    cu_seqlens = torch.cat((sequence_lengths.new_zeros(1), sequence_lengths.cumsum(0)))
+    return event_tokens, event_is_write, sequence_streams, cu_seqlens, read_positions
+
+
+def _compact_inputs(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_decay: torch.Tensor,
+    beta: torch.Tensor,
+    event_tokens: torch.Tensor,
+    event_is_write: torch.Tensor,
+) -> tuple[torch.Tensor, ...]:
+    """Gather event tensors while keeping all indices on the activation device."""
+    batch, length, heads, key_dim = q.shape
+    value_dim = v.shape[-1]
+    q_flat = q.reshape(batch * length, heads, key_dim)
+    k_flat = k.reshape(batch * length, heads, key_dim)
+    v_flat = v.reshape(batch * length, heads, value_dim)
+    g_flat = log_decay.reshape(batch * length, heads)
+    beta_flat = beta.reshape(batch * length, heads)
+    event_q = q_flat.index_select(0, event_tokens).unsqueeze(0).contiguous()
+    event_k = k_flat.index_select(0, event_tokens).unsqueeze(0).contiguous()
+    event_v = v_flat.index_select(0, event_tokens).unsqueeze(0).contiguous()
+    write_mask = event_is_write.to(dtype=torch.float32).unsqueeze(-1)
+    event_g = g_flat.float().index_select(0, event_tokens) * write_mask
+    event_beta = beta_flat.float().index_select(0, event_tokens) * write_mask
+    return event_q, event_k, event_v, event_g.unsqueeze(0).contiguous(), event_beta.unsqueeze(0).contiguous()
+
+
+def _compact_initial_state(
+    state: torch.Tensor,
+    sequence_streams: torch.Tensor,
+) -> torch.Tensor:
+    batch, heads, experts, key_dim, value_dim = state.shape
+    flat_state = state.permute(0, 2, 1, 3, 4).reshape(batch * experts, heads, key_dim, value_dim)
+    return flat_state.index_select(0, sequence_streams).contiguous()
+
+
+def _restore_state(
+    state: torch.Tensor,
+    sequence_streams: torch.Tensor,
+    compact_final: torch.Tensor,
+) -> torch.Tensor:
+    batch, heads, experts, key_dim, value_dim = state.shape
+    flat_state = state.permute(0, 2, 1, 3, 4).reshape(batch * experts, heads, key_dim, value_dim)
+    flat_state = flat_state.index_copy(0, sequence_streams, compact_final)
+    return flat_state.reshape(batch, experts, heads, key_dim, value_dim).permute(0, 2, 1, 3, 4).contiguous()
+
+
+def _compact_window_official(
     state: torch.Tensor,
     q: torch.Tensor,
     k: torch.Tensor,
@@ -199,44 +298,131 @@ def _segment_forward(
     scale: float,
     kernel_tile_size: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Run one refresh window with a fixed boundary routing decision."""
-    batch, length, heads, key_dim = q.shape
-    value_dim = v.shape[-1]
-    if read_weight is None:
-        if route_keys is None or index_proj is None or gamma is None:
-            raise ValueError("dynamic read routing requires route_keys, index_proj, and gamma.")
+    """Run a window through the official FLA WY/UT GDN forward/backward."""
+    if route_keys is not None and index_proj is not None and gamma is not None and read_weight is None:
         read_weight = _read_weights(q, state, read_idx, route_keys, index_proj, gamma, scale)
-    else:
-        read_weight = read_weight.float()
+    elif read_weight is None:
+        raise ValueError("dynamic read routing requires route_keys, index_proj, and gamma.")
 
-    qf = q.float()
-    kf = k.float()
-    vf = v.float()
-    log_decay_f = log_decay.float()
-    beta_f = beta.float()
-    outputs: list[torch.Tensor] = []
-    for tile_start in range(0, length, kernel_tile_size):
-        tile_end = min(tile_start + kernel_tile_size, length)
-        for offset in range(tile_start, tile_end):
-            write_expert = write_idx[:, offset].long()
-            state_index = write_expert.view(batch, 1, 1, 1, 1).expand(batch, heads, 1, key_dim, value_dim)
-            selected = state.gather(dim=2, index=state_index).squeeze(2)
-            decay = log_decay_f[:, offset].exp().unsqueeze(-1).unsqueeze(-1)
-            selected = selected * decay
-            key = kf[:, offset]
-            value = vf[:, offset]
-            correction = torch.einsum("bhkv,bhk->bhv", selected, key)
-            update = beta_f[:, offset].unsqueeze(-1) * (value - correction)
-            updated = selected + key.unsqueeze(-1) * update.unsqueeze(-2)
-            state = state.scatter(dim=2, index=state_index, src=updated.unsqueeze(2))
+    event_tokens, event_is_write, sequence_streams, cu_seqlens, read_positions = _build_compact_events(
+        write_idx, read_idx, state.shape[2]
+    )
+    event_q, event_k, event_v, event_g, event_beta = _compact_inputs(
+        q, k, v, log_decay, beta, event_tokens, event_is_write
+    )
+    compact_initial = _compact_initial_state(state, sequence_streams)
+    compact_output, compact_final = chunk_gated_delta_rule(
+        q=event_q,
+        k=event_k,
+        v=event_v,
+        g=event_g,
+        beta=event_beta,
+        scale=scale,
+        initial_state=compact_initial,
+        output_final_state=True,
+        state_v_first=False,
+        cu_seqlens=cu_seqlens,
+        chunk_size=kernel_tile_size,
+    )
+    read_values = compact_output.squeeze(0).index_select(0, read_positions)
+    batch, length = write_idx.shape
+    topk = read_idx.shape[-1]
+    heads = q.shape[2]
+    value_dim = v.shape[-1]
+    read_values = read_values.reshape(batch, length, topk, heads, value_dim)
+    output = (
+        read_values.float()
+        * read_weight.float().unsqueeze(-1).unsqueeze(-1)
+    ).sum(dim=2).to(v.dtype)
+    return output, _restore_state(state, sequence_streams, compact_final)
 
-            read_experts = read_idx[:, offset].long()
-            read_index = read_experts.view(batch, 1, -1, 1, 1).expand(batch, heads, -1, key_dim, value_dim)
-            read_state = state.gather(dim=2, index=read_index)
-            read_value = torch.einsum("bhrkv,bhk->bhrv", read_state, qf[:, offset] * scale)
-            outputs.append(torch.einsum("bhrv,br->bhv", read_value, read_weight[:, offset].float()))
 
-    return torch.stack(outputs, dim=1).to(v.dtype), state
+def _compact_window_reference(
+    state: torch.Tensor,
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_decay: torch.Tensor,
+    beta: torch.Tensor,
+    write_idx: torch.Tensor,
+    read_idx: torch.Tensor,
+    read_weight: torch.Tensor | None,
+    route_keys: torch.Tensor | None,
+    index_proj: torch.Tensor | None,
+    gamma: torch.Tensor | None,
+    scale: float,
+    kernel_tile_size: int,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Small-shape reference using the same compact event metadata."""
+    if route_keys is not None and index_proj is not None and gamma is not None and read_weight is None:
+        read_weight = _read_weights(q, state, read_idx, route_keys, index_proj, gamma, scale)
+    elif read_weight is None:
+        raise ValueError("dynamic read routing requires route_keys, index_proj, and gamma.")
+
+    event_tokens, event_is_write, sequence_streams, cu_seqlens, read_positions = _build_compact_events(
+        write_idx, read_idx, state.shape[2]
+    )
+    event_q, event_k, event_v, event_g, event_beta = _compact_inputs(
+        q, k, v, log_decay, beta, event_tokens, event_is_write
+    )
+    compact_initial = _compact_initial_state(state, sequence_streams)
+    compact_outputs: list[torch.Tensor] = []
+    compact_finals: list[torch.Tensor] = []
+    offsets = cu_seqlens.detach().cpu().tolist()
+    for start, end, initial in zip(offsets[:-1], offsets[1:], compact_initial.unbind(0)):
+        output, final = naive_recurrent_gated_delta_rule(
+            event_q[:, start:end],
+            event_k[:, start:end],
+            event_v[:, start:end],
+            event_beta[:, start:end],
+            event_g[:, start:end],
+            scale=scale,
+            initial_state=initial.unsqueeze(0),
+            output_final_state=True,
+        )
+        compact_outputs.append(output.squeeze(0))
+        compact_finals.append(final.squeeze(0))
+    compact_output = torch.cat(compact_outputs, dim=0)
+    compact_final = torch.stack(compact_finals, dim=0)
+    read_values = compact_output.index_select(0, read_positions)
+    batch, length = write_idx.shape
+    topk = read_idx.shape[-1]
+    heads = q.shape[2]
+    value_dim = v.shape[-1]
+    read_values = read_values.reshape(batch, length, topk, heads, value_dim)
+    output = (
+        read_values.float()
+        * read_weight.float().unsqueeze(-1).unsqueeze(-1)
+    ).sum(dim=2).to(v.dtype)
+    return output, _restore_state(state, sequence_streams, compact_final)
+
+
+def _boundary_window(
+    state: torch.Tensor,
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_decay: torch.Tensor,
+    beta: torch.Tensor,
+    write_idx: torch.Tensor,
+    read_idx: torch.Tensor,
+    read_weight: torch.Tensor | None,
+    route_keys: torch.Tensor | None,
+    index_proj: torch.Tensor | None,
+    gamma: torch.Tensor | None,
+    scale: float,
+    kernel_tile_size: int,
+    use_official: bool,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    if use_official:
+        return _compact_window_official(
+            state, q, k, v, log_decay, beta, write_idx, read_idx, read_weight,
+            route_keys, index_proj, gamma, scale, kernel_tile_size,
+        )
+    return _compact_window_reference(
+        state, q, k, v, log_decay, beta, write_idx, read_idx, read_weight,
+        route_keys, index_proj, gamma, scale, kernel_tile_size,
+    )
 
 
 def _boundary_impl(
@@ -259,6 +445,7 @@ def _boundary_impl(
     output_final_state: bool,
     return_metadata: bool,
     use_checkpoint: bool,
+    prefer_official: bool,
 ) -> tuple[torch.Tensor, torch.Tensor | None] | tuple[torch.Tensor, torch.Tensor | None, dict[str, Any]]:
     batch, length, heads, num_experts, effective_topk = _validate_inputs(
         q,
@@ -309,6 +496,7 @@ def _boundary_impl(
     segment_read_weights: list[torch.Tensor] = []
     outputs: list[torch.Tensor] = []
     boundary_indices = list(range(0, length, refresh_interval))
+    use_official = prefer_official and q.device.type == "cuda" and kernel_tile_size in (16, 32, 64)
     for start in boundary_indices:
         end = min(start + refresh_interval, length)
         boundary_state = state
@@ -326,7 +514,7 @@ def _boundary_impl(
                     gamma[:, start:end] if gamma.ndim == 3 else gamma,
                     scale,
                 )
-                segment_read_idx = route_logits.topk(effective_topk, dim=-1, sorted=True).indices
+                segment_read_idx = _stable_topk(route_logits, effective_topk)
         else:
             segment_read_idx = read_idx[:, start:end]
         segment_read_indices.append(segment_read_idx)
@@ -364,15 +552,20 @@ def _boundary_impl(
             scale,
             kernel_tile_size,
         )
-        if use_checkpoint:
+        has_grad_input = any(
+            isinstance(argument, torch.Tensor) and argument.requires_grad
+            for argument in segment_args
+        )
+        if use_checkpoint and torch.is_grad_enabled() and has_grad_input:
             segment_output, state = checkpoint(
-                _segment_forward,
+                _boundary_window,
                 *segment_args,
-                use_reentrant=False,
+                use_official,
+                use_reentrant=True,
                 preserve_rng_state=False,
             )
         else:
-            segment_output, state = _segment_forward(*segment_args)
+            segment_output, state = _boundary_window(*segment_args, use_official)
         outputs.append(segment_output)
 
     output = torch.cat(outputs, dim=1)
@@ -434,6 +627,7 @@ def state_moe_boundary_ref(
         output_final_state,
         return_metadata,
         use_checkpoint=False,
+        prefer_official=False,
     )
 
 
@@ -479,6 +673,7 @@ def state_moe_boundary(
         output_final_state,
         return_metadata,
         use_checkpoint=True,
+        prefer_official=True,
     )
 
 

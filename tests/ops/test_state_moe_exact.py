@@ -12,6 +12,8 @@ import torch
 
 from fla.layers.state_moe_exact import ExactProjectedStateRouting
 from fla.ops.state_moe.exact import (
+    _build_chunk_write_layout,
+    _build_chunk_write_layout_reference,
     exact_projected_state_routing,
     exact_projected_state_routing_reference,
 )
@@ -36,6 +38,28 @@ def _loss(output: torch.Tensor, final_state: torch.Tensor | None) -> torch.Tenso
     if final_state is not None:
         result = result + 0.1 * final_state.float().square().mean()
     return result
+
+
+def test_compact_write_layout_reference_is_stable():
+    write_expert = torch.tensor([[2, 0, 2, 1, 0, 2]], dtype=torch.int64)
+    event_tokens, event_mask, rank_by_token = _build_chunk_write_layout_reference(write_expert, experts=3)
+    assert event_tokens.tolist() == [[[1, 4, 0, 0, 0, 0], [3, 0, 0, 0, 0, 0], [0, 2, 5, 0, 0, 0]]]
+    assert event_mask.tolist() == [[[True, True, True, False, False, False], [True, True, False, False, False, False], [True, True, True, False, False, False]]]
+    assert rank_by_token.tolist() == [[[-1, -1, 0], [0, -1, 0], [0, -1, 1], [0, 0, 1], [1, 0, 1], [1, 0, 2]]]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='GPU-native metadata requires CUDA')
+def test_compact_write_layout_triton_matches_reference():
+    write_expert = torch.tensor(
+        [[2, 0, 2, 1, 0, 2, 1, 1], [0, 3, 3, 0, 2, 3, 1, 2]],
+        device='cuda',
+        dtype=torch.int64,
+    )
+    candidate = _build_chunk_write_layout(write_expert, experts=4)
+    reference = _build_chunk_write_layout_reference(write_expert, experts=4)
+    torch.cuda.synchronize()
+    for candidate_tensor, reference_tensor in zip(candidate, reference):
+        assert torch.equal(candidate_tensor, reference_tensor)
 
 
 def test_exact_matches_reference_and_is_chunk_invariant():

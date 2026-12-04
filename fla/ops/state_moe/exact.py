@@ -5,7 +5,7 @@
 # For a list of all contributors, visit:
 #   https://github.com/fla-org/flash-linear-attention/graphs/contributors
 
-"""Exact projected-state routing with chunk checkpoint/recompute.
+"""Exact projected-state routing with chunkwise transition-first execution.
 
 This module is a differentiable bring-up path for candidate D.  It keeps a
 fixed ``[key_dim, value_dim]`` state bank per ``(batch, head, expert)`` and
@@ -15,11 +15,12 @@ routing evaluates the current post-write state for every expert, combines a
 static address score with one scalar projected-state score, and reads only the
 selected top-k states.
 
-The implementation deliberately uses ordinary PyTorch tensor operations so it
-is an independent mathematical and autograd reference for a future Triton
-kernel.  Training can checkpoint each time chunk and recompute it in backward.
-No historical state is reconstructed by dividing by a decay, and no FP64
-computation is used.  BF16 inputs use FP32 accumulation by default.
+The default path separates a compact write-transition pass from a vectorized
+projected-state read pass for each time chunk.  It is still an independent
+PyTorch/autograd reference for a future Triton kernel.  Training can checkpoint
+each time chunk and recompute it in backward.  No historical state is
+reconstructed by dividing by a decay, and no FP64 computation is used.  BF16
+inputs use FP32 accumulation by default.
 """
 
 from __future__ import annotations
@@ -31,7 +32,6 @@ from typing import Any
 
 import torch
 import torch.nn.functional as F
-from torch.utils.checkpoint import checkpoint
 
 
 @dataclass(frozen=True)
@@ -87,6 +87,50 @@ class ExactRouteMetadata:
             'read_to_write_chunk': self.read_to_write_chunk,
             'chunk_size': self.chunk_size,
         }
+
+
+class _TensorCheckpoint(torch.autograd.Function):
+    """Checkpoint a tensor-only chunk without allocating a dummy tensor."""
+
+    @staticmethod
+    def forward(ctx, function, *inputs):
+        ctx.function = function
+        ctx.save_for_backward(*inputs)
+        with torch.no_grad():
+            return function(*inputs)
+
+    @staticmethod
+    def backward(ctx, *grad_outputs):
+        saved_inputs = ctx.saved_tensors
+        recompute_inputs = []
+        differentiable_positions = []
+        for position, saved in enumerate(saved_inputs):
+            recomputed = saved.detach()
+            if recomputed.is_floating_point() or recomputed.is_complex():
+                recomputed.requires_grad_(saved.requires_grad)
+            recompute_inputs.append(recomputed)
+            if recomputed.requires_grad:
+                differentiable_positions.append(position)
+
+        with torch.enable_grad():
+            outputs = ctx.function(*recompute_inputs)
+        if not isinstance(outputs, tuple):
+            outputs = (outputs,)
+        targets = [recompute_inputs[position] for position in differentiable_positions]
+        gradients = torch.autograd.grad(
+            outputs,
+            targets,
+            grad_outputs,
+            allow_unused=True,
+        )
+        input_gradients = [None] * len(saved_inputs)
+        for position, gradient in zip(differentiable_positions, gradients):
+            input_gradients[position] = gradient
+        return (None, *input_gradients)
+
+
+def _tensor_checkpoint(function, *inputs):
+    return _TensorCheckpoint.apply(function, *inputs)
 
 
 def _reject_fp64(*tensors: torch.Tensor | None) -> None:
@@ -257,6 +301,166 @@ def _run_exact_chunk(
     )
 
 
+def _gather_compact_events(x: torch.Tensor, event_tokens: torch.Tensor) -> torch.Tensor:
+    """Gather ``[B, C, ...]`` values into an expert-major ``[B, E, ...]`` row."""
+
+    batch, length = x.shape[:2]
+    batch_index = torch.arange(batch, device=x.device, dtype=torch.long)[:, None, None]
+    batch_index = batch_index.expand_as(event_tokens)
+    flat_index = (batch_index * length + event_tokens.clamp_min(0)).reshape(-1)
+    flat_x = x.reshape(batch * length, *x.shape[2:])
+    return flat_x.index_select(0, flat_index).reshape(*event_tokens.shape, *x.shape[2:])
+
+
+def _build_chunk_write_layout(
+    write_expert: torch.Tensor,
+    experts: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Build fixed-capacity compact write rows for one original-time chunk.
+
+    The rows are expert-major and stable in token order.  The capacity is the
+    chunk length, so the layout never needs a host-side count or a ragged
+    allocation.  ``event_mask`` identifies the real writes in each row.
+    """
+
+    batch, length = write_expert.shape
+    write_expert = write_expert.to(torch.long)
+    one_hot = F.one_hot(write_expert, num_classes=experts).to(torch.int32)
+    counts = one_hot.sum(dim=1)
+    rank = one_hot.cumsum(dim=1).gather(-1, write_expert[..., None]).squeeze(-1) - 1
+    batch_index = torch.arange(batch, device=write_expert.device, dtype=torch.long)[:, None]
+    batch_index = batch_index.expand_as(write_expert)
+    flat_slot = ((batch_index * experts + write_expert) * length + rank.to(torch.long)).reshape(-1)
+    event_tokens = torch.zeros(batch * experts * length, device=write_expert.device, dtype=torch.long)
+    token_index = torch.arange(length, device=write_expert.device, dtype=torch.long).expand(batch, length)
+    event_tokens.scatter_(0, flat_slot, token_index.reshape(-1))
+    event_tokens = event_tokens.reshape(batch, experts, length)
+    event_mask = torch.arange(length, device=write_expert.device, dtype=torch.long)[None, None, :] < counts[..., None]
+    return event_tokens, event_mask, one_hot.cumsum(dim=1).to(torch.int32) - 1
+
+
+def _run_transition_first_chunk(
+    state: torch.Tensor,
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_decay: torch.Tensor,
+    beta: torch.Tensor,
+    write_expert: torch.Tensor,
+    write_gate: torch.Tensor,
+    address: torch.Tensor,
+    index_proj: torch.Tensor,
+    gamma: torch.Tensor,
+    scale: float,
+    index_dim: int,
+    read_topk: int,
+    tie_break_epsilon: float,
+    return_metadata: bool,
+) -> tuple[torch.Tensor, ...]:
+    """Run one chunk as compact write transition followed by vectorized reads.
+
+    ``event_states`` contains only states after real compact writes.  Query
+    tokens with no preceding write gather the incoming boundary state.  The
+    routing pass materializes projected state channels and scalar scores, but
+    never materializes a full ``[time, expert, key, value]`` state history.
+    """
+
+    batch, length, heads, key_dim = q.shape
+    value_dim = v.shape[-1]
+    experts = address.shape[0]
+    state_boundary = state.permute(0, 2, 1, 3, 4).contiguous()
+    event_tokens, event_mask, rank_by_token = _build_chunk_write_layout(write_expert, experts)
+    rank_by_token = rank_by_token.to(torch.long)
+
+    event_k = _gather_compact_events(k, event_tokens)
+    event_v = _gather_compact_events(v, event_tokens)
+    event_decay = _gather_compact_events(log_decay, event_tokens)
+    event_beta = _gather_compact_events(beta, event_tokens)
+    event_gate = _gather_compact_events(write_gate.unsqueeze(-1), event_tokens).squeeze(-1)
+
+    # The compact transition is key-side first.  Every rank updates all
+    # expert rows in parallel, while invalid padded rows are identity events.
+    state_stream = state_boundary
+    event_states: list[torch.Tensor] = []
+    for rank in range(length):
+        active = event_mask[..., rank]
+        k_rank = event_k[:, :, rank].float()
+        v_rank = event_v[:, :, rank].float()
+        decay_rank = event_decay[:, :, rank].float().exp()
+        beta_rank = event_beta[:, :, rank].float()
+        gate_rank = event_gate[:, :, rank].float()
+        active_f = active[..., None]
+        decay_rank = torch.where(active_f, decay_rank, torch.ones_like(decay_rank))
+        beta_eff = beta_rank * gate_rank[..., None]
+        beta_eff = torch.where(active_f, beta_eff, torch.zeros_like(beta_eff))
+
+        state_float = state_stream.float()
+        decayed_state = state_float * decay_rank[..., None, None]
+        correction = torch.einsum('behk,behkv->behv', k_rank, decayed_state)
+        update = beta_eff[..., None] * (v_rank - correction)
+        updated_state = decayed_state + k_rank[..., None] * update[..., None, :]
+        if state_stream.dtype != torch.float32:
+            updated_state = updated_state.to(state_stream.dtype)
+        state_stream = torch.where(active[..., None, None, None], updated_state, state_stream)
+        event_states.append(state_stream)
+
+    event_states_stacked = torch.stack(event_states, dim=2)
+    event_z = event_states_stacked[..., :index_dim]
+    safe_rank = rank_by_token.permute(0, 2, 1).clamp_min(0)
+    gather_rank = safe_rank[..., None, None, None].expand(batch, experts, length, heads, key_dim, index_dim)
+    projected_state = event_z.gather(2, gather_rank)
+    boundary_z = state_boundary[..., :index_dim].unsqueeze(2).expand(batch, experts, length, heads, key_dim, index_dim)
+    has_write = rank_by_token.permute(0, 2, 1) >= 0
+    projected_state = torch.where(has_write[..., None, None, None], projected_state, boundary_z)
+    projected_state = projected_state.permute(0, 2, 3, 1, 4, 5).contiguous()
+
+    q_float = q.float()
+    index_proj_float = index_proj.float()
+    gamma_float = _gamma_for_heads(gamma.float(), heads)
+    projected_query = torch.einsum('bthk,kr->bthr', q_float, index_proj_float[:, :index_dim])
+    static_scores = torch.einsum('bthk,ek->bthe', q_float, address.float()) * scale
+    projected_query_state = torch.einsum('bthk,bthekr->bther', q_float, projected_state)
+    dynamic_scores = torch.einsum('bthr,bther->bthe', projected_query, projected_query_state)
+    dynamic_scores = dynamic_scores * gamma_float.unsqueeze(1)
+    combined_scores = static_scores + dynamic_scores
+    shared_scores = combined_scores.mean(dim=2)
+    selected_scores = _stable_selection_scores(shared_scores, tie_break_epsilon)
+    selected = torch.topk(selected_scores, k=read_topk, dim=-1, sorted=True).indices
+    selected_weights = torch.softmax(shared_scores.gather(-1, selected), dim=-1)
+
+    selected_rank = rank_by_token.gather(-1, selected)
+    selected_has_write = selected_rank >= 0
+    selected_rank = selected_rank.clamp_min(0)
+    flat_event_states = event_states_stacked.reshape(batch, experts * length, heads, key_dim, value_dim)
+    flat_selected = selected * length + selected_rank
+    gather_index = flat_selected.reshape(batch, length * read_topk, 1, 1, 1).expand(
+        batch, length * read_topk, heads, key_dim, value_dim
+    )
+    selected_written_state = flat_event_states.gather(1, gather_index).reshape(
+        batch, length, read_topk, heads, key_dim, value_dim
+    )
+    batch_index = torch.arange(batch, device=q.device, dtype=torch.long)[:, None, None].expand_as(selected)
+    selected_boundary_state = state_boundary[batch_index, selected]
+    selected_state = torch.where(
+        selected_has_write[..., None, None, None], selected_written_state, selected_boundary_state
+    )
+    read_value = torch.einsum('bthk,btrhkv->bthrv', q_float * scale, selected_state.float())
+    output = (read_value * selected_weights[:, :, None, :, None]).sum(dim=3)
+
+    final_state = state_stream.permute(0, 2, 1, 3, 4).contiguous()
+    if not return_metadata:
+        return output, final_state
+    return (
+        output,
+        final_state,
+        selected,
+        selected_weights,
+        shared_scores,
+        static_scores.mean(dim=2),
+        dynamic_scores.mean(dim=2),
+    )
+
+
 def _compact_metadata(
     write_expert: torch.Tensor,
     write_scores: torch.Tensor,
@@ -350,6 +554,7 @@ def exact_projected_state_routing(
     use_checkpoint: bool = True,
     return_final_state: bool = True,
     return_metadata: bool = False,
+    _transition_first: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor | None, ExactRouteMetadata | None]:
     """Run exact current-state projected routing.
 
@@ -395,6 +600,9 @@ def exact_projected_state_routing(
         return_metadata (bool, Optional):
             Return compact route metadata for diagnostics or a future kernel.
             Default: `False`.
+        _transition_first (bool, Optional):
+            Internal switch used by the independent token reference.  The
+            public/default candidate uses the compact transition-first path.
 
     Returns:
         A tuple ``(output, final_state, metadata)``.  ``output`` has shape
@@ -466,8 +674,21 @@ def exact_projected_state_routing(
         write_expert_chunk = write_expert[:, start:end]
         write_gate_chunk = write_gate[:, start:end]
 
-        def run_chunk(state_input, q_input, k_input, v_input, decay_input, beta_input, expert_input, gate_input):
-            return _run_exact_chunk(
+        def run_chunk(
+            state_input,
+            q_input,
+            k_input,
+            v_input,
+            decay_input,
+            beta_input,
+            expert_input,
+            gate_input,
+            address_input,
+            index_input,
+            gamma_input,
+        ):
+            runner = _run_transition_first_chunk if _transition_first else _run_exact_chunk
+            return runner(
                 state_input,
                 q_input,
                 k_input,
@@ -476,9 +697,9 @@ def exact_projected_state_routing(
                 beta_input,
                 expert_input,
                 gate_input,
-                address,
-                index_proj,
-                gamma,
+                address_input,
+                index_input,
+                gamma_input,
                 scale,
                 index_dim,
                 read_topk,
@@ -490,8 +711,8 @@ def exact_projected_state_routing(
             tensor.requires_grad
             for tensor in (state, q_chunk, k_chunk, v_chunk, log_decay_chunk, beta_chunk, address, index_proj, gamma)
         )
-        if should_checkpoint:
-            chunk_result = checkpoint(
+        if should_checkpoint and not return_metadata:
+            chunk_result = _tensor_checkpoint(
                 run_chunk,
                 state,
                 q_chunk,
@@ -501,7 +722,9 @@ def exact_projected_state_routing(
                 beta_chunk,
                 write_expert_chunk,
                 write_gate_chunk,
-                use_reentrant=False,
+                address_work,
+                index_proj,
+                gamma,
             )
         else:
             chunk_result = run_chunk(
@@ -513,6 +736,9 @@ def exact_projected_state_routing(
                 beta_chunk,
                 write_expert_chunk,
                 write_gate_chunk,
+                address_work,
+                index_proj,
+                gamma,
             )
         output_chunks.append(chunk_result[0])
         state = chunk_result[1]
@@ -551,6 +777,7 @@ def exact_projected_state_routing_reference(*args: Any, **kwargs: Any):
     if 'chunk_size' not in kwargs:
         kwargs['chunk_size'] = q.shape[1]
     kwargs['use_checkpoint'] = False
+    kwargs['_transition_first'] = False
     return exact_projected_state_routing(*args, **kwargs)
 
 
@@ -603,7 +830,7 @@ def benchmark_exact_projected_state_routing(
             read_topk=read_topk,
             index_dim=index_dim,
             chunk_size=chunk_size,
-            use_checkpoint=False,
+            use_checkpoint=True,
             return_metadata=False,
         )
         if backward:
@@ -635,7 +862,7 @@ def benchmark_exact_projected_state_routing(
         elapsed_ms.append(start.elapsed_time(end))
     median_seconds = statistics.median(elapsed_ms) / 1000
     return {
-        'variant': 'exact_projected_state_routing_reference',
+        'variant': 'exact_projected_state_routing_transition_first_pytorch',
         'batch': batch,
         'length': length,
         'heads': heads,
@@ -647,6 +874,8 @@ def benchmark_exact_projected_state_routing(
         'chunk_size': chunk_size,
         'dtype': str(dtype),
         'backward': int(backward),
+        'transition_first': 1,
+        'triton_formal_gate': 0,
         'cold_seconds': cold_seconds,
         'median_seconds': median_seconds,
         'tokens_per_second': batch * length / median_seconds,

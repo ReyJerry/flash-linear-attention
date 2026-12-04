@@ -137,6 +137,34 @@ def test_exact_bfloat16_backward_is_finite_without_fp64_state():
         assert torch.isfinite(tensor.grad.float()).all()
 
 
+def test_exact_transition_first_is_causal_across_chunk_boundaries():
+    inputs = _inputs(requires_grad=False)
+    baseline, baseline_state, _ = exact_projected_state_routing(
+        *inputs,
+        read_topk=2,
+        index_dim=2,
+        chunk_size=3,
+        use_checkpoint=False,
+    )
+    changed = list(inputs)
+    changed[0] = changed[0].clone()
+    changed[1] = changed[1].clone()
+    changed[2] = changed[2].clone()
+    changed[0][:, 5:] += 3.0
+    changed[1][:, 5:] -= 2.0
+    changed[2][:, 5:] += 1.5
+    changed_output, changed_state, _ = exact_projected_state_routing(
+        *changed,
+        read_topk=2,
+        index_dim=2,
+        chunk_size=3,
+        use_checkpoint=False,
+    )
+    assert torch.allclose(changed_output[:, :5], baseline[:, :5], rtol=2e-5, atol=2e-6)
+    assert not torch.allclose(changed_output[:, 5:], baseline[:, 5:])
+    assert not torch.allclose(changed_state, baseline_state)
+
+
 def test_exact_layer_uses_shared_qk_projection_and_correct_value_shape():
     torch.manual_seed(3)
     layer = ExactProjectedStateRouting(

@@ -1,0 +1,12 @@
+run_id,variant,seed,code_sha,config_path,tokens,train_ce,val_ce,tokens_per_s,tokens_per_s_gpu,peak_gib,gpu_hours,status,reason,raw_path
+state_moe_bringup_fp32,state_moe_compact,1,7276af0d,tests/ops/test_state_moe.py,,,,,,0.04,0.01,passed,,runs/state_moe_bringup_fp32/summary.json
+state_moe_forward_5e5e42cd,state_moe_compact_forward,0,5e5e42cd,benchmarks/ops/benchmark_state_moe.py,,,,1541435,1541435,0.1136,0.01,passed,,runs/state_moe_forward_5e5e42cd/benchmark.csv
+state_moe_fwdbwd_7276af0d,state_moe_compact_fwdbwd,0,7276af0d,benchmarks/ops/benchmark_state_moe.py,,,,331682,331682,0.1418,0.01,passed,,runs/state_moe_fwdbwd_7276af0d/benchmark.csv
+state_moe_layer_smoke_9b5a3f07,state_moe_static_layer,0,9b5a3f07,tests/layers/test_state_moe.py,,,,,,0.04,0.01,passed,,runs/state_moe_layer_smoke_9b5a3f07/summary.json
+state_moe_fineweb_smoke_9b5a3f07,state_moe_340M,3407,9b5a3f07,temporary GSA2 harness,4096,10.3737,,,,0.16,0.00,failed,non-finite loss after first optimizer step,runs/state_moe_fineweb_smoke_9b5a3f07/summary.json
+gdn_340_depth_control,gdn_340M,3407,unknown_legacy_image,temporary GSA2 harness,,,,,,0.00,0.00,passed,finite gradients at 24 layers in mixed-precision audit,runs/gdn_340_depth_control/summary.json
+
+mom_h20_bf16_bringup,M_shared_mom,0,95110a68,fla/ops/state_moe/mom.py,,,,,,0.0,,passed,,runs/mom_h20_bf16_bringup/summary.json
+static_h20_bf16_bringup,S_static_chunk,0,ffafaeda,fla/ops/state_moe/static_chunk.py,,,,,,0.0,,passed,,runs/static_h20_bf16_bringup/summary.json
+boundary_h20_bf16_bringup,B_boundary,0,aad36d94,fla/ops/state_moe/boundary.py,,,,,,0.0,,passed,,runs/boundary_h20_bf16_bringup/summary.json
+exact_h20_bf16_bringup,D_exact_projected,0,9f57c104,fla/ops/state_moe/exact.py,,,,,,0.0,,passed,,runs/exact_h20_bf16_bringup/summary.json

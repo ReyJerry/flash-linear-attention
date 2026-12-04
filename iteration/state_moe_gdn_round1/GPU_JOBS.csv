@@ -1,0 +1,5 @@
+job_id,run_id,model_id,org_id,pod_or_nodes,gpu_count,gpu_assignment,phase,start_time,end_time,tokens,gpu_hours,status,log_path,notes
+state-moe-round1-benchmark-5e5e42cd,state_moe_forward_5e5e42cd,2102819,0,mpi-1917639778-launcher,1,GPU0,Phase0,,,0,0.01,succeeded,/data/codex-nicedata-jobs/state-moe-round1-benchmark-5e5e42cd/task-0000.log,forward-only compact benchmark
+state-moe-round1-fwdbwd-7276af0d,state_moe_fwdbwd_7276af0d,2102819,0,mpi-1917639778-launcher,1,GPU0,Phase0,,,0,0.01,succeeded,/data/codex-nicedata-jobs/state-moe-round1-fwdbwd-7276af0d/task-0000.log,compact forward and Triton backward benchmark
+state-moe-fineweb-smoke-9b5a3f07-r2,state_moe_fineweb_smoke_9b5a3f07,2102819,0,mpi-1917639778-launcher,1,GPU0,Phase1 bring-up,,,4096,0.01,failed,/data/codex-nicedata-jobs/state-moe-fineweb-smoke-9b5a3f07-r2/task-0000.log,first optimizer step finite then non-finite loss
+

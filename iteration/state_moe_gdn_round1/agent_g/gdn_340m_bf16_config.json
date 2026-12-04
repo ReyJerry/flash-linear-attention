@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "experiment_id": "gdn_340m_bf16_fineweb_round1",
+  "architecture": "ordinary_gdn",
+  "model_api": "fla.models.GatedDeltaNetConfig",
+  "operator_api": "fla.ops.gated_delta_rule.chunk_gated_delta_rule",
+  "model": {
+    "hidden_size": 1024,
+    "num_hidden_layers": 24,
+    "num_heads": 8,
+    "num_v_heads": 8,
+    "head_dim": 64,
+    "expand_v": 2.0,
+    "attn_mode": "chunk",
+    "max_position_embeddings": 4096,
+    "use_cache": false,
+    "use_gate": true,
+    "use_short_conv": true,
+    "conv_size": 4,
+    "hidden_ratio": 4,
+    "hidden_act": "swish",
+    "vocab_size": 32000,
+    "norm_eps": 1e-6,
+    "fuse_norm": true,
+    "fuse_swiglu": true,
+    "fuse_cross_entropy": true,
+    "fuse_linear_cross_entropy": false,
+    "tie_word_embeddings": false
+  },
+  "precision": {
+    "training": "bf16-mixed",
+    "activation_dtype": "bfloat16",
+    "parameter_dtype": "bfloat16",
+    "gate_parameter_dtype": "float32",
+    "accumulation": "official_fla_fp32_accumulation_where_applicable"
+  },
+  "seed": 42,
+  "data": {
+    "dataset": "FineWeb-Edu sample 100BT",
+    "root_env_var": "FINEWEB_EDU_ROOT",
+    "default_root": "/mnt/cephfs/akseli/fineweb-edu/sample/100BT"
+  },
+  "training": {
+    "context_length": 4096,
+    "reference_world_size": 32,
+    "micro_batch_size_per_rank": 1,
+    "gradient_accumulation_steps": 1,
+    "tokens_per_optimizer_step": 131072,
+    "smoke_steps": 100,
+    "early_observation_tokens": 250000000,
+    "formal_screening_tokens": 1000000000,
+    "schedule_tokens": 3000000000,
+    "extension_tokens": 3000000000
+  }
+}

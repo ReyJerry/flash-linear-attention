@@ -9,7 +9,7 @@ Round 1 has reached an aligned S early screening point and validated B3 dynamic 
 | G ordinary GDN | 249,954,304 tokens, 16 GPU | 3.1290 | missing | 19,230 | 17.50 | aligned early point |
 | M shared MoM | 249,954,304 tokens, 16 GPU | 3.2052 | missing | 22,330 | 19.68 | aligned early point, older code SHA |
 | S aligned static | 249,954,304 tokens, 8 GPU | 3.1952 | 3.546224 | 7,810 | 12.06 | strongest current full-model candidate |
-| B dynamic boundary | operator only | missing | missing | 51,404 at T=8192 | 2.686 at T=8192 | dynamic fused-scan and full-model smoke pending |
+| B aligned dynamic boundary | 50-step, 6.55M-token smoke | 6.6378 | 6.673019 | 1,060 full-model smoke; 51,404 operator at T=8192 | 20.05 full-model smoke; 2.686 operator at T=8192 | aligned smoke passed, 250M pending |
 | D exact projected | operator only | missing | missing | 685 Triton-forward/reference-backward at T=512 | 1.335 | fused backward gate false |
 
 S validation uses 8 batches and 32,768 valid tokens at context 4096. It supports an early checkpoint comparison and carries single-seed and limited-validation coverage.
@@ -33,10 +33,9 @@ All raw metrics, configs, source manifests, GPU jobs, failed attempts, and fairn
 ## Remaining completion gates
 
 1. Add independent held-out Validation CE for G/M or record the missing checkpoint as a formal limitation.
-2. Reduce B full-sequence boundary checkpoint memory and validate a longer dynamic route path.
-3. Implement and independently validate D fused Triton backward, including q/k/v, decay, beta, index, route-weight, and selected readout gradients.
-4. Add low-cost route diagnostics for S and confirm the aligned parameter count and source manifest in every formal run.
-5. Run an aligned B full-model smoke if the harness branch is available.
-6. Reassess whether B or D has enough quality and efficiency evidence to enter a common training matrix.
+2. Implement and independently validate D fused Triton backward, including q/k/v, decay, beta, index, route-weight, and selected readout gradients.
+3. Add low-cost route diagnostics for S/B and confirm the aligned parameter count and source manifest in every formal run.
+4. Decide whether B merits an aligned 250M extension after comparing its smoke cost with S.
+5. Reassess whether D has enough evidence to continue beyond forward-gate research.
 
 No 1B-token or 3B-token run has been started.

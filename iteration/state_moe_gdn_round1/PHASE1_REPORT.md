@@ -37,7 +37,7 @@ The integrated main-branch recheck passed the debug layer test and measured `140
 
 D current transition-first gate
 
-D passed 7 H20 tests with BF16 output, FP32 state, and finite gradients. The integrated transition-first PyTorch reference measured `1,084 tok/s` at T=512 with `1.383 GiB` allocated memory. The result is recorded under `runs/d_exact_transition_first_h20/raw_results.json` and remains outside the Triton formal gate.
+D passed 9 H20 tests, including GPU/reference compact write metadata equivalence, with BF16 output, FP32 state, and finite gradients. The integrated transition-first PyTorch reference measured `1,084 tok/s` at T=512 with `1.383 GiB` allocated memory. The result is recorded under `runs/d_exact_transition_first_h20/raw_results.json`. The full transition Triton formal gate remains pending.
 
 S also passed a separate long-sequence layer gate at `T=4096` with short convolution enabled. The BF16 forward/backward remained finite, measured `102.8 tok/s`, used `0.520 GiB` peak allocated memory, and produced nonzero finite write-route and read-route gradient norms of `5.60e-6` and `4.83e-7`.
 

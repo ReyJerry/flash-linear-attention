@@ -21,5 +21,13 @@
     "peak_allocated_gib": 1.3825187683105469,
     "peak_reserved_gib": 1.564453125,
     "triton_formal_gate": false
+  },
+  "gpu_metadata_recheck": {
+    "code_sha": "67b4131f",
+    "job_id": "3a2b7c6c74914760bf380ab49432864b",
+    "tests_passed": 9,
+    "tests_failed": 0,
+    "metadata_path": "triton_fixed_capacity_write_layout_vs_reference",
+    "notes": "All exact routing tests passed on H20, including GPU/reference compact write metadata equivalence."
   }
 }

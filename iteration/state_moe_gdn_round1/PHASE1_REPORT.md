@@ -8,6 +8,7 @@ Phase 1 is partially complete. Formal aligned 250M-token points are available fo
 |---|---|---:|---:|---:|---:|---:|---:|---|
 | G ordinary GDN | `f45015b7` harness package | 2x8 H20 | 131,072 | 249,954,304 | 3.1290 | 19,230 | 17.50 | completed |
 | M shared MoM | `fcf47213` | 2x8 H20 | 131,072 | 249,954,304 | 3.2052 | 22,330 | 19.68 | completed |
+| S aligned static | `0bd8c414` | 1x8 H20 | 131,072 | 249,954,304 | 3.1952 | 7,810 | 12.06 | early observation; Validation CE 3.5462 |
 
 Both runs used BF16 mixed precision with the GSA2 training harness, FineWeb-Edu streaming data, seed 3407, context 4096, and the same global batch token count. The raw sampled metrics and remote log paths are recorded under the corresponding `runs/` directories and in `EXPERIMENTS.csv` and `GPU_JOBS.csv`.
 

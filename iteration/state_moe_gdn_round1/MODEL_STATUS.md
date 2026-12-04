@@ -4,8 +4,8 @@ This table tracks formal BF16 training readiness. The existing compact recurrent
 
 | Model | Code | Triton forward | Triton backward | BF16 correctness | H20 performance | Formal training | Agent | Current blocker | Next step |
 |---|---|---|---|---|---|---|---|---|---|
-| G ordinary GDN | complete | official FLA path | official FLA path | baseline control passed | H20 control measured | smoke passed | G | 340M control needs aligned multi-GPU schedule | finalize manifest and 250M run |
-| M shared MoM | correctness path integrated | official GDN chunkwise delegation | official GDN backward delegation | CPU/H20 BF16 bring-up reported | pending end-to-end H20 benchmark | not ready for formal training | M | full benchmark and fair training entry pending | rerun final H20 tests and measure |
+| G ordinary GDN | complete | official FLA path | official FLA path | baseline control passed | 32-GPU control passed | formal 250M screening active | G | maintain aligned loss/metrics | monitor 250M checkpoint |
+| M shared MoM | correctness path integrated | official GDN chunkwise delegation | official GDN backward delegation | H20 BF16 bring-up passed | 32-GPU screening active | formal 250M screening active | M | full end-to-end benchmark remains | monitor 250M checkpoint |
 | S independent static | checkpoint/recompute path integrated | PyTorch chunk path | PyTorch checkpoint backward | H20 correctness passed | prototype H20 fwd+bwd 922 tok/s at T=512 | not ready for formal training | S | Triton fusion pending | fuse and measure |
 | B boundary dynamic | correctness path integrated | PyTorch checkpoint path | PyTorch recompute path | small-shape/BF16 checks and H20 correctness passed | prototype H20 fwd+bwd 605 tok/s at T=512 | not ready for formal training | B | no fused Triton kernel yet | migrate checkpoint path to chunkwise Triton and benchmark |
 | D exact projected | checkpoint/recompute path integrated | PyTorch BF16 path | PyTorch checkpoint backward | CPU BF16/FP32 and H20 correctness passed | prototype H20 fwd+bwd 520 tok/s at T=512 | not ready for formal training | D | Triton fusion pending | fuse and measure |

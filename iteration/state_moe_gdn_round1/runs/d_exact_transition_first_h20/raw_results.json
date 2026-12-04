@@ -11,5 +11,15 @@
   "transition_path": "PyTorch transition-first with compact write rows and vectorized projected-state reads",
   "triton_formal_gate": false,
   "formal_training_ready": false,
-  "notes": "Independent reference and checkpoint backward retained. No Triton transition kernel yet."
+  "notes": "Independent reference and checkpoint backward retained. No Triton transition kernel yet.",
+  "integration_recheck": {
+    "code_sha": "74b21622",
+    "job_id": "c8a9305d51b148f3be90abefa4e853cc",
+    "tests_passed": 7,
+    "median_seconds": 0.4721923675537109,
+    "tokens_per_second": 1084.3038455969136,
+    "peak_allocated_gib": 1.3825187683105469,
+    "peak_reserved_gib": 1.564453125,
+    "triton_formal_gate": false
+  }
 }

@@ -128,6 +128,10 @@ class StateMoEStatic(nn.Module):
         q = rearrange(q, 'b t (h d) -> b t h d', h=self.num_heads)
         k = rearrange(k, 'b t (h d) -> b t h d', h=self.num_heads)
         v = rearrange(v, 'b t (h d) -> b t h d', h=self.num_heads)
+        # FSDP autocast can leave value projection output in a different
+        # activation dtype from q/k. Formal State MoE paths use one BF16
+        # activation dtype and FP32 transition accumulation.
+        v = v.to(dtype=q.dtype)
         q = F.normalize(q.float(), p=2, dim=-1).to(dtype=hidden_states.dtype)
         k = F.normalize(k.float(), p=2, dim=-1).to(dtype=hidden_states.dtype)
         return q, k, v

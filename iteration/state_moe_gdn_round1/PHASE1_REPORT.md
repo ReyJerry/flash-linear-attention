@@ -53,6 +53,14 @@ D streamed projected State history
 
 D commit `43d8c199` replaces the full `[batch, expert, rank, head, key, value]` event-State materialization with projected index-channel snapshots and a second compact transition pass that gathers only selected Top-k full states. The direct BF16 H20 correctness run passed finite output, State, gradients, and metadata, with FP32 reference forward/state error `0` and backward max error `1.16e-10`. At `B=1,T=512,H=8,K=64,V=128,E=16,index_dim=4,read_topk=2`, transition-first fwd+bwd measured `502.96 tok/s`, `1.324 GiB`, and `6.4x` State-history reduction. The formal Triton gate remains false because the transition and backward are still PyTorch. Raw evidence is under `runs/d_exact_streaming_state_history_20261205/`.
 
+D2 Triton transition-forward gate
+
+D2 adds a Triton compact expert-major transition scan with FP32 state accumulation and selected-state readout. The authoritative two-chunk H20 run `d2-triton-transition-gate-20261205-r8` passed BF16 output, state, metadata, and gradient finiteness. Against the FP32 accumulation reference, the loss difference was `2.16e-7`, with maximum gradient differences below `7.45e-9`. At `T=512`, the Triton-forward/reference-backward path reached `685.04 tok/s` at `1.335 GiB`, compared with `520.98 tok/s` for the PyTorch transition-first path. The Triton transition-forward gate is true. The fused Triton backward gate remains false, so D is not formal-training ready. Raw records are under `runs/d2_triton_transition_h20_20261205/`.
+
+B2 dynamic route attempt
+
+The B2 clean-source test run passed 13 tests and failed two semantic checks. The compact write stream produced a different batch/expert `cu_seqlens` ordering than the reference, and checkpoint backward gradients differed by up to `0.0233`. The uncommitted B2 changes were reverted and the fixed-route B evidence remains authoritative. Raw failure records are under `runs/b2_dynamic_route_tests_20261205/`.
+
 S also passed a corrected BF16 autocast layer gate at `T=4096` with short convolution disabled. Output and gradients remained finite, output dtype was BF16, peak allocated memory was `0.441 GiB`, and write/read route gradient norms were `2.10e-5` and `4.65e-6`. The earlier full FSDP smoke used a shadowed backend source tree. The exact-source audit passed the public GDN backward, and the subsequent clean-source 8-GPU smoke passed.
 
 ## Candidate readiness
@@ -60,10 +68,10 @@ S also passed a corrected BF16 autocast layer gate at `T=4096` with short convol
 - G has a formal BF16 baseline and a completed aligned 250M point.
 - M has a formal BF16 chunkwise bring-up and a completed aligned 250M point. Its implementation delegates transitions and backward to official GDN chunkwise code.
 - S has a GPU-native route-key and compact metadata path with an integrated operator-level fwd+bwd measurement of 140,049 tok/s at T=512. Its clean-source 8-GPU smoke now passes 50 BF16 optimizer steps with ShortConv enabled. Device sort remains in the path, and formal screening still requires unified backbone/provenance review and held-out Validation CE.
-- B has an official FLA GDN chunkwise transition and backward path with GPU-native compact write/read metadata. The fixed-route full-sequence path passes BF16 correctness and reaches 169,259 tok/s at T=512, while dynamic boundary route generation remains windowed and B has not entered the 340M training matrix.
+- B has an official FLA GDN chunkwise transition and backward path with GPU-native compact write/read metadata. The fixed-route full-sequence path passes BF16 correctness and reaches 169,259 tok/s at T=512. The B2 dynamic route attempt exposed stream-ordering and checkpoint-backward regressions and was reverted, so B has not entered the 340M training matrix.
 - The integrated GPU-native B recheck passed 12/12 H20 tests. The fixed-route full-sequence recheck is recorded separately from the original windowed benchmark, and the formal gate remains pending for dynamic boundary route generation.
-- D has a streamed projected-State transition-first candidate with direct BF16 correctness and a 503 tok/s T=512 benchmark. The full transition and backward still have no fused Triton implementation.
+- D has a streamed projected-State candidate plus a D2 Triton transition-forward path. The T512 forward/reference-backward benchmark is 685 tok/s, while fused Triton backward remains unimplemented and D has not entered the 340M training matrix.
 
 ## Decision status
 
-No final architecture decision is made. S has cleared the full-model smoke gate. The next formal gates are B/D transition-path review, unified S/B/D backbone comparison, aligned held-out Validation CE, and a decision whether any candidate merits extension. No 1B or 3B run is started in this partial report.
+No final architecture decision is made. S has cleared the full-model smoke gate. The next formal gates are B dynamic-route correctness repair, D fused-backward validation, unified S/B/D backbone comparison, aligned held-out Validation CE, and a decision whether any candidate merits extension. No 1B or 3B run is started in this partial report.

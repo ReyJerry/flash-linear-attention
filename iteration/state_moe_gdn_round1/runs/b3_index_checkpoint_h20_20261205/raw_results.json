@@ -1,0 +1,40 @@
+{
+  "run_id": "b3_index_checkpoint_h20_20261205",
+  "candidate": "B",
+  "status": "passed_cpu_semantics_h20_memory_optimization",
+  "base_commit": "ef51cf89",
+  "nice_data_model_id": 2102819,
+  "jobs": {
+    "cpu": "b3-index-checkpoint-cpu-20261205-r1",
+    "h20": "b3-index-checkpoint-h20-20261205-r1"
+  },
+  "precision": "BF16 inputs with FP32 transition accumulation",
+  "shape": {
+    "B": 1,
+    "T": 2048,
+    "H": 8,
+    "K": 64,
+    "V": 128,
+    "E": 16,
+    "read_topk": 2,
+    "refresh_interval": 64,
+    "chunk_size": 64
+  },
+  "cpu_semantics": {
+    "pytest": "15 passed",
+    "max_output_abs_error": 0.0,
+    "max_final_state_abs_error": 0.0,
+    "max_read_weight_abs_error": 0.0
+  },
+  "h20": {
+    "full_sequence_fwdbwd_tokens_per_second": 47291.13955271204,
+    "refresh_window_fwdbwd_tokens_per_second": null,
+    "full_sequence_peak_allocated_gib": 0.7213716506958008,
+    "full_sequence_peak_reserved_gib": 0.943359375,
+    "metadata_seconds": 0.03737136077880859,
+    "dispatch_path": "write_only_boundary_scan+full_sequence_sparse_read",
+    "formal_gate": "dynamic_boundary_fused_scan_pending"
+  },
+  "memory_change": "boundary metadata retains projected index channels only instead of full value State per boundary",
+  "formal_training_ready": false
+}

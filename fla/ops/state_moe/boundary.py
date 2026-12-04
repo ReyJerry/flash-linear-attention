@@ -643,9 +643,13 @@ def _build_dynamic_boundary_metadata(
     """
     boundary_states: list[torch.Tensor] = []
     boundary_indices = range(0, q.shape[1], refresh_interval)
+    index_channels = index_proj.shape[-1]
     for start in boundary_indices:
         end = min(start + refresh_interval, q.shape[1])
-        boundary_states.append(state)
+        # Dynamic route scoring only reads the projected index channels. Keep
+        # this compact checkpoint in the autograd graph and recompute/gather
+        # the full value State in the later sparse read transition.
+        boundary_states.append(state[..., :index_channels])
         q_window = q[:, start:end]
         k_window = k[:, start:end]
         v_window = v[:, start:end]

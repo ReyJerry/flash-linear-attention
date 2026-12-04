@@ -1,0 +1,408 @@
+{
+  "run_id": "b_boundary_aligned_route_diagnostics_20261205",
+  "code_sha": "0bd8c414",
+  "job_id": "b-boundary-aligned-route-diagnostics-20261205-r1",
+  "samples": 8,
+  "context": 4096,
+  "layer_count": 24,
+  "mean_read_weight_entropy": 0.6931446911767125,
+  "max_write_expert_fraction": 1,
+  "max_read_expert_fraction": 0.4999847412109375,
+  "min_write_active_experts": 1,
+  "min_read_active_experts": 7,
+  "checkpoint_shape": [
+    1,
+    64,
+    8,
+    16,
+    64,
+    4
+  ],
+  "raw_path": "runs/b_boundary_aligned_route_diagnostics_20261205/raw_results.json",
+  "per_layer": [
+    {
+      "layer": 0,
+      "write_max_fraction": 0.470947265625,
+      "read_max_fraction": 0.1507568359375,
+      "write_active_experts": 16,
+      "read_active_experts": 16,
+      "read_weight_entropy": 0.6931445226073265,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 1,
+      "write_max_fraction": 0.342529296875,
+      "read_max_fraction": 0.2404022216796875,
+      "write_active_experts": 16,
+      "read_active_experts": 16,
+      "read_weight_entropy": 0.6931448951363564,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 2,
+      "write_max_fraction": 0.467529296875,
+      "read_max_fraction": 0.1305389404296875,
+      "write_active_experts": 16,
+      "read_active_experts": 16,
+      "read_weight_entropy": 0.6931461989879608,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 3,
+      "write_max_fraction": 0.34869384765625,
+      "read_max_fraction": 0.1836090087890625,
+      "write_active_experts": 16,
+      "read_active_experts": 16,
+      "read_weight_entropy": 0.6931460276246071,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 4,
+      "write_max_fraction": 0.790557861328125,
+      "read_max_fraction": 0.3136138916015625,
+      "write_active_experts": 16,
+      "read_active_experts": 16,
+      "read_weight_entropy": 0.6931405812501907,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 5,
+      "write_max_fraction": 0.6767578125,
+      "read_max_fraction": 0.3414154052734375,
+      "write_active_experts": 16,
+      "read_active_experts": 16,
+      "read_weight_entropy": 0.6931377500295639,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 6,
+      "write_max_fraction": 0.492279052734375,
+      "read_max_fraction": 0.329132080078125,
+      "write_active_experts": 15,
+      "read_active_experts": 16,
+      "read_weight_entropy": 0.6931457072496414,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 7,
+      "write_max_fraction": 0.54095458984375,
+      "read_max_fraction": 0.255401611328125,
+      "write_active_experts": 14,
+      "read_active_experts": 16,
+      "read_weight_entropy": 0.6931455805897713,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 8,
+      "write_max_fraction": 0.377349853515625,
+      "read_max_fraction": 0.151611328125,
+      "write_active_experts": 15,
+      "read_active_experts": 16,
+      "read_weight_entropy": 0.6931455805897713,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 9,
+      "write_max_fraction": 0.449371337890625,
+      "read_max_fraction": 0.18499755859375,
+      "write_active_experts": 13,
+      "read_active_experts": 16,
+      "read_weight_entropy": 0.6931457594037056,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 10,
+      "write_max_fraction": 0.6126708984375,
+      "read_max_fraction": 0.18096923828125,
+      "write_active_experts": 11,
+      "read_active_experts": 16,
+      "read_weight_entropy": 0.693146176636219,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 11,
+      "write_max_fraction": 0.19708251953125,
+      "read_max_fraction": 0.2142333984375,
+      "write_active_experts": 16,
+      "read_active_experts": 16,
+      "read_weight_entropy": 0.6931452676653862,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 12,
+      "write_max_fraction": 0.45001220703125,
+      "read_max_fraction": 0.1807708740234375,
+      "write_active_experts": 13,
+      "read_active_experts": 16,
+      "read_weight_entropy": 0.693145327270031,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 13,
+      "write_max_fraction": 0.405792236328125,
+      "read_max_fraction": 0.4034576416015625,
+      "write_active_experts": 15,
+      "read_active_experts": 16,
+      "read_weight_entropy": 0.6931451261043549,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 14,
+      "write_max_fraction": 0.5704345703125,
+      "read_max_fraction": 0.195220947265625,
+      "write_active_experts": 13,
+      "read_active_experts": 16,
+      "read_weight_entropy": 0.6931458041071892,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 15,
+      "write_max_fraction": 0.62054443359375,
+      "read_max_fraction": 0.35931396484375,
+      "write_active_experts": 12,
+      "read_active_experts": 15,
+      "read_weight_entropy": 0.6931457072496414,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 16,
+      "write_max_fraction": 0.600921630859375,
+      "read_max_fraction": 0.3382720947265625,
+      "write_active_experts": 11,
+      "read_active_experts": 14,
+      "read_weight_entropy": 0.6931461319327354,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 17,
+      "write_max_fraction": 0.9737548828125,
+      "read_max_fraction": 0.339202880859375,
+      "write_active_experts": 3,
+      "read_active_experts": 14,
+      "read_weight_entropy": 0.6931464523077011,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 18,
+      "write_max_fraction": 0.9979248046875,
+      "read_max_fraction": 0.44732666015625,
+      "write_active_experts": 5,
+      "read_active_experts": 12,
+      "read_weight_entropy": 0.6931446716189384,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 19,
+      "write_max_fraction": 0.750091552734375,
+      "read_max_fraction": 0.3744964599609375,
+      "write_active_experts": 5,
+      "read_active_experts": 11,
+      "read_weight_entropy": 0.6931453049182892,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 20,
+      "write_max_fraction": 0.999969482421875,
+      "read_max_fraction": 0.4522247314453125,
+      "write_active_experts": 2,
+      "read_active_experts": 7,
+      "read_weight_entropy": 0.6931454241275787,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 21,
+      "write_max_fraction": 0.99114990234375,
+      "read_max_fraction": 0.4979248046875,
+      "write_active_experts": 2,
+      "read_active_experts": 7,
+      "read_weight_entropy": 0.6931440904736519,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 22,
+      "write_max_fraction": 1,
+      "read_max_fraction": 0.4999847412109375,
+      "write_active_experts": 1,
+      "read_active_experts": 8,
+      "read_weight_entropy": 0.6931382566690445,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    },
+    {
+      "layer": 23,
+      "write_max_fraction": 0.999969482421875,
+      "read_max_fraction": 0.4800872802734375,
+      "write_active_experts": 2,
+      "read_active_experts": 8,
+      "read_weight_entropy": 0.6931462436914444,
+      "checkpoint_shape": [
+        1,
+        64,
+        8,
+        16,
+        64,
+        4
+      ]
+    }
+  ]
+}

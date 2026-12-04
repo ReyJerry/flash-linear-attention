@@ -1,0 +1,43 @@
+{
+  "audit_commit_base": "47ec3e2985c259c37b315fa4d92f803dcb0da5f1",
+  "shape": {
+    "B": 1,
+    "T": 4096,
+    "H": 8,
+    "K": 64,
+    "V": 128,
+    "dtype": "bfloat16",
+    "accumulation": "float32"
+  },
+  "environment": {
+    "model_id": 2102819,
+    "org_id": 0,
+    "device": "NVIDIA H20",
+    "compute_capability": "9.0",
+    "torch": "2.9.0+cu128",
+    "triton": "3.5.0",
+    "tilelang": "0.1.8"
+  },
+  "public_gdn_job": {
+    "job_id": "gdn-layout-repro-47ec3e29-r3",
+    "use_graph_false": {
+      "forward": "passed_finite_bfloat16",
+      "backward": "passed",
+      "gradients": "finite"
+    },
+    "use_graph_true": {
+      "forward": "passed_finite_bfloat16",
+      "backward": "failed_expected_api_limit",
+      "error": "NotImplementedError: GDN graph mode supports the forward pass only."
+    }
+  },
+  "direct_tilelang_job": {
+    "job_id": "tilelang-bdq-repro-47ec3e29-r2",
+    "status": "passed",
+    "outputs": "expected_shapes_and_finite"
+  },
+  "safe_narrow_fix": false,
+  "source_changed": false,
+  "can_continue": true,
+  "decision": "The historical b_dq failure was not reproducible on the exact target commit. Preserve the audit and rerun S smoke only after exact source synchronization and removal of stale backend shadowing."
+}

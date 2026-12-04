@@ -3,18 +3,19 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Reference and Triton bring-up path for a sparse State MoE GDN recurrence.
+"""Reference and Triton prototype for a sparse State MoE GDN recurrence.
 
 The operator keeps one ``[K, V]`` state matrix per sequence, head, and expert.
 Write routing is hard top-1 and read routing supplies unique top-k expert IDs
 with continuous read weights.  Only the selected write expert is decayed and
 updated.  Readout happens after the write, so a token can read its own update.
 
-This first implementation uses expert-major recurrent Triton programs.  It
-does not materialize a dense ``[B, T, H, E, K, V]`` state history.  The
-backward currently uses the small-shape reference recurrence while the
-forward kernel is being validated.  Benchmarking must therefore report the
-backward path explicitly until a fused backward is added.
+This prototype uses expert-major recurrent Triton programs and does not
+materialize a dense ``[B, T, H, E, K, V]`` state history.  Its reverse path
+uses a compact final-state scan with FP32 accumulation and is retained for
+correctness, decode, and bring-up measurements.  Formal training candidates
+use chunk checkpoints and WY/UT-style transitions instead of this long-range
+recurrent reconstruction.
 """
 
 from __future__ import annotations

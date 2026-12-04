@@ -25,6 +25,8 @@ The measurements below use NiceData `fla4`, one H20, `B=1,T=512,H=8,K=64,V=128,E
 
 The measurements are operator or layer microbenchmarks and are not end-to-end 340M training throughput. The raw JSONL, job IDs, and the earlier stale-code failure are under `runs/sbd_current_h20_bf16_t512/`.
 
+S also passed a separate long-sequence layer gate at `T=4096` with short convolution enabled. The BF16 forward/backward remained finite, measured `102.8 tok/s`, used `0.520 GiB` peak allocated memory, and produced nonzero finite write-route and read-route gradient norms of `5.60e-6` and `4.83e-7`.
+
 ## Candidate readiness
 
 - G has a formal BF16 baseline and a completed aligned 250M point.

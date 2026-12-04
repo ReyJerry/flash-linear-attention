@@ -12,6 +12,7 @@
     "B": {"tokens_per_second": 448.260929228641, "peak_allocated_gib": 0.41811132431030273, "status": "bf16_h20_pass"},
     "D": {"tokens_per_second": 258.06494483661714, "peak_allocated_gib": 0.43422508239746094, "status": "bf16_h20_pass"}
   },
+  "long_sequence_S": {"length": 4096, "short_convolution": true, "tokens_per_second": 102.7867854691879, "peak_allocated_gib": 0.5203356742858887, "finite": true, "write_route_grad_norm": 0.0000056044596021820325, "read_route_grad_norm": 0.0000004829562385566533},
   "formal_training_ready": false,
   "reason": "S still has PyTorch routing metadata, B and D are reference checkpoint paths, and none has passed the aligned 340M training smoke gate."
 }

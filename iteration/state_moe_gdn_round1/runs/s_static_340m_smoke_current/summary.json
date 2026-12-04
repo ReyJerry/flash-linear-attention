@@ -14,7 +14,8 @@
     {"job_id":"727a3248817d4651b5c6f905ace8926f","status":"failed_dataset_format","reason":"packed dataset loader was pointed at FineWeb Parquet files"},
     {"job_id":"b4945f60ce6b4c22bdbc0b027abab994","status":"failed_dataloader_config","reason":"stateful dataloader requires persistent_workers with num_workers > 0"},
     {"job_id":"502949a4cbde42d2b72410c8e6459110","status":"failed_dtype","reason":"q/k/v activation dtype mismatch under FSDP autocast, fixed by 6c91ea33"},
-    {"job_id":"0128a5b3242746c4b7582ca4784af364","status":"failed_backend_compile","reason":"official GDN backward TileLang layout inference failed with Get different layout for b_dq"}
+    {"job_id":"0128a5b3242746c4b7582ca4784af364","status":"failed_backend_compile","reason":"official GDN backward TileLang layout inference failed with Get different layout for b_dq"},
+    {"job_id":"e38a9ae547c4436ab9eee1da6f7fa72b","status":"failed_backend_compile_recheck","reason":"The same b_dq TileLang layout conflict reproduced with use_graph=False at single-layer T4096"}
   ],
   "formal_training_ready": false,
   "terminal_status": "backend_kernel_compile_blocked",

@@ -1,0 +1,1 @@
+{"status":"failed_after_bringup","variant":"state_moe_static","model":"state_moe_340M","gpu_count":8,"learning_rate":0.0001,"steps_completed":22,"first_train_ce":10.3756,"last_finite_train_ce":9.7643,"tokens":720896,"reason":"non-finite optimizer update at step 23","evidence":"NiceData job state-moe-ddp-8gpu-50steps-lr1e4"}

@@ -143,8 +143,10 @@ class StateMoEBackbone(nn.Module):
         if write_gate is not None:
             if write_gate.ndim == 2:
                 write_gate = write_gate.unsqueeze(-1)
-            if write_gate.shape != beta.shape:
-                raise ValueError(f'write_gate must have shape {tuple(beta.shape[:2])} or {tuple(beta.shape)}')
+            if write_gate.ndim != 3 or write_gate.shape[:2] != beta.shape[:2] or write_gate.shape[-1] not in (1, beta.shape[-1]):
+                raise ValueError(
+                    f'write_gate must have shape [B, T], [B, T, 1], or [B, T, H], got {tuple(write_gate.shape)}'
+                )
             beta = beta * write_gate.float()
         return decay.float(), beta.float()
 

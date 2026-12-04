@@ -1,0 +1,61 @@
+{
+  "run_id": "aligned_layer_gate_h20_20261205",
+  "code_sha": "pending_local_commit",
+  "candidate_group": [
+    "S",
+    "B",
+    "D"
+  ],
+  "status": "passed_aligned_bf16_layer_gate",
+  "model_id": 2102819,
+  "org_id": 0,
+  "device": "NVIDIA H20 sm90",
+  "source_root": "/workspace/flash-linear-attention-clean",
+  "precision": "BF16 activations with FP32 accumulation",
+  "shape": {
+    "batch": 1,
+    "length": 64,
+    "hidden_size": 128,
+    "heads": 2,
+    "head_dim": 16,
+    "value_dim": 32,
+    "experts": 4
+  },
+  "shortconv": true,
+  "attempts": [
+    {
+      "job_id": "state-moe-aligned-layer-h20-20261205-r1",
+      "status": "failed_shape_check",
+      "reason": "shared write_gate [B,T] was rejected after unsqueeze; fixed to allow [B,T,1] head-shared broadcast"
+    },
+    {
+      "job_id": "state-moe-aligned-layer-h20-20261205-r2",
+      "status": "succeeded",
+      "results": {
+        "S": {
+          "out_dtype": "torch.bfloat16",
+          "finite_forward": true,
+          "finite_grads": true,
+          "peak_allocated_gib": 0.3130984306335449,
+          "loss": 1.3795842335184716e-07
+        },
+        "B": {
+          "out_dtype": "torch.bfloat16",
+          "finite_forward": true,
+          "finite_grads": true,
+          "peak_allocated_gib": 0.06624794006347656,
+          "loss": 9.711953197211187e-08
+        },
+        "D": {
+          "out_dtype": "torch.bfloat16",
+          "finite_forward": true,
+          "finite_grads": true,
+          "peak_allocated_gib": 0.06823396682739258,
+          "loss": 1.3119174013809243e-07
+        }
+      }
+    }
+  ],
+  "scope_note": "Aligned S/B/D layer forward/backward gate. This does not certify formal 340M training or candidate route operator equivalence.",
+  "raw_log": "/data/codex-nicedata-jobs/state-moe-aligned-layer-h20-20261205-r2/task-0000.log"
+}

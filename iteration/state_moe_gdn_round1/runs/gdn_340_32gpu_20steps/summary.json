@@ -1,0 +1,1 @@
+{"status":"passed","variant":"ordinary_gdn","model":"gdn_340M_control","code_sha":"gdn_control_harness_runtime","gpu_count":32,"global_batch_tokens":131072,"steps":20,"total_tokens":2621440,"first_train_ce":10.3746,"last_train_ce":7.7288,"peak_allocated_gib_per_gpu":9.6,"training_time_seconds":139.8,"evidence":"NiceData job gdn-340M-32gpu-20steps-r2"}

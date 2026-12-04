@@ -13,3 +13,4 @@ exact_h20_bf16_bringup,D_exact_projected,0,9f57c104,fla/ops/state_moe/exact.py,,
 static_h20_bf16_benchmark,S_static_chunk,0,ffafaeda,benchmarks/ops/benchmark_state_moe_static.py,512,,,,922.46,922.46,0.4152,,prototype_benchmark,runs/static_h20_bf16_benchmark/benchmark.csv
 boundary_h20_bf16_benchmark,B_boundary,0,aad36d94,scripts/benchmark_state_moe_boundary.py,512,,,,604.73,604.73,,,prototype_benchmark,runs/boundary_h20_bf16_benchmark/benchmark.csv
 exact_h20_bf16_benchmark,D_exact_projected,0,9f57c104,benchmarks/ops/benchmark_state_moe_exact.py,512,,,,519.71,519.71,2.6613,,prototype_benchmark,runs/exact_h20_bf16_benchmark/benchmark.csv
+gdn_340_32gpu_20steps,gdn_340M_control,3407,gdn_control_harness_runtime,temporary GSA2 harness,2621440,7.7288,,,,0.60,,passed,32-GPU 20-step BF16 control,runs/gdn_340_32gpu_20steps/metrics.csv

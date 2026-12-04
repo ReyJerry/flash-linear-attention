@@ -71,7 +71,7 @@ Every run must have a unique run ID, code commit SHA, configuration, seed, effec
 - NiceData job `s-static-clean-340m-bf16-20261204-r3` used clean FLA source hashes, the GatedDeltaNet-2-main pretrain entry, `use_graph=False`, ShortConv, BF16 mixed precision, 8 H20, global batch 131,072 tokens, and 50 optimizer steps.
 - Training CE decreased from `10.3748` to `6.5753` over `6,553,600` effective tokens. The final cumulative training throughput was `2,760 tok/s/GPU`, peak allocation was `12.94 GB` (`12.06 GiB`) per GPU, and no non-finite loss occurred.
 - Raw metrics, configuration, and source manifest are under `runs/s_static_clean_340M_bf16_shortconv_r3/`. Validation CE was not run in this smoke and remains blank.
-- The aligned backbone S smoke `s-static-aligned-340m-bf16-20261205-r1` completed 50 BF16 optimizer steps and `6,553,600` tokens with CE `10.3739 -> 6.6259`, `2,750 tok/s/GPU` cumulative throughput, `12.05 GiB/GPU`, and `374,509,568` total parameters. Validation CE remains blank. Raw records are under `runs/s_static_aligned_340M_bf16_r1/`.
+- The aligned backbone S smoke `s-static-aligned-340m-bf16-20261205-r1` completed 50 BF16 optimizer steps and `6,553,600` tokens with CE `10.3739 -> 6.6259`, `2,750 tok/s/GPU` cumulative throughput, `12.05 GiB/GPU`, and `374,509,568` total parameters. Independent held-out Validation CE is `6.66405` over `32,768` valid tokens. Raw records are under `runs/s_static_aligned_340M_bf16_r1/`.
 
 ## Blockers
 

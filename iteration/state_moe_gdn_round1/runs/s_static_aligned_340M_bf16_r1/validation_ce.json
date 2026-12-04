@@ -1,0 +1,17 @@
+{
+  "run_id": "s_static_aligned_validation_ce_20261205",
+  "status": "passed_independent_validation_ce",
+  "code_sha": "0bd8c414",
+  "checkpoint": "/mnt/cephfs/akseli/state_moe_round1_smoke/s_static_aligned_340M_bf16_r1/outputs/s_static_aligned_340M_bf16_r1/final-model-ckpt.pth",
+  "job_id": "s-static-aligned-validation-ce-20261205-r2",
+  "dataset": "FINEWEB_EDU_ROOT/sample/100BT",
+  "split": "val_sampled",
+  "context": 4096,
+  "samples": 8,
+  "valid_tokens": 32768,
+  "dtype": "bfloat16",
+  "validation_ce": 6.664050042629242,
+  "ppl": 783.7186119756435,
+  "elapsed_seconds": 11.6130530834198,
+  "provenance": "independent 1-GPU forward-only validation using the aligned S checkpoint and clean FLA import path"
+}

@@ -31,6 +31,10 @@ After the shared `StateMoEBackbone` refactor and a head-shared write-gate broadc
 
 The aligned S run `s-static-aligned-340M-bf16-20261205-r1` used the shared backbone contract, clean FLA source hashes, ShortConv, BF16 mixed precision, 8 H20, global batch `131,072` tokens, and 50 optimizer steps. It instantiated `374,509,568` parameters and completed `6,553,600` tokens with train CE `10.3739 -> 6.6259`. Peak allocation was `12.05 GiB/GPU`, and final cumulative throughput was `2,750 tok/s/GPU`. This confirms the aligned backbone reaches a full-model smoke. Validation CE was not collected. Raw metrics and source manifest are under `runs/s_static_aligned_340M_bf16_r1/`.
 
+## Aligned S held-out validation
+
+The aligned S final checkpoint was evaluated independently on the fixed FineWeb-Edu `val_sampled` Parquet split at context `4096`. Eight batches contributed `32,768` valid tokens under BF16 forward. Token-weighted Validation CE was `6.66405` with PPL `783.72`. The validation job used the clean FLA import path and is recorded in `runs/s_static_aligned_340M_bf16_r1/validation_ce.json`.
+
 ## Current-code H20 candidate gate
 
 The measurements below use NiceData `fla4`, one H20, `B=1,T=512,H=8,K=64,V=128,E=16,read_topk=2`, BF16 inputs and FP32 accumulation. S has both an operator-level GPU-native metadata benchmark and a layer-level measurement. B and D measurements are reported separately because their current paths have different transition organizations.

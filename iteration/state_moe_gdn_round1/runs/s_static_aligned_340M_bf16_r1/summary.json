@@ -32,7 +32,11 @@
   "training_log": "/mnt/cephfs/akseli/state_moe_round1_smoke/s_static_aligned_340M_bf16_r1/logs/train.log",
   "log_sha256": "e3629ef034a3d195b96edbbf0ea0fa12baf0ee3714068aa3abdd4575a08b8766",
   "log_bytes": 30360,
-  "validation_ce": null,
+  "validation_ce": 6.664050042629242,
   "route_operator_gate": "S aligned layer gate passed separately",
-  "note": "Aligned backbone full-model smoke. Throughput is cumulative from the training log and includes startup and compilation."
+  "note": "Aligned backbone full-model smoke. Throughput is cumulative from the training log and includes startup and compilation.",
+  "validation_ppl": 783.7186119756435,
+  "validation_tokens": 32768,
+  "validation_job_id": "s-static-aligned-validation-ce-20261205-r2",
+  "validation_raw_path": "runs/s_static_aligned_340M_bf16_r1/validation_ce.json"
 }

@@ -17,3 +17,5 @@ gdn_340_32gpu_20steps,gdn_340M_control,3407,gdn_control_harness_runtime,temporar
 mom_340_8gpu_10steps,M_shared_mom,3407,95110a68,temporary GSA2 harness,327680,9.0035,,,,0.39,,passed,8-GPU BF16 smoke with official chunkwise transition,runs/mom_340_8gpu_10steps/metrics.csv
 gdn_340_250M_16gpu,gdn_340M_control,3407,f45015b7,temporary GSA2 harness,249036800,3.0923,3.0923,10630,10630,9.601,,passed_exploratory,actual batch 65536 tokens and formal protocol reconciliation pending,runs/gdn_340_250M_16gpu/summary.json
 mom_340_250M_16gpu,M_shared_mom,3407,fcf47213,temporary GSA2 harness,249036800,3.1364,3.1364,14850,14850,10.6459,,passed_exploratory,actual batch 65536 tokens and formal protocol reconciliation pending,runs/mom_340_250M_16gpu/summary.json
+gdn_340_250M_formal_16gpu,gdn_340M_control,3407,f45015b7,TRAINING_PROTOCOL.md,0,,,,,,running,formal aligned batch 131072 tokens,runs/gdn_340_250M_formal_16gpu/summary.json
+mom_340_250M_formal_16gpu,M_shared_mom,3407,fcf47213,TRAINING_PROTOCOL.md,0,,,,,,running,formal aligned batch 131072 tokens,runs/mom_340_250M_formal_16gpu/summary.json

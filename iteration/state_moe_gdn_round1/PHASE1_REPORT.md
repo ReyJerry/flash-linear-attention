@@ -40,6 +40,10 @@ The aligned S run `s-static-aligned-340M-bf16-20261205-r1` completed `249,954,30
 
 The aligned B Boundary model completed 50 BF16 optimizer steps on 8 H20 with global batch `131,072` tokens. Train CE decreased from `10.3741` to `6.6378`, cumulative throughput was `1,060 tok/s/GPU`, peak allocation was `20.05 GiB/GPU`, and the model instantiated `374,687,936` parameters. Independent held-out Validation CE at context 4096 was `6.673019` over `32,768` valid tokens. This is a smoke point. The aligned B 250M extension remains conditional on dynamic route memory and diagnostics. Raw records are under `runs/b_boundary_aligned_340M_bf16_r1/`.
 
+## Aligned B held-out validation
+
+The aligned B Boundary smoke checkpoint was evaluated independently at context 4096 on the same held-out FineWeb-Edu `val_sampled` split. Eight batches contributed `32,768` valid tokens under BF16 forward. Token-weighted Validation CE was `6.673019` with PPL `790.78`. The smoke and validation evidence are under `runs/b_boundary_aligned_340M_bf16_r1/`.
+
 ## Aligned S held-out validation
 
 The aligned S final checkpoint was evaluated independently on the fixed FineWeb-Edu `val_sampled` Parquet split at context `4096`. Eight batches contributed `32,768` valid tokens under BF16 forward. Token-weighted Validation CE was `6.66405` with PPL `783.72`. The validation job used the clean FLA import path and is recorded in `runs/s_static_aligned_340M_bf16_r1/validation_ce.json`.
@@ -109,7 +113,7 @@ S also passed a corrected BF16 autocast layer gate at `T=4096` with short convol
 - G has a formal BF16 baseline and a completed aligned 250M point.
 - M has a formal BF16 chunkwise bring-up and a completed aligned 250M point. Its implementation delegates transitions and backward to official GDN chunkwise code.
 - S has a GPU-native route-key and compact metadata path with an integrated operator-level fwd+bwd measurement of 140,049 tok/s at T=512. Its clean-source 8-GPU smoke now passes 50 BF16 optimizer steps with ShortConv enabled. Device sort remains in the path, and formal screening still requires unified backbone/provenance review and held-out Validation CE.
-- B has an official FLA GDN chunkwise transition and backward path with GPU-native compact write/read metadata. B3 now passes clean CPU semantics and BF16 dynamic full-sequence benchmarking at 40,535 tok/s for T=2048. The formal gate remains pending for checkpoint memory and fused scan validation.
+- B has an official FLA GDN chunkwise transition and backward path with GPU-native compact write/read metadata. B3 passes long-sequence memory gates through T8192, and aligned B full-model smoke/Validation CE also pass. The 250M extension remains pending route diagnostics and cost review.
 - The integrated GPU-native B recheck passed 12/12 H20 tests. The fixed-route full-sequence recheck is recorded separately from the original windowed benchmark, and the formal gate remains pending for dynamic boundary route generation.
 - D has a streamed projected-State candidate plus a D2 Triton transition-forward path. The T512 forward/reference-backward benchmark is 685 tok/s, while fused Triton backward remains unimplemented and D has not entered the 340M training matrix.
 

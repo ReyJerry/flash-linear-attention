@@ -1,0 +1,39 @@
+{
+  "run_id": "b3_dynamic_boundary_route_h20_t2048",
+  "candidate": "B",
+  "status": "passed_cpu_semantics_h20_benchmark",
+  "base_commit": "799144cb39200ebde9be985c5f6f475ade603af7",
+  "validated_changes": [
+    "expert-major compact write stream preserves batch/expert cu_seqlens ordering",
+    "non-reentrant checkpoint retains the write-scan boundary-state gradient graph",
+    "dynamic route generation is batched after the causal write-only boundary scan",
+    "refresh_interval remains independent from kernel_tile_size"
+  ],
+  "cpu_semantics": {
+    "job_id": "b2-dynamic-boundary-cpu-semantics-20261205-r1",
+    "status": "passed",
+    "tests": "15 passed in 12.22s",
+    "max_output_abs_error": 0.0,
+    "max_final_state_abs_error": 0.0,
+    "max_read_weight_abs_error": 0.0,
+    "read_idx_equal": true
+  },
+  "h20_benchmark": {
+    "job_id": "b2-dynamic-boundary-h20-benchmark-t2048-20261205-r1",
+    "status": "succeeded",
+    "dtype": "bfloat16",
+    "shape": [1, 2048, 8, 64, 128],
+    "full_sequence_fwdbwd_tokens_per_second": 40534.754942842825,
+    "refresh_window_fwdbwd_tokens_per_second": 10699.403686677382,
+    "speedup": 3.788,
+    "full_sequence_peak_allocated_gib": 8.7135591506958,
+    "refresh_window_peak_allocated_gib": 0.2346477508544922,
+    "refresh_window_peak_reserved_gib": 0.267578125,
+    "dispatch_path": "write_only_boundary_scan+full_sequence_sparse_read",
+    "transition_path": "official_gdn_chunkwise_wy_ut"
+  },
+  "formal_gate": "dynamic_boundary_fused_scan_pending",
+  "training_started": false,
+  "one_billion_token_run_started": false,
+  "raw_records": ["raw_results.jsonl", "benchmark.csv", "test.log"]
+}

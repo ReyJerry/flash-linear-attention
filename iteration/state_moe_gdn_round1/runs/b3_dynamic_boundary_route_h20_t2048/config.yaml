@@ -1,0 +1,29 @@
+run_id: b3_dynamic_boundary_route_h20_t2048
+candidate: B_boundary
+base_commit: 799144cb39200ebde9be985c5f6f475ade603af7
+source_tree: clean-source NiceData tree
+target_model_id: 2102819
+target_org_id: 0
+dtype: bfloat16
+accumulation: fp32
+batch: 1
+length: 2048
+heads: 8
+key_dim: 64
+value_dim: 128
+experts: 16
+read_topk: 2
+refresh_interval: 64
+kernel_tile_size: 64
+warmup: 2
+repeats: 3
+cpu_semantics_job: b2-dynamic-boundary-cpu-semantics-20261205-r1
+h20_benchmark_job: b2-dynamic-boundary-h20-benchmark-t2048-20261205-r1
+cpu_command: pytest tests/ops/test_state_moe_boundary.py -q
+h20_command: python benchmarks/ops/benchmark_state_moe_boundary_gpu_native.py --dynamic --length 2048 --warmup 2 --repeats 3 --output benchmark.csv
+boundary_sha256: 7dbec0327dd87a57f1768fa9619c3d0bae5c2781400369fb060e6d73f6fd54e0
+test_sha256: 38aa2ec1fc4bac7526b937d890219960a20e624e3b89970ee03a5fbc4a4c1bb1
+benchmark_sha256: a201a6e44702c38fd545bdf4ed6945c69bf9689a3b64e3319ec764048f320059
+formal_gate: dynamic_boundary_fused_scan_pending
+long_training_started: false
+one_billion_token_run_started: false

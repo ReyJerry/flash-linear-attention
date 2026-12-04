@@ -5,6 +5,7 @@ import torch
 
 import fla.ops.state_moe.boundary as boundary_ops
 from fla.ops.state_moe.boundary import _build_compact_events
+from fla.ops.state_moe.boundary import _build_compact_write_events
 from fla.ops.state_moe.boundary import state_moe_boundary, state_moe_boundary_ref
 
 
@@ -105,6 +106,66 @@ def test_fixed_routes_use_one_full_sequence_transition(monkeypatch):
     assert len(call_lengths) == full_call_count * 4
     torch.testing.assert_close(full_output, windowed_output, atol=2e-6, rtol=2e-6)
     torch.testing.assert_close(full_final, windowed_final, atol=2e-6, rtol=2e-6)
+
+
+def test_dynamic_routes_batch_read_metadata_after_write_scan(monkeypatch):
+    inputs = _inputs(batch=1, length=12, heads=1, key_dim=4, value_dim=5, experts=3)
+    write_calls = []
+    full_calls = []
+    original_write = boundary_ops._compact_write_window_reference
+    original_full = boundary_ops._compact_window_reference
+
+    def counted_write(*args, **kwargs):
+        write_calls.append(args[1].shape[1])
+        return original_write(*args, **kwargs)
+
+    def counted_full(*args, **kwargs):
+        full_calls.append(args[1].shape[1])
+        return original_full(*args, **kwargs)
+
+    monkeypatch.setattr(boundary_ops, "_compact_write_window_reference", counted_write)
+    monkeypatch.setattr(boundary_ops, "_compact_window_reference", counted_full)
+    fast_output, fast_final, fast_meta = state_moe_boundary_ref(
+        *inputs[:6],
+        index_proj=inputs[6],
+        gamma=inputs[7],
+        refresh_interval=3,
+        kernel_tile_size=2,
+        read_topk=2,
+        output_final_state=True,
+        return_metadata=True,
+    )
+    assert write_calls == [3, 3, 3, 3]
+    assert full_calls == [12]
+    write_calls.clear()
+    full_calls.clear()
+    windowed_output, windowed_final, windowed_meta = state_moe_boundary_ref(
+        *inputs[:6],
+        index_proj=inputs[6],
+        gamma=inputs[7],
+        refresh_interval=3,
+        kernel_tile_size=2,
+        read_topk=2,
+        output_final_state=True,
+        return_metadata=True,
+        full_sequence=False,
+    )
+    assert write_calls == []
+    assert full_calls == [3, 3, 3, 3]
+    torch.testing.assert_close(fast_output, windowed_output, atol=2e-6, rtol=2e-6)
+    torch.testing.assert_close(fast_final, windowed_final, atol=2e-6, rtol=2e-6)
+    torch.testing.assert_close(fast_meta["read_idx"], windowed_meta["read_idx"])
+    torch.testing.assert_close(fast_meta["read_weight"], windowed_meta["read_weight"], atol=2e-6, rtol=2e-6)
+    assert fast_meta["dispatch_path"] == "write_only_boundary_scan+full_sequence_sparse_read"
+
+
+def test_compact_write_events_preserve_batch_expert_causality():
+    write_idx = torch.tensor([[1, 0, 1, 2], [2, 2, 0, 1]], dtype=torch.int64)
+    event_tokens, event_is_write, streams, cu_seqlens = _build_compact_write_events(write_idx, num_experts=3)
+    assert event_is_write.all()
+    assert streams.tolist() == list(range(6))
+    assert cu_seqlens.tolist() == [0, 1, 3, 4, 5, 6, 8]
+    assert event_tokens.tolist() == [1, 0, 2, 3, 6, 7, 4, 5]
 
 
 def test_boundary_checkpoint_backward_matches_reference():

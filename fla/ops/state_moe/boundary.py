@@ -71,6 +71,25 @@ def _boundary_candidate_keys_kernel(
     tl.store(candidate_keys + candidate_id, sortable_key, mask=valid)
 
 
+@triton.jit
+def _boundary_write_keys_kernel(
+    candidate_keys,
+    write_idx,
+    sequence_length,
+    num_experts,
+    total_tokens,
+    BLOCK_SIZE: tl.constexpr,
+):
+    """Materialize expert-major keys for a write-only boundary scan."""
+    token_id = tl.program_id(0) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+    valid = token_id < total_tokens
+    batch_id = token_id // sequence_length
+    local_token = token_id - batch_id * sequence_length
+    expert = tl.load(write_idx + token_id, mask=valid, other=0).to(tl.int64)
+    stream = batch_id * num_experts + expert
+    tl.store(candidate_keys + token_id, stream * sequence_length + local_token, mask=valid)
+
+
 def _validate_inputs(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -303,6 +322,43 @@ def _build_compact_events(
     return event_tokens, event_is_write, sequence_streams, cu_seqlens, read_positions
 
 
+def _build_compact_write_events(
+    write_idx: torch.Tensor,
+    num_experts: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Build one expert-major write stream for a boundary-state scan."""
+    batch, length = write_idx.shape
+    device = write_idx.device
+    total_tokens = batch * length
+    if write_idx.is_cuda:
+        candidate_keys = torch.empty(total_tokens, device=device, dtype=torch.int64)
+        _boundary_write_keys_kernel[(triton.cdiv(total_tokens, 256),)](
+            candidate_keys,
+            write_idx.reshape(-1),
+            length,
+            num_experts,
+            total_tokens,
+            BLOCK_SIZE=256,
+        )
+    else:
+        token_ids = torch.arange(total_tokens, device=device, dtype=torch.long)
+        batch_ids = token_ids // length
+        local_tokens = token_ids.remainder(length)
+        streams = batch_ids * num_experts + write_idx.reshape(-1).long()
+        candidate_keys = streams * length + local_tokens
+
+    sorted_keys, _ = torch.sort(candidate_keys, stable=True)
+    event_streams = sorted_keys.div(length, rounding_mode="floor")
+    local_tokens = sorted_keys.remainder(length)
+    event_batch_ids = event_streams.div(num_experts, rounding_mode="floor")
+    event_tokens = event_batch_ids * length + local_tokens
+    event_is_write = torch.ones(event_tokens.shape, device=device, dtype=torch.bool)
+    sequence_streams = torch.arange(batch * num_experts, device=device, dtype=torch.long)
+    sequence_lengths = torch.bincount(event_streams, minlength=batch * num_experts)
+    cu_seqlens = torch.cat((sequence_lengths.new_zeros(1), sequence_lengths.cumsum(0)))
+    return event_tokens, event_is_write, sequence_streams, cu_seqlens
+
+
 def _compact_inputs(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -464,6 +520,212 @@ def _compact_window_reference(
     return output, _restore_state(state, sequence_streams, compact_final)
 
 
+def _compact_write_window_official(
+    state: torch.Tensor,
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_decay: torch.Tensor,
+    beta: torch.Tensor,
+    write_idx: torch.Tensor,
+    scale: float,
+    kernel_tile_size: int,
+) -> torch.Tensor:
+    """Advance only writes while collecting the state at the next boundary."""
+    event_tokens, event_is_write, sequence_streams, cu_seqlens = _build_compact_write_events(
+        write_idx, state.shape[2]
+    )
+    event_q, event_k, event_v, event_g, event_beta = _compact_inputs(
+        q, k, v, log_decay, beta, event_tokens, event_is_write
+    )
+    compact_initial = _compact_initial_state(state, sequence_streams)
+    _, compact_final = chunk_gated_delta_rule(
+        q=event_q,
+        k=event_k,
+        v=event_v,
+        g=event_g,
+        beta=event_beta,
+        scale=scale,
+        initial_state=compact_initial,
+        output_final_state=True,
+        state_v_first=False,
+        cu_seqlens=cu_seqlens,
+        chunk_size=kernel_tile_size,
+    )
+    return _restore_state(state, sequence_streams, compact_final)
+
+
+def _compact_write_window_reference(
+    state: torch.Tensor,
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_decay: torch.Tensor,
+    beta: torch.Tensor,
+    write_idx: torch.Tensor,
+    scale: float,
+) -> torch.Tensor:
+    """CPU/reference counterpart of the write-only boundary scan."""
+    event_tokens, event_is_write, sequence_streams, cu_seqlens = _build_compact_write_events(
+        write_idx, state.shape[2]
+    )
+    event_q, event_k, event_v, event_g, event_beta = _compact_inputs(
+        q, k, v, log_decay, beta, event_tokens, event_is_write
+    )
+    compact_initial = _compact_initial_state(state, sequence_streams)
+    offsets = cu_seqlens.detach().cpu().tolist()
+    compact_finals: list[torch.Tensor] = []
+    for start, end, initial in zip(offsets[:-1], offsets[1:], compact_initial.unbind(0)):
+        _, final = naive_recurrent_gated_delta_rule(
+            event_q[:, start:end],
+            event_k[:, start:end],
+            event_v[:, start:end],
+            event_beta[:, start:end],
+            event_g[:, start:end],
+            scale=scale,
+            initial_state=initial.unsqueeze(0),
+            output_final_state=True,
+        )
+        compact_finals.append(final.squeeze(0))
+    compact_final = torch.stack(compact_finals, dim=0)
+    return _restore_state(state, sequence_streams, compact_final)
+
+
+def _boundary_read_logits_batched(
+    q: torch.Tensor,
+    boundary_states: torch.Tensor,
+    route_keys: torch.Tensor,
+    index_proj: torch.Tensor,
+    gamma: torch.Tensor,
+    route_scale: float,
+    refresh_interval: int,
+) -> torch.Tensor:
+    """Compute all token routes from the checkpoint selected by its boundary."""
+    batch, length, heads, _ = q.shape
+    boundary_ids = torch.arange(length, device=q.device, dtype=torch.long) // refresh_interval
+    state_index = boundary_states.index_select(1, boundary_ids).float()
+    state_index = state_index[..., : index_proj.shape[-1]]
+    qf = q.float()
+    route_keys_f = route_keys.float()
+    index_proj_f = index_proj.float()
+    base = torch.einsum("bthk,ek->bthe", qf, route_keys_f) * route_scale
+    index_query = torch.einsum("bthk,kr->bthr", qf, index_proj_f)
+    index_value = torch.einsum("bthk,bthekr->bther", qf, state_index)
+    dynamic = (index_value * index_query.unsqueeze(-2)).sum(dim=-1)
+    gamma_f = _broadcast_gamma(gamma, batch, length, heads)
+    return (base + gamma_f.unsqueeze(-1) * dynamic).mean(dim=2)
+
+
+def _build_dynamic_boundary_metadata(
+    state: torch.Tensor,
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_decay: torch.Tensor,
+    beta: torch.Tensor,
+    write_idx: torch.Tensor,
+    route_keys: torch.Tensor,
+    index_proj: torch.Tensor,
+    gamma: torch.Tensor,
+    refresh_interval: int,
+    read_topk: int,
+    scale: float,
+    kernel_tile_size: int,
+    use_official: bool,
+    use_checkpoint: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Scan boundary states, then build all dynamic read metadata in one pass.
+
+    The boundary state itself is inherently sequential across refresh windows.
+    Only the write-only scan retains that dependency.  Once its checkpoints are
+    available, index scoring, Top-K, and read weights are generated over the
+    complete sequence and the caller can use one sparse read/write dispatch.
+    """
+    boundary_states: list[torch.Tensor] = []
+    boundary_indices = range(0, q.shape[1], refresh_interval)
+    for start in boundary_indices:
+        end = min(start + refresh_interval, q.shape[1])
+        boundary_states.append(state)
+        q_window = q[:, start:end]
+        k_window = k[:, start:end]
+        v_window = v[:, start:end]
+        log_decay_window = log_decay[:, start:end]
+        beta_window = beta[:, start:end]
+        write_window = write_idx[:, start:end]
+
+        def write_step(current_state, q_value, k_value, v_value, decay_value, beta_value, write_value):
+            if use_official:
+                return _compact_write_window_official(
+                    current_state,
+                    q_value,
+                    k_value,
+                    v_value,
+                    decay_value,
+                    beta_value,
+                    write_value,
+                    scale,
+                    kernel_tile_size,
+                )
+            return _compact_write_window_reference(
+                current_state,
+                q_value,
+                k_value,
+                v_value,
+                decay_value,
+                beta_value,
+                write_value,
+                scale,
+            )
+
+        if use_checkpoint and torch.is_grad_enabled():
+            state = checkpoint(
+                write_step,
+                state,
+                q_window,
+                k_window,
+                v_window,
+                log_decay_window,
+                beta_window,
+                write_window,
+                use_reentrant=False,
+                preserve_rng_state=False,
+            )
+        else:
+            with torch.no_grad():
+                state = write_step(
+                    state,
+                    q_window,
+                    k_window,
+                    v_window,
+                    log_decay_window,
+                    beta_window,
+                    write_window,
+                )
+    boundary_states_tensor = torch.stack(boundary_states, dim=1)
+    with torch.no_grad():
+        route_logits = _boundary_read_logits_batched(
+            q,
+            boundary_states_tensor.detach(),
+            route_keys,
+            index_proj,
+            gamma,
+            scale,
+            refresh_interval,
+        )
+        read_idx = _stable_topk(route_logits, read_topk)
+    route_logits = _boundary_read_logits_batched(
+        q,
+        boundary_states_tensor,
+        route_keys,
+        index_proj,
+        gamma,
+        scale,
+        refresh_interval,
+    )
+    read_weight = route_logits.gather(dim=-1, index=read_idx).softmax(dim=-1)
+    return boundary_states_tensor, read_idx, read_weight
+
+
 def _boundary_window(
     state: torch.Tensor,
     q: torch.Tensor,
@@ -559,6 +821,79 @@ def _boundary_impl(
     else:
         state = initial_state.float()
 
+    use_official = prefer_official and q.device.type == "cuda" and kernel_tile_size in (16, 32, 64)
+
+    # A dynamic boundary route cannot know a future boundary state before the
+    # preceding writes have been applied.  Scan those writes once per boundary,
+    # batch all route generation over the resulting checkpoints, and perform the
+    # actual sparse read/write transition once over the complete sequence.
+    use_batched_dynamic = (
+        full_sequence is not False
+        and read_idx is None
+        and read_weight is None
+        and route_keys_f is not None
+        and index_proj is not None
+        and gamma is not None
+    )
+    if use_batched_dynamic:
+        initial_boundary_state = state
+        boundary_states_tensor, dynamic_read_idx, dynamic_read_weight = _build_dynamic_boundary_metadata(
+            state,
+            q,
+            k,
+            v,
+            log_decay,
+            beta,
+            write_idx,
+            route_keys_f,
+            index_proj,
+            gamma,
+            refresh_interval,
+            effective_topk,
+            scale,
+            kernel_tile_size,
+            use_official,
+            # The write-only scan supplies differentiable boundary states to
+            # the read-weight router.  Keeping this short metadata graph
+            # visible avoids changing its gradient path through checkpoint
+            # recomputation.  The official full-sequence transition still
+            # uses its own bounded recomputation in backward.
+            False,
+        )
+        output, state = _boundary_window(
+            initial_boundary_state,
+            q,
+            k,
+            v,
+            log_decay,
+            beta,
+            write_idx,
+            dynamic_read_idx,
+            dynamic_read_weight,
+            route_keys_f,
+            index_proj,
+            gamma,
+            scale,
+            kernel_tile_size,
+            use_official,
+        )
+        final_state = state.to(v.dtype) if output_final_state else None
+        if not return_metadata:
+            return output, final_state
+        metadata = {
+            "refresh_interval": refresh_interval,
+            "kernel_tile_size": kernel_tile_size,
+            "boundary_indices": torch.arange(
+                0, length, refresh_interval, device=q.device, dtype=torch.int32
+            ),
+            "boundary_checkpoints": boundary_states_tensor,
+            "write_idx": write_idx.detach(),
+            "read_idx": dynamic_read_idx.detach(),
+            "read_weight": dynamic_read_weight.detach(),
+            "dispatch_path": "write_only_boundary_scan+full_sequence_sparse_read",
+        }
+        return output, final_state, metadata
+
     # With explicit route metadata, write and read events are already fixed
     # before the transition runs.  The state recurrence is then equivalent to
     # one compact expert-major sequence, so all refresh windows can share a
@@ -596,7 +931,6 @@ def _boundary_impl(
     segment_read_weights: list[torch.Tensor] = []
     outputs: list[torch.Tensor] = []
     boundary_indices = list(range(0, length, refresh_interval))
-    use_official = prefer_official and q.device.type == "cuda" and kernel_tile_size in (16, 32, 64)
     for start in boundary_indices:
         end = min(start + refresh_interval, length)
         boundary_state = state

@@ -1,0 +1,36 @@
+B3 dynamic boundary route validation
+====================================
+
+Base commit
+799144cb39200ebde9be985c5f6f475ade603af7
+
+CPU clean-source semantic gate
+job=b2-dynamic-boundary-cpu-semantics-20261205-r1
+source=/workspace/flash-linear-attention-clean
+pytest=15 passed in 12.22s
+max_output_abs_error=0.0
+max_final_state_abs_error=0.0
+max_read_weight_abs_error=0.0
+read_idx_equal=true
+fast_dispatch=write_only_boundary_scan+full_sequence_sparse_read
+fast_write_only_window_calls=[5,5,5,2]
+fast_full_sequence_calls=[17]
+slow_window_calls=[5,5,5,2]
+
+H20 BF16 benchmark gate
+job=b2-dynamic-boundary-h20-benchmark-t2048-20261205-r1
+hardware=H20/sm90
+shape=[1,2048,8,64,128]
+warmup=2
+repeats=3
+full_sequence_fwdbwd_tokens_per_second=40534.754942842825
+refresh_window_fwdbwd_tokens_per_second=10699.403686677382
+full_sequence_peak_allocated_gib=8.7135591506958
+refresh_window_peak_allocated_gib=0.2346477508544922
+refresh_window_peak_reserved_gib=0.267578125
+formal_gate=dynamic_boundary_fused_scan_pending
+
+The raw H20 benchmark log reports the full-sequence peak separately from the
+refresh-window peak because the full dynamic route retains batched boundary
+checkpoints during route construction. The exact values above are retained
+without normalization.

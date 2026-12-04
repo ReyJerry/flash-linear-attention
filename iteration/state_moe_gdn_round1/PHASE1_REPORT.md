@@ -33,19 +33,19 @@ S current GPU-native operator gate
 
 This S result includes the Triton route-key kernel, device sort/prefix inverse, sparse read gather, and official GDN chunkwise transition. It is an operator-level result and excludes 340M projections, output module, optimizer, and DDP. The raw record is under `runs/s_static_gpu_native_h20_bf16_t512/raw_results.json`.
 
-The integrated main-branch recheck passed the debug layer test and measured `140,049 tok/s` fwd+bwd, `0.444 ms` metadata, and `0.041 GiB` peak allocated memory. The difference from the earlier 131,164 tok/s run is within this operator benchmark's run-to-run timing variation. The 340M FSDP smoke reached model construction, FineWeb streaming, NCCL registration, and the first backward launch, then failed in official GDN TileLang layout inference with `Get different layout for b_dq`. The raw attempt summary is under `runs/s_static_340m_smoke_current/summary.json`.
+The integrated main-branch recheck passed the debug layer test and measured `140,049 tok/s` fwd+bwd, `0.444 ms` metadata, and `0.041 GiB` peak allocated memory. The difference from the earlier 131,164 tok/s run is within this operator benchmark's run-to-run timing variation. The historical 340M FSDP smoke reached model construction, FineWeb streaming, NCCL registration, and the first backward launch before reporting a TileLang `b_dq` layout error. The independent audit at exact commit `47ec3e29` found that source path shadowing caused that result. On the exact source, public GDN `use_graph=False` backward and the direct TileLang kernel both passed. A fresh full FSDP smoke with exact source synchronization remains pending. The raw attempt summary is under `runs/s_static_340m_smoke_current/summary.json`.
 
 D current transition-first gate
 
 D passed 9 H20 tests, including GPU/reference compact write metadata equivalence, with BF16 output, FP32 state, and finite gradients. The integrated transition-first PyTorch reference measured `1,084 tok/s` at T=512 with `1.383 GiB` allocated memory. The result is recorded under `runs/d_exact_transition_first_h20/raw_results.json`. The full transition Triton formal gate remains pending.
 
-S also passed a separate long-sequence layer gate at `T=4096` with short convolution enabled. The BF16 forward/backward remained finite, measured `102.8 tok/s`, used `0.520 GiB` peak allocated memory, and produced nonzero finite write-route and read-route gradient norms of `5.60e-6` and `4.83e-7`.
+S also passed a corrected BF16 autocast layer gate at `T=4096` with short convolution disabled. Output and gradients remained finite, output dtype was BF16, peak allocated memory was `0.441 GiB`, and write/read route gradient norms were `2.10e-5` and `4.65e-6`. The earlier full FSDP smoke used a shadowed backend source tree. The exact-source audit passed the public GDN backward, and a fresh full smoke with clean source synchronization remains pending.
 
 ## Candidate readiness
 
 - G has a formal BF16 baseline and a completed aligned 250M point.
 - M has a formal BF16 chunkwise bring-up and a completed aligned 250M point. Its implementation delegates transitions and backward to official GDN chunkwise code.
-- S has a GPU-native route-key and compact metadata path with an integrated operator-level fwd+bwd measurement of 140,049 tok/s at T=512. Device sort remains in the path, and the result does not establish end-to-end 340M training readiness.
+- S has a GPU-native route-key and compact metadata path with an integrated operator-level fwd+bwd measurement of 140,049 tok/s at T=512. Device sort remains in the path, and the result does not establish end-to-end 340M training readiness. The exact-source GDN backend audit passed, while the full FSDP smoke remains to be rerun without stale backend shadowing.
 - B has an official FLA GDN chunkwise transition and backward path with GPU-native compact write/read metadata. Twelve BF16 H20 tests pass, while refresh-loop and global sort fusion remain pending, so B has not entered the 340M training matrix.
 - The integrated GPU-native B recheck passed 12/12 H20 tests. At T=512 it measured `0.434 ms` metadata, `14,317 tok/s` fwd+bwd, and `0.065 GiB` peak allocated memory. The refresh loop and global sort are still outside a fused kernel, so the formal gate remains pending.
 - D has an integrated transition-first reference measurement of 1,084 tok/s at T=512 and a fixed-capacity GPU metadata candidate. The full transition still has no fused Triton implementation.

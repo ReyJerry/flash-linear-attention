@@ -14,10 +14,13 @@
     {"job_id":"727a3248817d4651b5c6f905ace8926f","status":"failed_dataset_format","reason":"packed dataset loader was pointed at FineWeb Parquet files"},
     {"job_id":"b4945f60ce6b4c22bdbc0b027abab994","status":"failed_dataloader_config","reason":"stateful dataloader requires persistent_workers with num_workers > 0"},
     {"job_id":"502949a4cbde42d2b72410c8e6459110","status":"failed_dtype","reason":"q/k/v activation dtype mismatch under FSDP autocast, fixed by 6c91ea33"},
-    {"job_id":"0128a5b3242746c4b7582ca4784af364","status":"failed_backend_compile","reason":"official GDN backward TileLang layout inference failed with Get different layout for b_dq"},
-    {"job_id":"e38a9ae547c4436ab9eee1da6f7fa72b","status":"failed_backend_compile_recheck","reason":"The same b_dq TileLang layout conflict reproduced with use_graph=False at single-layer T4096"}
+    {"job_id":"0128a5b3242746c4b7582ca4784af364","status":"failed_backend_compile","reason":"historical run used a stale backend source tree and reported Get different layout for b_dq"},
+    {"job_id":"e38a9ae547c4436ab9eee1da6f7fa72b","status":"failed_backend_compile_recheck","reason":"historical recheck also used the stale backend source tree"},
+    {"job_id":"a80a486808d04d35996e569cfe40ccf7","status":"passed_bf16_activation_gate","reason":"Single StateMoEStatic T4096 BF16 autocast forward/backward passed after keeping q/k/v in autocast dtype"}
   ],
   "formal_training_ready": false,
-  "terminal_status": "backend_kernel_compile_blocked",
-  "notes": "The run reached model construction, FineWeb streaming, 8-process NCCL registration, and the first model backward. No training loss step completed."
+  "terminal_status": "exact_source_sync_required_before_full_smoke",
+  "backend_audit": {"audit_commit":"9e21f748","public_gdn_use_graph_false":"passed","direct_tilelang_kernel":"passed","use_graph_true":"forward_only_api_limit","historical_failure":"source_path_shadowing"},
+  "activation_gate": {"job_id":"a80a486808d04d35996e569cfe40ccf7","output_dtype":"torch.bfloat16","peak_allocated_gib":0.4407076835632324,"write_route_grad_norm":0.00002098800723561568,"read_route_grad_norm":0.000004654924850910902,"finite":true},
+  "notes": "The historical run reached model construction, FineWeb streaming, NCCL registration, and the first model backward. The exact-source audit passed public GDN use_graph=False backward and a direct TileLang kernel. A clean full FSDP smoke remains pending."
 }

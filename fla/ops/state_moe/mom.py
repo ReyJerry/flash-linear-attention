@@ -15,16 +15,52 @@ which matches the write-then-read contract used by the State MoE reference.
 The active work budget is exactly ``B * T`` write updates and ``B * T * Kr``
 readouts.  With unique read IDs, the compact recurrence has
 ``sum_{b,e} |W[b,e] union R[b,e]|`` events, bounded by ``B*T*(Kr + 1)``.
-The physical state bank has ``B * E * H * K * V`` elements.  Metadata is
-currently constructed with PyTorch and the recurrence and its backward are
-delegated to the official BF16-compatible GDN chunkwise implementation.
+The physical state bank has ``B * E * H * K * V`` elements.  Metadata uses a
+fixed-capacity device candidate buffer, stable scalar-key dispatch, and
+device-side prefix maps.  The recurrence and its backward are delegated to
+the official BF16-compatible GDN chunkwise implementation.
 """
 
 from __future__ import annotations
 
 import torch
+import triton
+import triton.language as tl
 
 from fla.ops.gated_delta_rule import chunk_gated_delta_rule
+
+
+@triton.jit
+def _state_moe_candidate_keys_kernel(
+    candidate_keys,
+    write_idx,
+    read_idx,
+    num_tokens,
+    sequence_length,
+    num_experts,
+    read_topk,
+    total_candidates,
+    BLOCK_SIZE: tl.constexpr,
+):
+    """Materialize sortable route keys without expanding a token/expert mask."""
+    candidate_id = tl.program_id(0) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+    valid = candidate_id < total_candidates
+    is_read = candidate_id >= num_tokens
+    read_id = candidate_id - num_tokens
+    token_id = tl.where(is_read, read_id // read_topk, candidate_id)
+    local_read_rank = read_id % read_topk
+    batch_id = token_id // sequence_length
+    local_token = token_id - batch_id * sequence_length
+
+    write_expert = tl.load(write_idx + token_id, mask=valid, other=0).to(tl.int64)
+    safe_read_id = tl.where(is_read, read_id, 0)
+    read_expert = tl.load(read_idx + safe_read_id, mask=valid & is_read, other=0).to(tl.int64)
+    expert = tl.where(is_read, read_expert, write_expert)
+    priority = tl.where(is_read, local_read_rank + 1, 0).to(tl.int64)
+    stream = batch_id * num_experts + expert
+    base_key = stream * sequence_length + local_token
+    sortable_key = base_key * (read_topk + 1) + priority
+    tl.store(candidate_keys + candidate_id, sortable_key, mask=valid)
 
 
 def _validate_inputs(
@@ -83,35 +119,74 @@ def _build_compact_events(
     read_idx: torch.Tensor,
     num_experts: int,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Build stable event metadata without creating a dense state history."""
+    """Build compact event metadata with device-side stable dispatch.
+
+    The candidate buffer has exactly ``B*T*(1+Kr)`` entries.  A write and a
+    read for the same ``(batch, token, expert)`` share one event, with the
+    write ordered first.  Sorting the scalar route keys gives a stable
+    expert-major stream, and a device-side prefix sum creates both the
+    compact event IDs and the inverse read map.  No ``[B, T, E]`` event mask,
+    Python event loop, ``unique`` pass, or per-read ``searchsorted`` pass is
+    needed.
+
+    The returned ``cu_seqlens`` includes empty ``(batch, expert)`` streams.
+    Keeping those fixed slots lets the official GDN operator construct its
+    fixed-shape chunk schedule on device and keeps the metadata reusable for
+    backward.
+    """
     B, T = write_idx.shape
     Kr = read_idx.shape[-1]
     device = write_idx.device
     total_tokens = B * T
-    token_ids = torch.arange(total_tokens, device=device, dtype=torch.long)
-    batch_ids = token_ids // T
+    total_candidates = total_tokens * (Kr + 1)
 
-    write_experts = write_idx.reshape(-1).long()
-    write_streams = batch_ids * num_experts + write_experts
-    write_keys = write_streams * total_tokens + token_ids
+    if write_idx.is_cuda:
+        candidate_keys = torch.empty(total_candidates, device=device, dtype=torch.int64)
+        _state_moe_candidate_keys_kernel[(triton.cdiv(total_candidates, 256),)](
+            candidate_keys,
+            write_idx.reshape(-1),
+            read_idx.reshape(-1),
+            total_tokens,
+            T,
+            num_experts,
+            Kr,
+            total_candidates,
+            BLOCK_SIZE=256,
+        )
+    else:
+        token_ids = torch.arange(total_tokens, device=device, dtype=torch.long)
+        batch_ids = token_ids // T
+        write_streams = batch_ids * num_experts + write_idx.reshape(-1).long()
+        write_base_keys = write_streams * T + token_ids
+        read_tokens = token_ids[:, None].expand(-1, Kr).reshape(-1)
+        read_batches = batch_ids[:, None].expand(-1, Kr).reshape(-1)
+        read_streams = read_batches * num_experts + read_idx.reshape(-1).long()
+        read_base_keys = read_streams * T + read_tokens
+        write_keys = write_base_keys * (Kr + 1)
+        read_priorities = torch.arange(1, Kr + 1, device=device, dtype=torch.long)
+        read_keys = read_base_keys * (Kr + 1) + read_priorities.repeat(total_tokens)
+        candidate_keys = torch.cat((write_keys, read_keys))
 
-    read_tokens = token_ids[:, None].expand(-1, Kr).reshape(-1)
-    read_batches = batch_ids[:, None].expand(-1, Kr).reshape(-1)
-    read_experts = read_idx.reshape(-1).long()
-    read_streams = read_batches * num_experts + read_experts
-    read_keys = read_streams * total_tokens + read_tokens
+    sorted_keys, sorted_candidates = torch.sort(candidate_keys, stable=True)
+    base_keys = sorted_keys.div(Kr + 1, rounding_mode='floor')
+    is_new_event = torch.ones(total_candidates, device=device, dtype=torch.bool)
+    is_new_event[1:] = base_keys[1:] != base_keys[:-1]
+    event_ids_sorted = is_new_event.to(torch.int64).cumsum(0) - 1
+    event_keys = base_keys[is_new_event]
+    event_priorities = sorted_keys[is_new_event].remainder(Kr + 1)
+    event_is_write = event_priorities == 0
 
-    event_keys = torch.cat((write_keys, read_keys)).unique(sorted=True)
-    write_positions = torch.searchsorted(event_keys, write_keys)
-    event_is_write = torch.zeros(event_keys.numel(), dtype=torch.bool, device=device)
-    event_is_write[write_positions] = True
+    candidate_event_ids = torch.empty_like(event_ids_sorted)
+    candidate_event_ids.scatter_(0, sorted_candidates, event_ids_sorted)
+    read_positions = candidate_event_ids[total_tokens:].contiguous()
 
-    read_positions = torch.searchsorted(event_keys, read_keys)
-    event_tokens = event_keys.remainder(total_tokens)
-    event_streams = event_keys.div(total_tokens, rounding_mode='floor')
-    sequence_streams = event_streams.unique(sorted=True)
-    sequence_ids = torch.searchsorted(sequence_streams, event_streams)
-    sequence_lengths = torch.bincount(sequence_ids, minlength=sequence_streams.numel())
+    event_streams = event_keys.div(T, rounding_mode='floor')
+    local_tokens = event_keys.remainder(T)
+    batch_ids = event_streams.div(num_experts, rounding_mode='floor')
+    event_tokens = batch_ids * T + local_tokens
+
+    sequence_streams = torch.arange(B * num_experts, device=device, dtype=torch.long)
+    sequence_lengths = torch.bincount(event_streams, minlength=B * num_experts)
     cu_seqlens = torch.cat((sequence_lengths.new_zeros(1), sequence_lengths.cumsum(0)))
     return event_tokens, event_is_write, sequence_streams, cu_seqlens, read_positions
 
@@ -211,8 +286,12 @@ def chunk_state_moe_mom(
 
     compact_initial = None
     if initial_state is not None:
-        flat_state = initial_state.permute(0, 2, 1, 3, 4).reshape(B * num_experts, H, K, V)
-        compact_initial = flat_state.index_select(0, sequence_streams).contiguous()
+        # ``sequence_streams`` is the fixed [batch, expert] order, including
+        # empty streams.  Keep it aligned with cu_seqlens and avoid a second
+        # metadata gather before the GDN kernel.
+        compact_initial = initial_state.permute(0, 2, 1, 3, 4).reshape(
+            B * num_experts, H, K, V,
+        ).contiguous()
 
     compact_output, compact_final = chunk_gated_delta_rule(
         q=event_q,
@@ -226,6 +305,8 @@ def chunk_state_moe_mom(
         use_qk_l2norm_in_kernel=True,
         state_v_first=False,
         cu_seqlens=cu_seqlens,
+        use_graph=True,
+        max_num_seqs=B * num_experts,
         chunk_size=chunk_size,
     )
     read_values = compact_output.squeeze(0).index_select(0, read_positions)
@@ -235,9 +316,7 @@ def chunk_state_moe_mom(
 
     if not output_final_state:
         return output, None
-    full_state = torch.zeros(B * num_experts, H, K, V, device=v.device, dtype=compact_final.dtype)
-    full_state = full_state.index_copy(0, sequence_streams, compact_final)
-    full_state = full_state.reshape(B, num_experts, H, K, V).permute(0, 2, 1, 3, 4).contiguous()
+    full_state = compact_final.reshape(B, num_experts, H, K, V).permute(0, 2, 1, 3, 4).contiguous()
     return output, full_state
 
 

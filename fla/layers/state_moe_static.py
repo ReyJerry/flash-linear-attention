@@ -144,10 +144,15 @@ class StateMoEStatic(nn.Module):
         write_logits = torch.einsum('btk,ek->bte', key_address, write_keys)
         read_logits = torch.einsum('btk,ek->bte', query_address, read_keys)
 
+        # Route IDs are shared across heads and only need int32 on the GPU.
+        # Keeping them compact reduces the metadata bandwidth passed to the
+        # dispatch kernel without changing the hard Top-1/Top-2 contract.
         write_idx = write_logits.argmax(dim=-1)
         write_selected = write_logits.gather(-1, write_idx.unsqueeze(-1)).squeeze(-1)
+        write_idx = write_idx.to(dtype=torch.int32)
         write_gate = torch.sigmoid(write_selected)
         read_logits, read_idx = read_logits.topk(self.read_topk, dim=-1)
+        read_idx = read_idx.to(dtype=torch.int32)
         read_weight = read_logits.softmax(dim=-1)
         return write_idx, read_idx, write_gate, read_weight
 

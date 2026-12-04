@@ -21,7 +21,7 @@ import torch.nn.functional as F
 from einops import rearrange
 
 from fla.modules import FusedRMSNormGated, RMSNorm, ShortConvolution
-from fla.ops.state_moe.static_chunk import static_state_moe_chunk
+from fla.ops.state_moe.mom import chunk_state_moe_mom
 
 
 class StateMoEStatic(nn.Module):
@@ -157,7 +157,10 @@ class StateMoEStatic(nn.Module):
         write_idx, read_idx, write_gate, read_weight = self._route(q, k)
         decay = -F.softplus(self.a_proj(hidden_states).float() - 4.0)
         beta = torch.sigmoid(self.b_proj(hidden_states).float()) * write_gate.unsqueeze(-1)
-        output, _ = static_state_moe_chunk(
+        # Use the official GDN chunkwise transition for the formal S path.
+        # static_chunk remains the bounded PyTorch checkpoint reference used
+        # by the standalone correctness tests.
+        output, _ = chunk_state_moe_mom(
             q=q,
             k=k,
             v=v,
@@ -168,7 +171,6 @@ class StateMoEStatic(nn.Module):
             read_weight=read_weight,
             num_experts=self.num_experts,
             chunk_size=self.chunk_size,
-            checkpoint_chunks=self.checkpoint_chunks,
         )
 
         if self.use_gate:

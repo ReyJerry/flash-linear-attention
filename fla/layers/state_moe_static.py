@@ -132,12 +132,12 @@ class StateMoEStatic(nn.Module):
         # FSDP autocast can leave value projection output in a different
         # activation dtype from q/k. Formal State MoE paths use one BF16
         # activation dtype and FP32 transition accumulation.
-        v = v.to(dtype=q.dtype)
-        q = F.normalize(q.float(), p=2, dim=-1).to(dtype=hidden_states.dtype)
-        k = F.normalize(k.float(), p=2, dim=-1).to(dtype=hidden_states.dtype)
-        # FSDP can autocast the projections while the residual stream stays
-        # in the model dtype. Align the value after q/k reach that final dtype.
-        v = v.to(dtype=hidden_states.dtype)
+        # Keep the operator activations in the autocast dtype. FSDP can keep
+        # the residual stream in FP32 while projection matmuls run in BF16.
+        activation_dtype = q.dtype
+        v = v.to(dtype=activation_dtype)
+        q = F.normalize(q.float(), p=2, dim=-1).to(dtype=activation_dtype)
+        k = F.normalize(k.float(), p=2, dim=-1).to(dtype=activation_dtype)
         return q, k, v
 
     def _route(self, q: torch.Tensor, k: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:

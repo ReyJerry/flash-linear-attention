@@ -1,0 +1,25 @@
+{
+  "run_id": "s_static_aligned_340M_bf16_r1",
+  "code_sha": "0bd8c414",
+  "source_sha256": {
+    "backbone": "e9ed7fac0ed3d2d90e27621a8277008a2fe7b48ca8bb7f606b64eb63f10f43ad",
+    "static_layer": "7b0c93269086a856b23cdfedf4b64acfad1aebf4a9ebe1b01708594017937fa5",
+    "mom": "218a959fcaf09c83867c38b9dbb2dc25940754af4ab4b478a27e8262c0139904",
+    "gdn_chunk": "ee3729738b44f651b39bba26e5684fce800c195811d82cef6d4af0fd4baa5bc1"
+  },
+  "environment": {
+    "python": "/opt/conda/bin/python3",
+    "torch": "2.9.0+cu128",
+    "cuda": "12.8",
+    "gpu": "NVIDIA H20 sm90",
+    "triton": "3.5.0",
+    "tccl": "2.30.4.R001C01+cuda12.8"
+  },
+  "checks": [
+    "clean import paths",
+    "aligned StateMoEBackbone",
+    "ShortConv enabled",
+    "8-GPU NCCL",
+    "50 optimizer steps finite"
+  ]
+}

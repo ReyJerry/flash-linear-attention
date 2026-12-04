@@ -27,6 +27,10 @@ Commit `37777cee` adds `StateMoEBackbone` and migrates S, B, and D aligned mode 
 
 After the shared `StateMoEBackbone` refactor and a head-shared write-gate broadcast fix, the clean-source H20 layer gate `state-moe-aligned-layer-h20-20261205-r2` passed S, B, and D aligned mode with ShortConv enabled. Each produced BF16 output and finite gradients. Peak allocation was `0.313 GiB` for S, `0.066 GiB` for B, and `0.068 GiB` for D at `B=1,T=64,H=2,head_dim=16,value_dim=32,E=4`. This validates the common layer contract. Candidate route operator correctness, long-sequence gate, and formal training remain separate. Raw evidence is under `runs/aligned_layer_gate_h20_20261205/`.
 
+## Aligned S full-model smoke
+
+The aligned S run `s-static-aligned-340M-bf16-20261205-r1` used the shared backbone contract, clean FLA source hashes, ShortConv, BF16 mixed precision, 8 H20, global batch `131,072` tokens, and 50 optimizer steps. It instantiated `374,509,568` parameters and completed `6,553,600` tokens with train CE `10.3739 -> 6.6259`. Peak allocation was `12.05 GiB/GPU`, and final cumulative throughput was `2,750 tok/s/GPU`. This confirms the aligned backbone reaches a full-model smoke. Validation CE was not collected. Raw metrics and source manifest are under `runs/s_static_aligned_340M_bf16_r1/`.
+
 ## Current-code H20 candidate gate
 
 The measurements below use NiceData `fla4`, one H20, `B=1,T=512,H=8,K=64,V=128,E=16,read_topk=2`, BF16 inputs and FP32 accumulation. S has both an operator-level GPU-native metadata benchmark and a layer-level measurement. B and D measurements are reported separately because their current paths have different transition organizations.

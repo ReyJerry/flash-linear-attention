@@ -44,7 +44,7 @@ def test_compact_write_layout_reference_is_stable():
     write_expert = torch.tensor([[2, 0, 2, 1, 0, 2]], dtype=torch.int64)
     event_tokens, event_mask, rank_by_token = _build_chunk_write_layout_reference(write_expert, experts=3)
     assert event_tokens.tolist() == [[[1, 4, 0, 0, 0, 0], [3, 0, 0, 0, 0, 0], [0, 2, 5, 0, 0, 0]]]
-    assert event_mask.tolist() == [[[True, True, True, False, False, False], [True, True, False, False, False, False], [True, True, True, False, False, False]]]
+    assert event_mask.tolist() == [[[True, True, False, False, False, False], [True, False, False, False, False, False], [True, True, True, False, False, False]]]
     assert rank_by_token.tolist() == [[[-1, -1, 0], [0, -1, 0], [0, -1, 1], [0, 0, 1], [1, 0, 1], [1, 0, 2]]]
 
 

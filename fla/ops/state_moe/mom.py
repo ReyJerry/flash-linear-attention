@@ -305,8 +305,9 @@ def chunk_state_moe_mom(
         use_qk_l2norm_in_kernel=True,
         state_v_first=False,
         cu_seqlens=cu_seqlens,
-        use_graph=True,
-        max_num_seqs=B * num_experts,
+        # The current official GDN API supports graph mode for forward only.
+        # Formal State MoE training must use the regular varlen backward path.
+        use_graph=False,
         chunk_size=chunk_size,
     )
     read_values = compact_output.squeeze(0).index_select(0, read_positions)

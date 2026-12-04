@@ -15,7 +15,7 @@ M is faster by approximately 16% at this point and uses approximately 12% more a
 
 ## Current-code H20 candidate gate
 
-The measurements below use NiceData `fla4`, one H20, `B=1,T=512,H=8,K=64,V=128,E=16,read_topk=2`, BF16 inputs and FP32 accumulation. They measure forward plus backward after one warmup. S measures the integrated `StateMoEStatic` layer through the official GDN chunkwise transition with short convolution disabled. B and D measure their current PyTorch checkpoint/recompute reference operators.
+The measurements below use NiceData `fla4`, one H20, `B=1,T=512,H=8,K=64,V=128,E=16,read_topk=2`, BF16 inputs and FP32 accumulation. S has both an operator-level GPU-native metadata benchmark and a layer-level measurement. B and D measurements are reported separately because their current paths have different transition organizations.
 
 | Variant | Public code SHA | Path | Median seconds | Tokens/s | Peak allocated GiB | Gate status |
 |---|---|---|---:|---:|---:|---|
@@ -25,15 +25,27 @@ The measurements below use NiceData `fla4`, one H20, `B=1,T=512,H=8,K=64,V=128,E
 
 The measurements are operator or layer microbenchmarks and are not end-to-end 340M training throughput. The earlier 448 tok/s number was the stale PyTorch token-reference path. The current chunkwise results, raw benchmark CSV, test log, job IDs, and configuration are under `runs/b_boundary_chunkwise_h20/`.
 
+S current GPU-native operator gate
+
+| Variant | Code SHA | Metadata ms | Fwd+bwd ms | Tokens/s | Peak allocated GiB | Tests |
+|---|---|---:|---:|---:|---:|---:|
+| S independent static | `249b57d3` | 0.481 | 3.904 | 131,164 | 0.041 | 12 passed |
+
+This S result includes the Triton route-key kernel, device sort/prefix inverse, sparse read gather, and official GDN chunkwise transition. It is an operator-level result and excludes 340M projections, output module, optimizer, and DDP. The raw record is under `runs/s_static_gpu_native_h20_bf16_t512/raw_results.json`.
+
+D current transition-first gate
+
+D passed 7 H20 tests with BF16 output, FP32 state, and finite gradients. Its transition-first PyTorch reference measured `1,040 tok/s` at T=512 with `1.383 GiB` allocated memory. The result is recorded under `runs/d_exact_transition_first_h20/raw_results.json` and remains outside the Triton formal gate.
+
 S also passed a separate long-sequence layer gate at `T=4096` with short convolution enabled. The BF16 forward/backward remained finite, measured `102.8 tok/s`, used `0.520 GiB` peak allocated memory, and produced nonzero finite write-route and read-route gradient norms of `5.60e-6` and `4.83e-7`.
 
 ## Candidate readiness
 
 - G has a formal BF16 baseline and a completed aligned 250M point.
 - M has a formal BF16 chunkwise bring-up and a completed aligned 250M point. Its implementation delegates transitions and backward to official GDN chunkwise code.
-- S has a current integrated chunkwise layer measurement at 55,744 tok/s at T=512. Its route metadata and sparse dispatch remain PyTorch code, so this is not a fused State MoE Triton result.
+- S has a GPU-native route-key and compact metadata path with an operator-level fwd+bwd measurement of 131,164 tok/s at T=512. Device sort remains in the path, and the result does not establish end-to-end 340M training readiness.
 - B now has an official FLA GDN chunkwise transition and backward path with GPU-resident compact write/read metadata. Eleven BF16 H20 tests pass, including causal prefix invariance, router gradients, official backward gradients, and tile-size consistency. Compact dispatch and refresh-window control remain PyTorch, so the final fused Boundary formal gate is pending and B has not entered the 340M training matrix.
-- D has a current exact projected reference measurement at 258 tok/s at T=512. It has no fused Triton candidate.
+- D has a transition-first PyTorch reference measurement of 1,040 tok/s at T=512. It has no fused Triton candidate.
 
 ## Decision status
 

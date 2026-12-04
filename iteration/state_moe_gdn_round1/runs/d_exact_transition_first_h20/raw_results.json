@@ -1,0 +1,15 @@
+{
+  "candidate": "D",
+  "code_sha": "247928e6",
+  "evidence_source": "Agent D NiceData H20 validation",
+  "gpu": "NVIDIA H20",
+  "dtype": "bfloat16",
+  "accumulation": "float32 transition accumulation",
+  "shape": "B=1,T=512,H=8,K=64,V=128,E=16,read_topk=2",
+  "tests": {"passed": 7, "failed": 0},
+  "benchmark": {"tokens_per_second": 1040, "peak_allocated_gib": 1.383},
+  "transition_path": "PyTorch transition-first with compact write rows and vectorized projected-state reads",
+  "triton_formal_gate": false,
+  "formal_training_ready": false,
+  "notes": "Independent reference and checkpoint backward retained. No Triton transition kernel yet."
+}

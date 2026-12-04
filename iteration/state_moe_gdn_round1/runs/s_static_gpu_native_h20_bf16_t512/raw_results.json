@@ -1,0 +1,20 @@
+{
+  "candidate": "S",
+  "code_sha": "249b57d3",
+  "source_commit": "e69f1df4",
+  "job_id": "s-static-gpu-native-validation-20261204",
+  "model_id": 2102819,
+  "org_id": 0,
+  "pod": "mpi-1917639778-launcher",
+  "gpu": "NVIDIA H20",
+  "dtype": "bfloat16",
+  "accumulation": "float32 transition accumulation",
+  "shape": "B=1,T=512,H=8,K=64,V=128,E=16,write_topk=1,read_topk=2",
+  "chunk_size": 64,
+  "pytest": {"command": "python -m pytest -q tests/ops/test_state_moe_mom.py tests/ops/test_state_moe_static.py", "passed": 12, "failed": 0, "seconds": 4.20},
+  "benchmark": {"metadata_seconds_median": 0.0004812160134315491, "forward_seconds_median": 0.0016523200273513795, "fwdbwd_seconds_median": 0.003903520107269287, "compact_events": 1536, "candidate_events": 1536, "metadata_bytes": 20744, "state_bytes_fp32": 4194304, "forward_tokens_per_second": 309867.3329165664, "fwdbwd_tokens_per_second": 131163.66405966083, "peak_allocated_gib": 0.04094123840332031, "peak_reserved_gib": 0.044921875},
+  "metadata_path": "triton_candidate_keys+device_sort+prefix_inverse",
+  "transition_path": "official_gdn_chunkwise_use_graph",
+  "formal_training_ready": false,
+  "notes": "Operator-level benchmark includes compact metadata, sparse read gather, and official GDN transition. It excludes surrounding 340M projections and output module. torch.sort remains the main metadata cost."
+}

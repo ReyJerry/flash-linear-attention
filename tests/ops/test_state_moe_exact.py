@@ -1,0 +1,161 @@
+# Copyright (c) 2026, State MoE GDN Round 1 contributors
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+# For a list of all contributors, visit:
+#   https://github.com/fla-org/flash-linear-attention/graphs/contributors
+
+from __future__ import annotations
+
+import pytest
+import torch
+
+from fla.layers.state_moe_exact import ExactProjectedStateRouting
+from fla.ops.state_moe.exact import (
+    exact_projected_state_routing,
+    exact_projected_state_routing_reference,
+)
+
+
+def _inputs(dtype: torch.dtype = torch.float32, requires_grad: bool = True):
+    torch.manual_seed(17)
+    batch, length, heads, key_dim, value_dim, experts, index_dim = 2, 7, 2, 4, 6, 3, 2
+    q = torch.randn(batch, length, heads, key_dim, dtype=dtype, requires_grad=requires_grad)
+    k = torch.randn_like(q, requires_grad=requires_grad)
+    v = torch.randn(batch, length, heads, value_dim, dtype=dtype, requires_grad=requires_grad)
+    log_decay = torch.full((batch, length, heads), -0.08, dtype=dtype, requires_grad=requires_grad)
+    beta = torch.full((batch, length, heads), 0.25, dtype=dtype, requires_grad=requires_grad)
+    address = torch.randn(experts, key_dim, dtype=dtype, requires_grad=requires_grad)
+    index_proj = torch.randn(key_dim, index_dim, dtype=dtype, requires_grad=requires_grad)
+    gamma = torch.full((heads,), 0.15, dtype=dtype, requires_grad=requires_grad)
+    return q, k, v, log_decay, beta, address, index_proj, gamma
+
+
+def _loss(output: torch.Tensor, final_state: torch.Tensor | None) -> torch.Tensor:
+    result = output.float().square().mean()
+    if final_state is not None:
+        result = result + 0.1 * final_state.float().square().mean()
+    return result
+
+
+def test_exact_matches_reference_and_is_chunk_invariant():
+    inputs = _inputs()
+    reference, reference_state, _ = exact_projected_state_routing_reference(
+        *inputs,
+        read_topk=2,
+        index_dim=2,
+        chunk_size=7,
+        use_checkpoint=False,
+    )
+    candidate, candidate_state, _ = exact_projected_state_routing(
+        *inputs,
+        read_topk=2,
+        index_dim=2,
+        chunk_size=3,
+        use_checkpoint=False,
+    )
+    assert torch.allclose(candidate, reference, rtol=2e-5, atol=2e-6)
+    assert torch.allclose(candidate_state, reference_state, rtol=2e-5, atol=2e-6)
+
+
+def test_exact_checkpoint_backward_matches_reference_backward():
+    reference_inputs = _inputs()
+    candidate_inputs = tuple(t.detach().clone().requires_grad_() for t in reference_inputs)
+    reference, reference_state, _ = exact_projected_state_routing_reference(
+        *reference_inputs,
+        read_topk=2,
+        index_dim=2,
+        chunk_size=7,
+        use_checkpoint=False,
+    )
+    candidate, candidate_state, _ = exact_projected_state_routing(
+        *candidate_inputs,
+        read_topk=2,
+        index_dim=2,
+        chunk_size=3,
+        use_checkpoint=True,
+    )
+    _loss(reference, reference_state).backward()
+    _loss(candidate, candidate_state).backward()
+    assert torch.allclose(candidate, reference, rtol=2e-5, atol=2e-6)
+    for candidate_input, reference_input in zip(candidate_inputs, reference_inputs):
+        assert candidate_input.grad is not None
+        assert reference_input.grad is not None
+        assert torch.allclose(candidate_input.grad, reference_input.grad, rtol=3e-4, atol=3e-5)
+        assert torch.isfinite(candidate_input.grad).all()
+    assert candidate_inputs[6].grad.abs().sum() > 0
+    assert candidate_inputs[7].grad.abs().sum() > 0
+
+
+def test_exact_route_metadata_is_compact_and_causal():
+    inputs = _inputs(requires_grad=False)
+    output, final_state, metadata = exact_projected_state_routing(
+        *inputs,
+        read_topk=2,
+        index_dim=2,
+        chunk_size=3,
+        use_checkpoint=False,
+        return_metadata=True,
+    )
+    assert final_state is not None
+    assert metadata is not None
+    assert metadata.write_expert.dtype == torch.int32
+    assert metadata.write_tokens.shape == inputs[0].shape[:2]
+    assert metadata.read_expert.shape == (*inputs[0].shape[:2], 2)
+    assert torch.allclose(metadata.read_weight.sum(dim=-1), torch.ones_like(metadata.read_weight[..., 0]))
+    assert torch.all(metadata.write_offsets[:, 1:] >= metadata.write_offsets[:, :-1])
+    assert torch.all(metadata.read_to_write_rank >= -1)
+    assert torch.all(metadata.read_to_write_rank < inputs[0].shape[1])
+    sorted_key = metadata.write_experts.to(torch.long) * inputs[0].shape[1] + metadata.write_tokens.to(torch.long)
+    assert torch.all(sorted_key[:, 1:] >= sorted_key[:, :-1])
+    assert torch.isfinite(output).all()
+
+
+def test_exact_rejects_fp64_formal_inputs():
+    inputs = _inputs(dtype=torch.float32, requires_grad=False)
+    with pytest.raises(TypeError, match='FP64'):
+        exact_projected_state_routing(*tuple(t.double() for t in inputs), use_checkpoint=False)
+
+
+def test_exact_bfloat16_backward_is_finite_without_fp64_state():
+    inputs = _inputs(dtype=torch.bfloat16)
+    output, final_state, _ = exact_projected_state_routing(
+        *inputs,
+        read_topk=2,
+        index_dim=2,
+        chunk_size=3,
+        use_checkpoint=True,
+    )
+    _loss(output, final_state).backward()
+    assert output.dtype == torch.bfloat16
+    assert final_state is not None
+    assert final_state.dtype == torch.float32
+    assert torch.isfinite(output.float()).all()
+    assert torch.isfinite(final_state).all()
+    for tensor in inputs:
+        assert tensor.grad is not None
+        assert torch.isfinite(tensor.grad.float()).all()
+
+
+def test_exact_layer_uses_shared_qk_projection_and_correct_value_shape():
+    torch.manual_seed(3)
+    layer = ExactProjectedStateRouting(
+        hidden_size=16,
+        num_heads=2,
+        head_dim=4,
+        value_dim=6,
+        num_experts=3,
+        read_topk=2,
+        index_dim=2,
+        chunk_size=3,
+        use_short_conv=True,
+    )
+    hidden_states = torch.randn(2, 5, 16, requires_grad=True)
+    output, final_state, metadata = layer(hidden_states, return_state=True, return_metadata=True, use_checkpoint=False)
+    assert output.shape == hidden_states.shape
+    assert final_state.shape == (2, 2, 3, 4, 6)
+    assert metadata.read_expert.shape == (2, 5, 2)
+    assert layer.qk_proj.out_features == 2 * layer.num_heads * layer.head_dim
+    assert layer.v_proj.out_features == layer.num_heads * layer.value_dim
+    output.square().mean().backward()
+    assert torch.isfinite(hidden_states.grad).all()

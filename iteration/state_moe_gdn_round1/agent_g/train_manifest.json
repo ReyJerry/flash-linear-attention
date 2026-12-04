@@ -1,0 +1,63 @@
+{
+  "architecture": "ordinary_gdn",
+  "code_sha": "9b6a6c2ab388e6922125b6a97f5af29f8976339c",
+  "config_path": "iteration/state_moe_gdn_round1/agent_g/gdn_340m_bf16_config.json",
+  "data": {
+    "dataset": "FineWeb-Edu sample 100BT",
+    "default_root": "/mnt/cephfs/akseli/fineweb-edu/sample/100BT",
+    "resolved_from_env": true,
+    "resolved_root": "/mnt/cephfs/akseli/fineweb-edu/sample/100BT",
+    "root_env_var": "FINEWEB_EDU_ROOT"
+  },
+  "experiment_id": "gdn_340m_bf16_fineweb_round1",
+  "generated_at_utc": "2026-12-04T02:39:00.103219+00:00",
+  "git_branch": "HEAD",
+  "git_dirty": false,
+  "manifest_schema_version": 1,
+  "model": {
+    "attn_mode": "chunk",
+    "conv_size": 4,
+    "expand_v": 2.0,
+    "fuse_cross_entropy": true,
+    "fuse_linear_cross_entropy": false,
+    "fuse_norm": true,
+    "fuse_swiglu": true,
+    "head_dim": 64,
+    "hidden_act": "swish",
+    "hidden_ratio": 4,
+    "hidden_size": 1024,
+    "max_position_embeddings": 4096,
+    "norm_eps": 1e-06,
+    "num_heads": 8,
+    "num_hidden_layers": 24,
+    "num_v_heads": 8,
+    "tie_word_embeddings": false,
+    "use_cache": false,
+    "use_gate": true,
+    "use_short_conv": true,
+    "vocab_size": 32000
+  },
+  "model_api": "fla.models.GatedDeltaNetConfig",
+  "operator_api": "fla.ops.gated_delta_rule.chunk_gated_delta_rule",
+  "precision": {
+    "accumulation": "official_fla_fp32_accumulation_where_applicable",
+    "activation_dtype": "bfloat16",
+    "gate_parameter_dtype": "float32",
+    "parameter_dtype": "bfloat16",
+    "training": "bf16-mixed"
+  },
+  "seed": 42,
+  "training": {
+    "context_length": 4096,
+    "early_observation_tokens": 250000000,
+    "extension_tokens": 3000000000,
+    "formal_screening_tokens": 1000000000,
+    "gradient_accumulation_steps": 1,
+    "micro_batch_size_per_rank": 1,
+    "reference_world_size": 32,
+    "schedule_tokens": 3000000000,
+    "smoke_steps": 100,
+    "target_tokens": 3000000000,
+    "tokens_per_optimizer_step": 131072
+  }
+}

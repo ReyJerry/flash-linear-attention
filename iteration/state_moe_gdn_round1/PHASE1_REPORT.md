@@ -19,9 +19,9 @@ The measurements below use NiceData `fla4`, one H20, `B=1,T=512,H=8,K=64,V=128,E
 
 | Variant | Public code SHA | Path | Median seconds | Tokens/s | Peak allocated GiB | Gate status |
 |---|---|---|---:|---:|---:|---|
-| S independent static | `60f92f03` | `StateMoEStatic -> chunk_state_moe_mom` | 0.009185 | 55,744 | 0.119 | BF16 H20 pass |
-| B boundary dynamic | `c5ce5f90` | official FLA GDN WY/UT transition with PyTorch compact dispatch and refresh-window checkpoint | 0.051863 at T=512; 0.199728 at T=2048 | 9,872 at T=512; 10,254 at T=2048 | 0.129 at T=512; 0.239 at T=2048 | BF16 H20 correctness and backward pass, final fused Boundary formal gate pending |
-| D exact projected | `60f92f03` | exact projected checkpoint reference | 1.983997 | 258 | 0.434 | BF16 H20 pass |
+| S independent static | `2cf2de8e` | GPU-native metadata plus official GDN chunkwise transition | 0.003656 | 140,049 | 0.041 | 12 tests passed; operator gate |
+| B boundary dynamic | `99c19b63` | GPU-native metadata plus official FLA GDN WY/UT transition | 0.035761 | 14,317 | 0.065 | 12 tests passed; refresh/sort fusion pending |
+| D exact projected | `74b21622` | transition-first PyTorch reference with compact metadata | 0.472192 | 1,084 | 1.383 | 9 tests passed; full transition Triton gate pending |
 
 The measurements are operator or layer microbenchmarks and are not end-to-end 340M training throughput. The earlier 448 tok/s number was the stale PyTorch token-reference path. The current chunkwise results, raw benchmark CSV, test log, job IDs, and configuration are under `runs/b_boundary_chunkwise_h20/`.
 
@@ -45,10 +45,10 @@ S also passed a separate long-sequence layer gate at `T=4096` with short convolu
 
 - G has a formal BF16 baseline and a completed aligned 250M point.
 - M has a formal BF16 chunkwise bring-up and a completed aligned 250M point. Its implementation delegates transitions and backward to official GDN chunkwise code.
-- S has a GPU-native route-key and compact metadata path with an operator-level fwd+bwd measurement of 131,164 tok/s at T=512. Device sort remains in the path, and the result does not establish end-to-end 340M training readiness.
-- B now has an official FLA GDN chunkwise transition and backward path with GPU-resident compact write/read metadata. Eleven BF16 H20 tests pass, including causal prefix invariance, router gradients, official backward gradients, and tile-size consistency. Compact dispatch and refresh-window control remain PyTorch, so the final fused Boundary formal gate is pending and B has not entered the 340M training matrix.
+- S has a GPU-native route-key and compact metadata path with an integrated operator-level fwd+bwd measurement of 140,049 tok/s at T=512. Device sort remains in the path, and the result does not establish end-to-end 340M training readiness.
+- B has an official FLA GDN chunkwise transition and backward path with GPU-native compact write/read metadata. Twelve BF16 H20 tests pass, while refresh-loop and global sort fusion remain pending, so B has not entered the 340M training matrix.
 - The integrated GPU-native B recheck passed 12/12 H20 tests. At T=512 it measured `0.434 ms` metadata, `14,317 tok/s` fwd+bwd, and `0.065 GiB` peak allocated memory. The refresh loop and global sort are still outside a fused kernel, so the formal gate remains pending.
-- D has an integrated transition-first PyTorch reference measurement of 1,084 tok/s at T=512. It has no fused Triton candidate.
+- D has an integrated transition-first reference measurement of 1,084 tok/s at T=512 and a fixed-capacity GPU metadata candidate. The full transition still has no fused Triton implementation.
 
 ## Decision status
 

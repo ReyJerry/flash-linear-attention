@@ -398,7 +398,9 @@ def _state_moe_compact_bwd_kernel(
     stride_dq_read_k,
     stride_dread_weight_b,
     stride_dread_weight_t,
+    stride_dread_weight_h,
     stride_dread_weight_r,
+    stride_dread_weight_nv,
     stride_dk_b,
     stride_dk_t,
     stride_dk_h,
@@ -513,7 +515,12 @@ def _state_moe_compact_bwd_kernel(
         tl.store(dq_read_ptr + dq_offsets, dq_part, mask=mask_k & is_read)
         dw = tl.sum(do * read_value, axis=0)
         tl.store(
-            dread_weight_ptr + batch * stride_dread_weight_b + safe_token * stride_dread_weight_t + read_slot * stride_dread_weight_r,
+            dread_weight_ptr
+            + batch * stride_dread_weight_b
+            + safe_token * stride_dread_weight_t
+            + head * stride_dread_weight_h
+            + read_slot * stride_dread_weight_r
+            + tile_v * stride_dread_weight_nv,
             dw,
             mask=is_read,
         )
@@ -770,7 +777,7 @@ class _StateMoERecurrentFunction(torch.autograd.Function):
         dfinal_kernel = (dfinal.float() / upstream_scale).contiguous() if ctx.output_final_state else dfinal
         NV = triton.cdiv(V, 16)
         dq_read = torch.zeros(B, T, H, Kr, NV, K, device=q.device, dtype=torch.float32)
-        dread_weight = torch.zeros(B, T, Kr, device=q.device, dtype=torch.float32)
+        dread_weight = torch.zeros(B, T, H, Kr, NV, device=q.device, dtype=torch.float32)
         dk = torch.zeros(B, T, H, NV, K, device=q.device, dtype=torch.float32)
         dv = torch.zeros(B, T, H, V, device=q.device, dtype=torch.float32)
         dg = torch.zeros(B, T, H, NV, device=q.device, dtype=torch.float32)
@@ -804,7 +811,7 @@ class _StateMoERecurrentFunction(torch.autograd.Function):
             dfinal_kernel.stride(4) if ctx.output_final_state else 0,
             final_state.stride(0), final_state.stride(1), final_state.stride(2), final_state.stride(3), final_state.stride(4),
             dq_read.stride(0), dq_read.stride(1), dq_read.stride(2), dq_read.stride(3), dq_read.stride(4), dq_read.stride(5),
-            dread_weight.stride(0), dread_weight.stride(1), dread_weight.stride(2),
+            dread_weight.stride(0), dread_weight.stride(1), dread_weight.stride(2), dread_weight.stride(3), dread_weight.stride(4),
             dk.stride(0), dk.stride(1), dk.stride(2), dk.stride(3), dk.stride(4),
             dv.stride(0), dv.stride(1), dv.stride(2), dv.stride(3),
             dg.stride(0), dg.stride(1), dg.stride(2), dg.stride(3),
@@ -826,7 +833,7 @@ class _StateMoERecurrentFunction(torch.autograd.Function):
         dv = (dv * upstream_scale).to(v.dtype)
         dg = (dg.sum(dim=3) * upstream_scale).to(g.dtype)
         dbeta = (dbeta.sum(dim=3) * upstream_scale).to(beta.dtype)
-        dread = (dread_weight * upstream_scale).to(read_weight.dtype)
+        dread = (dread_weight.sum(dim=4).sum(dim=2) * upstream_scale).to(read_weight.dtype)
         dinitial = (dinitial * upstream_scale).to(initial_saved.dtype) if ctx.has_initial_state else None
         return dq, dk, dv, dg, dbeta, None, None, dread, None, dinitial, None, None
 

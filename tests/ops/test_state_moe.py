@@ -93,3 +93,31 @@ def test_state_moe_backward_matches_reference():
     for actual_grad, ref_tensor in zip(actual_grads, ref_tensors):
         torch.testing.assert_close(actual_grad, ref_tensor.grad, atol=2e-5, rtol=2e-5)
 
+
+def test_state_moe_read_weight_gradient_reduces_heads_and_value_tiles():
+    if not torch.cuda.is_available():
+        pytest.skip('CUDA is required for the Triton implementation.')
+    torch.manual_seed(19)
+    batch, length, heads, key_dim, value_dim, experts, kr = 1, 9, 3, 8, 32, 4, 2
+    device = 'cuda'
+    tensors = [
+        torch.randn(batch, length, heads, key_dim, device=device, requires_grad=True),
+        torch.randn(batch, length, heads, key_dim, device=device, requires_grad=True),
+        torch.randn(batch, length, heads, value_dim, device=device, requires_grad=True),
+        torch.randn(batch, length, heads, device=device).mul(-0.1).detach().requires_grad_(),
+        torch.sigmoid(torch.randn(batch, length, heads, device=device)).detach().requires_grad_(),
+        torch.softmax(torch.randn(batch, length, kr, device=device), dim=-1).detach().requires_grad_(),
+    ]
+    q, k, v, g, beta, read_weight = tensors
+    write_idx = torch.arange(length, device=device, dtype=torch.int32).reshape(1, length) % experts
+    read_idx = torch.empty(batch, length, kr, device=device, dtype=torch.int32)
+    read_idx[..., 0] = write_idx
+    read_idx[..., 1] = (write_idx + 2) % experts
+    actual, _ = state_moe_recurrent(q, k, v, g, beta, write_idx, read_idx, read_weight, num_experts=experts)
+    actual.sum().backward()
+    actual_grad = read_weight.grad.detach().clone()
+    refs = [tensor.detach().clone().requires_grad_() for tensor in tensors]
+    expected, _ = state_moe_recurrent_ref(*refs[:5], write_idx, read_idx, refs[5], num_experts=experts)
+    expected.sum().backward()
+    torch.testing.assert_close(actual_grad, refs[5].grad, atol=2e-5, rtol=2e-5)
+

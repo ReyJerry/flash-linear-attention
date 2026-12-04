@@ -1,0 +1,27 @@
+{
+  "run_id": "b3_index_checkpoint_h20_t8192_20261205",
+  "candidate": "B",
+  "status": "passed_h20_t8192_memory_gate",
+  "code_sha": "f602ab48",
+  "job_id": "b3-index-checkpoint-h20-t8192-20261205-r1",
+  "device": "NVIDIA H20 sm90",
+  "dtype": "bfloat16",
+  "shape": {
+    "B": 1,
+    "T": 8192,
+    "H": 8,
+    "K": 64,
+    "V": 128,
+    "E": 16,
+    "read_topk": 2,
+    "refresh_interval": 64,
+    "chunk_size": 64
+  },
+  "dispatch_path": "write_only_boundary_scan+full_sequence_sparse_read",
+  "formal_gate": "dynamic_boundary_fused_scan_pending",
+  "fwdbwd_tokens_per_second": 51403.81102019928,
+  "peak_allocated_gib": 2.6862306594848633,
+  "peak_reserved_gib": 3.673828125,
+  "metadata_seconds": 0.15632649993896486,
+  "state_checkpoint": "projected_index_channels_only"
+}

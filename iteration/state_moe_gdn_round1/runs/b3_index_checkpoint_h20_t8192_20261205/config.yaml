@@ -1,0 +1,17 @@
+run_id: b3_index_checkpoint_h20_t8192_20261205
+candidate: B_boundary
+code_sha: f602ab48
+model_id: 2102819
+device: NVIDIA H20 sm90
+dtype: bfloat16
+batch: 1
+length: 8192
+heads: 8
+key_dim: 64
+value_dim: 128
+experts: 16
+read_topk: 2
+refresh_interval: 64
+chunk_size: 64
+checkpoint_state: projected_index_channels_only
+formal_gate: dynamic_boundary_fused_scan_pending

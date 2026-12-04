@@ -1,0 +1,25 @@
+run_id: b_boundary_full_sequence_h20
+variant: B-boundary-routing
+platform: NiceData fla4
+model_id: 2102819
+org_id: 0
+dtype: bfloat16
+accumulation: fp32
+shape:
+  batch: 1
+  length: 512
+  heads: 8
+  key_dim: 64
+  value_dim: 128
+  experts: 16
+  read_topk: 2
+refresh_interval: 64
+kernel_tile_size: 64
+route_mode: explicit_write_read_metadata
+full_sequence_dispatch: true
+qk_normalization: fp32_l2_then_bf16
+transition: official_gdn_chunkwise_wy_ut
+training_started: false
+one_billion_token_run_started: false
+formal_training_ready: false
+formal_training_blocker: dynamic_boundary_route_still_uses_refresh_window_path

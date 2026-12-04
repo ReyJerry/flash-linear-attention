@@ -1,0 +1,25 @@
+CPU semantic check
+status=passed
+full_sequence_transition_calls=3
+windowed_transition_calls=12
+max_output_abs_error=0.0
+max_final_state_abs_error=0.0
+
+H20 BF16 correctness
+job=b-boundary-full-sequence-bf16-correctness-20261204-r1
+status=passed_finite
+shape=[1,129,8,64,128]
+max_output_abs_error=0.00048828125
+max_final_state_abs_error=0.0078125
+max_gradient_abs_error=5.960464477539063e-08
+
+H20 BF16 benchmark
+job=b-boundary-full-sequence-h20-20261204-r2
+full_sequence_fwdbwd_tokens_per_second=169259.33466427223
+windowed_fwdbwd_tokens_per_second=13655.739312793961
+full_sequence_metadata_seconds=0.0004275999963283539
+windowed_metadata_seconds=0.0004286080002784729
+
+Excluded infrastructure attempt
+job=b-boundary-cpu-tests-20261204-r1
+reason=remote workspace /workspace/flash-linear-attention has an incomplete mixed source tree and pytest import fails on missing fla.ops.cyfa

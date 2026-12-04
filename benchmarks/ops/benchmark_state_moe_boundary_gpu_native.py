@@ -10,6 +10,7 @@ import statistics
 from pathlib import Path
 
 import torch
+import torch.nn.functional as F
 
 from fla.ops.state_moe.boundary import _build_compact_events
 from fla.ops.state_moe.boundary import state_moe_boundary
@@ -19,8 +20,16 @@ def _inputs(args: argparse.Namespace):
     device = torch.device("cuda")
     dtype = getattr(torch, args.dtype)
     tokens = args.batch * args.length
-    q = torch.randn(args.batch, args.length, args.heads, args.key_dim, device=device, dtype=dtype)
-    k = torch.randn_like(q)
+    q = F.normalize(
+        torch.randn(args.batch, args.length, args.heads, args.key_dim, device=device, dtype=torch.float32),
+        p=2,
+        dim=-1,
+    ).to(dtype)
+    k = F.normalize(
+        torch.randn(args.batch, args.length, args.heads, args.key_dim, device=device, dtype=torch.float32),
+        p=2,
+        dim=-1,
+    ).to(dtype)
     v = torch.randn(args.batch, args.length, args.heads, args.value_dim, device=device, dtype=dtype)
     log_decay = -torch.rand(args.batch, args.length, args.heads, device=device, dtype=torch.float32).mul(0.2)
     beta = torch.rand(args.batch, args.length, args.heads, device=device, dtype=torch.float32)
@@ -40,17 +49,21 @@ def _inputs(args: argparse.Namespace):
 
 def _measure_metadata(args: argparse.Namespace, inputs):
     _, _, _, _, _, write_idx, read_idx, _ = inputs
-    window_write = write_idx[:, : args.refresh_interval]
-    window_read = read_idx[:, : args.refresh_interval]
+    if args.windowed:
+        metadata_write = write_idx[:, : args.refresh_interval]
+        metadata_read = read_idx[:, : args.refresh_interval]
+    else:
+        metadata_write = write_idx
+        metadata_read = read_idx
     for _ in range(args.warmup):
-        _build_compact_events(window_write, window_read, args.experts)
+        _build_compact_events(metadata_write, metadata_read, args.experts)
     torch.cuda.synchronize()
     elapsed = []
     for _ in range(args.repeats):
         start = torch.cuda.Event(enable_timing=True)
         end = torch.cuda.Event(enable_timing=True)
         start.record()
-        metadata = _build_compact_events(window_write, window_read, args.experts)
+        metadata = _build_compact_events(metadata_write, metadata_read, args.experts)
         end.record()
         end.synchronize()
         elapsed.append(start.elapsed_time(end) / 1000.0)
@@ -66,6 +79,7 @@ def _run_forward(args: argparse.Namespace, inputs):
         refresh_interval=args.refresh_interval,
         kernel_tile_size=args.chunk_size,
         read_topk=args.topk,
+        full_sequence=not args.windowed,
     )[0]
 
 
@@ -115,6 +129,11 @@ def main() -> None:
     parser.add_argument("--dtype", choices=("float32", "bfloat16"), default="bfloat16")
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--repeats", type=int, default=10)
+    parser.add_argument(
+        "--windowed",
+        action="store_true",
+        help="retain one compact GDN dispatch per refresh window for comparison",
+    )
     parser.add_argument("--output")
     args = parser.parse_args()
     if not torch.cuda.is_available():
@@ -125,7 +144,8 @@ def main() -> None:
     forward_seconds = _measure(args, inputs, lambda a, x: _run_forward(a, x).float().sum())
     fwdbwd_seconds = _measure(args, inputs, _run_forward_backward)
     event_tokens, _, streams, cu_seqlens, read_positions = metadata
-    candidate_count = args.batch * args.refresh_interval * (args.topk + 1)
+    metadata_tokens = args.batch * (args.refresh_interval if args.windowed else args.length)
+    candidate_count = metadata_tokens * (args.topk + 1)
     metadata_bytes = sum(
         tensor.numel() * tensor.element_size()
         for tensor in (event_tokens, streams, cu_seqlens, read_positions)
@@ -156,7 +176,9 @@ def main() -> None:
         "peak_reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
         "metadata_path": "triton_candidate_keys+device_sort+prefix_event_ids+inverse_read_map",
         "transition_path": "official_gdn_chunkwise_wy_ut",
-        "formal_gate": "pending_refresh_loop_and_sort_fusion",
+        "dispatch_path": "refresh_window_loop" if args.windowed else "full_sequence_single_gdn",
+        "metadata_scope": "single_refresh_window" if args.windowed else "full_sequence",
+        "formal_gate": "dynamic_boundary_route_pending",
     }
     fieldnames = list(row)
     print(",".join(fieldnames))

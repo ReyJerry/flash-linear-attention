@@ -1,0 +1,31 @@
+{
+  "run_id": "b_boundary_full_sequence_h20",
+  "status": "passed_incremental_candidate",
+  "code_scope": [
+    "fla/ops/state_moe/boundary.py",
+    "tests/ops/test_state_moe_boundary.py",
+    "benchmarks/ops/benchmark_state_moe_boundary_gpu_native.py"
+  ],
+  "dtype": "bfloat16",
+  "accumulation": "fp32",
+  "route_mode": "explicit_write_read_metadata",
+  "dispatch_reduction": {
+    "cpu_reference": "12 window transition calls to 3 full-sequence expert-stream calls",
+    "h20": "one full-sequence GDN dispatch over all compact expert streams"
+  },
+  "h20": {
+    "length": 512,
+    "fwdbwd_tokens_per_second_full_sequence": 169259.33466427223,
+    "fwdbwd_tokens_per_second_windowed": 13655.739312793961,
+    "speedup": 12.396994,
+    "metadata_seconds_full_sequence": 0.0004275999963283539,
+    "peak_allocated_gib_full_sequence": 0.04812955856323242,
+    "peak_allocated_gib_windowed": 0.0650320053100586,
+    "correctness_job": "b-boundary-full-sequence-bf16-correctness-20261204-r1",
+    "benchmark_job": "b-boundary-full-sequence-h20-20261204-r2"
+  },
+  "formal_training_ready": false,
+  "remaining_blocker": "Dynamic boundary routing still computes boundary-dependent read_idx/read_weight in the refresh-window path. The full-sequence fast path is enabled only when route metadata is explicit.",
+  "training_started": false,
+  "one_billion_token_run_started": false
+}

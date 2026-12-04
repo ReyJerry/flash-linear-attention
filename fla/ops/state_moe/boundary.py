@@ -513,6 +513,7 @@ def _boundary_impl(
     return_metadata: bool,
     use_checkpoint: bool,
     prefer_official: bool,
+    full_sequence: bool | None,
 ) -> tuple[torch.Tensor, torch.Tensor | None] | tuple[torch.Tensor, torch.Tensor | None, dict[str, Any]]:
     batch, length, heads, num_experts, effective_topk = _validate_inputs(
         q,
@@ -557,6 +558,38 @@ def _boundary_impl(
         state = torch.zeros(batch, heads, num_experts, key_dim, value_dim, device=q.device, dtype=torch.float32)
     else:
         state = initial_state.float()
+
+    # With explicit route metadata, write and read events are already fixed
+    # before the transition runs.  The state recurrence is then equivalent to
+    # one compact expert-major sequence, so all refresh windows can share a
+    # single official GDN dispatch.  Dynamic boundary routing still needs the
+    # window loop because its read indices depend on each boundary state.
+    use_full_sequence = (
+        full_sequence is not False
+        and not return_metadata
+        and read_idx is not None
+        and read_weight is not None
+    )
+    if use_full_sequence:
+        output, state = _boundary_window(
+            state,
+            q,
+            k,
+            v,
+            log_decay,
+            beta,
+            write_idx,
+            read_idx,
+            read_weight,
+            route_keys_f,
+            index_proj,
+            gamma,
+            scale,
+            kernel_tile_size,
+            prefer_official and q.device.type == "cuda" and kernel_tile_size in (16, 32, 64),
+        )
+        final_state = state.to(v.dtype) if output_final_state else None
+        return output, final_state
 
     boundary_states: list[torch.Tensor] = []
     segment_read_indices: list[torch.Tensor] = []
@@ -672,8 +705,14 @@ def state_moe_boundary_ref(
     initial_state: torch.Tensor | None = None,
     output_final_state: bool = False,
     return_metadata: bool = False,
+    full_sequence: bool | None = None,
 ):
-    """Differentiable reference without activation checkpointing."""
+    """Differentiable reference without activation checkpointing.
+
+    Explicit route metadata uses one full-sequence transition by default.
+    ``full_sequence=False`` retains the refresh-window execution for
+    comparisons and checkpoint metadata tests.
+    """
     return _boundary_impl(
         q,
         k,
@@ -695,6 +734,7 @@ def state_moe_boundary_ref(
         return_metadata,
         use_checkpoint=False,
         prefer_official=False,
+        full_sequence=full_sequence,
     )
 
 
@@ -718,8 +758,13 @@ def state_moe_boundary(
     initial_state: torch.Tensor | None = None,
     output_final_state: bool = False,
     return_metadata: bool = False,
+    full_sequence: bool | None = None,
 ):
-    """Boundary-index State MoE with checkpointed backward recomputation."""
+    """Boundary-index State MoE with checkpointed backward recomputation.
+
+    Explicit route metadata uses one full-sequence transition by default.
+    Dynamic boundary routing keeps the refresh-window path.
+    """
     return _boundary_impl(
         q,
         k,
@@ -741,6 +786,7 @@ def state_moe_boundary(
         return_metadata,
         use_checkpoint=True,
         prefer_official=True,
+        full_sequence=full_sequence,
     )
 
 

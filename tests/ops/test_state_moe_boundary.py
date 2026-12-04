@@ -3,6 +3,7 @@
 import pytest
 import torch
 
+import fla.ops.state_moe.boundary as boundary_ops
 from fla.ops.state_moe.boundary import _build_compact_events
 from fla.ops.state_moe.boundary import state_moe_boundary, state_moe_boundary_ref
 
@@ -59,6 +60,51 @@ def test_refresh_interval_is_independent_from_kernel_tile_size():
     output_b, final_b = state_moe_boundary(*call_args, refresh_interval=4, kernel_tile_size=7, **call_kwargs)
     torch.testing.assert_close(output_a, output_b, atol=2e-6, rtol=2e-6)
     torch.testing.assert_close(final_a, final_b, atol=2e-6, rtol=2e-6)
+
+
+def test_fixed_routes_use_one_full_sequence_transition(monkeypatch):
+    inputs = _inputs(batch=1, length=12, heads=1, key_dim=4, value_dim=5, experts=3)
+    write_idx = torch.tensor([[0, 1, 0, 2, 1, 0, 2, 2, 1, 0, 1, 2]], dtype=torch.long)
+    read_idx = torch.stack(
+        [(write_idx + 1).remainder(3), (write_idx + 2).remainder(3)], dim=-1
+    )
+    read_weight = torch.full(read_idx.shape, 0.5)
+    call_lengths = []
+    original = boundary_ops.naive_recurrent_gated_delta_rule
+
+    def counted_transition(*args, **kwargs):
+        call_lengths.append(args[0].shape[1])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(boundary_ops, "naive_recurrent_gated_delta_rule", counted_transition)
+    full_output, full_final = state_moe_boundary_ref(
+        *inputs[:5],
+        write_idx=write_idx,
+        read_idx=read_idx,
+        read_weight=read_weight,
+        refresh_interval=3,
+        kernel_tile_size=2,
+        output_final_state=True,
+    )
+    full_call_count = len(call_lengths)
+    full_call_lengths = tuple(call_lengths)
+    call_lengths.clear()
+    windowed_output, windowed_final, _ = state_moe_boundary_ref(
+        *inputs[:5],
+        write_idx=write_idx,
+        read_idx=read_idx,
+        read_weight=read_weight,
+        refresh_interval=3,
+        kernel_tile_size=2,
+        output_final_state=True,
+        return_metadata=True,
+    )
+
+    assert full_call_count == 3
+    assert full_call_lengths == (12, 12, 12)
+    assert len(call_lengths) == full_call_count * 4
+    torch.testing.assert_close(full_output, windowed_output, atol=2e-6, rtol=2e-6)
+    torch.testing.assert_close(full_final, windowed_final, atol=2e-6, rtol=2e-6)
 
 
 def test_boundary_checkpoint_backward_matches_reference():

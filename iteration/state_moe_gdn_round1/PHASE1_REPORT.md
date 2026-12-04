@@ -1,6 +1,6 @@
 # Phase 1 report
 
-Phase 1 is partially complete. Formal aligned 250M-token points are available for ordinary GDN and Shared MoM. S, B, and D have BF16 correctness/prototype H20 evidence and remain outside the formal training matrix until their chunkwise Triton paths pass the performance gate.
+Phase 1 is partially complete. Formal aligned 250M-token points are available for ordinary GDN and Shared MoM. S, B, and D now have current-code BF16 H20 measurements, while B and D remain reference paths and all three remain outside the formal training matrix until the full candidate gates pass.
 
 ## Aligned formal point
 
@@ -13,13 +13,25 @@ Both runs used BF16 mixed precision with the GSA2 training harness, FineWeb-Edu 
 
 M is faster by approximately 16% at this point and uses approximately 12% more allocated memory. Its train CE is higher by 0.0762. This is an early screening point without validation CE, so it does not select a winner.
 
+## Current-code H20 candidate gate
+
+The measurements below use NiceData `fla4`, one H20, `B=1,T=512,H=8,K=64,V=128,E=16,read_topk=2`, BF16 inputs and FP32 accumulation. They measure forward plus backward after one warmup. S measures the integrated `StateMoEStatic` layer through the official GDN chunkwise transition with short convolution disabled. B and D measure their current PyTorch checkpoint/recompute reference operators.
+
+| Variant | Public code SHA | Path | Median seconds | Tokens/s | Peak allocated GiB | Gate status |
+|---|---|---|---:|---:|---:|---|
+| S independent static | `60f92f03` | `StateMoEStatic -> chunk_state_moe_mom` | 0.009185 | 55,744 | 0.119 | BF16 H20 pass |
+| B boundary dynamic | `60f92f03` | boundary checkpoint reference | 1.142192 | 448 | 0.418 | BF16 H20 pass |
+| D exact projected | `60f92f03` | exact projected checkpoint reference | 1.983997 | 258 | 0.434 | BF16 H20 pass |
+
+The measurements are operator or layer microbenchmarks and are not end-to-end 340M training throughput. The raw JSONL, job IDs, and the earlier stale-code failure are under `runs/sbd_current_h20_bf16_t512/`.
+
 ## Candidate readiness
 
 - G has a formal BF16 baseline and a completed aligned 250M point.
 - M has a formal BF16 chunkwise bring-up and a completed aligned 250M point. Its implementation delegates transitions and backward to official GDN chunkwise code.
-- S has a chunk-checkpoint/recompute correctness path and a prototype H20 fwd+bwd measurement of approximately 922 tok/s at T=512. It has no fused Triton candidate yet.
-- B has a boundary checkpoint/recompute correctness path and a prototype H20 fwd+bwd measurement of approximately 605 tok/s at T=512. It has no fused Triton candidate yet.
-- D has an exact projected-state checkpoint/recompute correctness path and a prototype H20 fwd+bwd measurement of approximately 520 tok/s at T=512. It has no fused Triton candidate yet.
+- S has a current integrated chunkwise layer measurement at 55,744 tok/s at T=512. Its route metadata and sparse dispatch remain PyTorch code, so this is not a fused State MoE Triton result.
+- B has a current boundary reference measurement at 448 tok/s at T=512. It has no fused Triton candidate.
+- D has a current exact projected reference measurement at 258 tok/s at T=512. It has no fused Triton candidate.
 
 ## Decision status
 

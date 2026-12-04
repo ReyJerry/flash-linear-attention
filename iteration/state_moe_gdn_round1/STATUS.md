@@ -2,7 +2,7 @@
 
 ## Current state
 
-- Phase: 0, Triton validation and training bring-up
+- Phase: 1, candidate gate and aligned screening
 - Research branch: `research/state_moe_gdn_round1`
 - Upstream baseline: `de713d5bfddf1d7835258d259e63f75c19059f89`
 - Repository: `ReyJerry/flash-linear-attention`
@@ -38,6 +38,9 @@
 Every run must have a unique run ID, code commit SHA, configuration, seed, effective token count, raw metrics, resource record, and an explicit terminal status. Missing measurements remain blank and are not inferred.
 
 ## Verified evidence
+
+- Current-code BF16 H20 candidate gate completed on one H20 at `B=1,T=512,H=8,K=64,V=128,E=16,Kr=2`. S used the integrated official GDN chunkwise transition and measured `55,744 tok/s` with `0.119 GiB` peak allocated memory. B measured `448 tok/s` with `0.418 GiB`, and D measured `258 tok/s` with `0.434 GiB`. These are microbenchmarks, not end-to-end 340M training throughput.
+- The first S retry is retained as a failed record because its remote launch used the pre-fix q/k/v dtype path. It is excluded from current-code evidence.
 
 - H20 compact forward, BF16, `B=1,H=8,K=64,V=128,E=16,Kr=2` reached 1.54M tokens/s at `T=4096` including metadata construction and final-state retention. Peak allocated memory was 0.114 GiB for the operator-only benchmark.
 - The same operator's fwd+bwd reached 0.332M tokens/s at `T=2048`, with 0.142 GiB peak allocated memory.

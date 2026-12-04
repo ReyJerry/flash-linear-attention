@@ -1,0 +1,17 @@
+{
+  "run_id": "sbd_current_h20_bf16_t512",
+  "code_sha": "60f92f03",
+  "nice_data_model_id": 2102819,
+  "org_id": 0,
+  "hardware": "one H20",
+  "dtype": "bfloat16",
+  "accumulation": "float32",
+  "shape": {"batch": 1, "length": 512, "heads": 8, "key_dim": 64, "value_dim": 128, "experts": 16, "read_topk": 2},
+  "results": {
+    "S": {"tokens_per_second": 55744.4690422843, "peak_allocated_gib": 0.11900806427001953, "status": "bf16_h20_pass"},
+    "B": {"tokens_per_second": 448.260929228641, "peak_allocated_gib": 0.41811132431030273, "status": "bf16_h20_pass"},
+    "D": {"tokens_per_second": 258.06494483661714, "peak_allocated_gib": 0.43422508239746094, "status": "bf16_h20_pass"}
+  },
+  "formal_training_ready": false,
+  "reason": "S still has PyTorch routing metadata, B and D are reference checkpoint paths, and none has passed the aligned 340M training smoke gate."
+}

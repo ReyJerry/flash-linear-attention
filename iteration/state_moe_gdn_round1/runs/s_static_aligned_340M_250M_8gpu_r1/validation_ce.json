@@ -1,0 +1,14 @@
+{
+  "run_id": "s_static_aligned_250m_validation_ce_20261205",
+  "code_sha": "0bd8c414",
+  "job_id": "s-static-aligned-250m-validation-ce-20261205-r1",
+  "checkpoint": "/mnt/cephfs/akseli/state_moe_round1_training/s_static_aligned_340M_250M_8gpu_r1/outputs/s_static_aligned_340M_250M_8gpu_r1/final-model-ckpt.pth",
+  "dataset": "FINEWEB_EDU_ROOT/sample/100BT",
+  "split": "val_sampled",
+  "context": 4096,
+  "samples": 8,
+  "valid_tokens": 32768,
+  "dtype": "bfloat16",
+  "validation_ce": 3.54622420668602,
+  "ppl": 34.68211744419056
+}

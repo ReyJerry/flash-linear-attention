@@ -1,6 +1,6 @@
 run_id: b_boundary_chunkwise_h20
 variant: B-boundary-routing
-code_sha: b5dbc610
+code_sha: c5ce5f90
 upstream_commit: 22e4a304
 platform: NiceData
 model: fla4

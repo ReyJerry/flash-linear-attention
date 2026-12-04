@@ -1,7 +1,7 @@
 {
   "run_id": "b_boundary_chunkwise_h20",
   "variant": "B-boundary-routing",
-  "code_sha": "b5dbc610",
+  "code_sha": "c5ce5f90",
   "platform": "NiceData fla4",
   "gpu": "H20",
   "gpu_count": 1,

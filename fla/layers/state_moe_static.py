@@ -135,6 +135,9 @@ class StateMoEStatic(nn.Module):
         v = v.to(dtype=q.dtype)
         q = F.normalize(q.float(), p=2, dim=-1).to(dtype=hidden_states.dtype)
         k = F.normalize(k.float(), p=2, dim=-1).to(dtype=hidden_states.dtype)
+        # FSDP can autocast the projections while the residual stream stays
+        # in the model dtype. Align the value after q/k reach that final dtype.
+        v = v.to(dtype=hidden_states.dtype)
         return q, k, v
 
     def _route(self, q: torch.Tensor, k: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:

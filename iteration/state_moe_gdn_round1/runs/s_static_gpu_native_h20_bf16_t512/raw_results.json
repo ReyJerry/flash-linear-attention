@@ -16,5 +16,18 @@
   "metadata_path": "triton_candidate_keys+device_sort+prefix_inverse",
   "transition_path": "official_gdn_chunkwise_use_graph",
   "formal_training_ready": false,
-  "notes": "Operator-level benchmark includes compact metadata, sparse read gather, and official GDN transition. It excludes surrounding 340M projections and output module. torch.sort remains the main metadata cost."
+  "notes": "Operator-level benchmark includes compact metadata, sparse read gather, and official GDN transition. It excludes surrounding 340M projections and output module. torch.sort remains the main metadata cost.",
+  "integration_recheck": {
+    "code_sha": "2cf2de8e",
+    "job_id": "4d7a3c7188a54a0dbf77ce668ea8ed32",
+    "debug_layer_test": "passed",
+    "metadata_seconds_median": 0.00044358399510383603,
+    "forward_seconds_median": 0.0016709440350532532,
+    "fwdbwd_seconds_median": 0.0036558560132980344,
+    "forward_tokens_per_second": 306413.6136574332,
+    "fwdbwd_tokens_per_second": 140049.27933092,
+    "peak_allocated_gib": 0.04094123840332031,
+    "peak_reserved_gib": 0.044921875,
+    "notes": "The current main-branch fallback layer test and GPU-native benchmark passed after remote synchronization was corrected."
+  }
 }

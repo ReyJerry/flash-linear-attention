@@ -33,6 +33,8 @@ S current GPU-native operator gate
 
 This S result includes the Triton route-key kernel, device sort/prefix inverse, sparse read gather, and official GDN chunkwise transition. It is an operator-level result and excludes 340M projections, output module, optimizer, and DDP. The raw record is under `runs/s_static_gpu_native_h20_bf16_t512/raw_results.json`.
 
+The integrated main-branch recheck passed the debug layer test and measured `140,049 tok/s` fwd+bwd, `0.444 ms` metadata, and `0.041 GiB` peak allocated memory. The difference from the earlier 131,164 tok/s run is within this operator benchmark's run-to-run timing variation.
+
 D current transition-first gate
 
 D passed 7 H20 tests with BF16 output, FP32 state, and finite gradients. Its transition-first PyTorch reference measured `1,040 tok/s` at T=512 with `1.383 GiB` allocated memory. The result is recorded under `runs/d_exact_transition_first_h20/raw_results.json` and remains outside the Triton formal gate.

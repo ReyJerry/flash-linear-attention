@@ -10,3 +10,6 @@ mom_h20_bf16_bringup,M_shared_mom,0,95110a68,fla/ops/state_moe/mom.py,,,,,,0.0,,
 static_h20_bf16_bringup,S_static_chunk,0,ffafaeda,fla/ops/state_moe/static_chunk.py,,,,,,0.0,,passed,,runs/static_h20_bf16_bringup/summary.json
 boundary_h20_bf16_bringup,B_boundary,0,aad36d94,fla/ops/state_moe/boundary.py,,,,,,0.0,,passed,,runs/boundary_h20_bf16_bringup/summary.json
 exact_h20_bf16_bringup,D_exact_projected,0,9f57c104,fla/ops/state_moe/exact.py,,,,,,0.0,,passed,,runs/exact_h20_bf16_bringup/summary.json
+static_h20_bf16_benchmark,S_static_chunk,0,ffafaeda,benchmarks/ops/benchmark_state_moe_static.py,512,,,,922.46,922.46,0.4152,,prototype_benchmark,runs/static_h20_bf16_benchmark/benchmark.csv
+boundary_h20_bf16_benchmark,B_boundary,0,aad36d94,scripts/benchmark_state_moe_boundary.py,512,,,,604.73,604.73,,,prototype_benchmark,runs/boundary_h20_bf16_benchmark/benchmark.csv
+exact_h20_bf16_benchmark,D_exact_projected,0,9f57c104,benchmarks/ops/benchmark_state_moe_exact.py,512,,,,519.71,519.71,2.6613,,prototype_benchmark,runs/exact_h20_bf16_benchmark/benchmark.csv

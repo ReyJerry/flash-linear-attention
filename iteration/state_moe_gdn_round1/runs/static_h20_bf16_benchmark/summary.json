@@ -1,0 +1,1 @@
+{"variant":"S_static_chunk","code_sha":"ffafaeda","formal_training_ready":false,"reason":"PyTorch checkpoint/recompute, Triton fusion pending","tokens_per_second_fwdbwd":922.46,"peak_allocated_gib":0.4152}

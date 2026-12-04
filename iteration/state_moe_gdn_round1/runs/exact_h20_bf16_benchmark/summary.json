@@ -1,0 +1,1 @@
+{"variant":"D_exact_projected","code_sha":"9f57c104","formal_training_ready":false,"reason":"PyTorch checkpoint/recompute, Triton fusion pending","tokens_per_second_fwdbwd":519.71,"peak_allocated_gib":2.6613}

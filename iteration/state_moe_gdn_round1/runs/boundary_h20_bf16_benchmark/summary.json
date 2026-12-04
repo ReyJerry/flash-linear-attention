@@ -1,0 +1,1 @@
+{"variant":"B_boundary","code_sha":"aad36d94","formal_training_ready":false,"reason":"PyTorch checkpoint/recompute, Triton fusion pending","tokens_per_second_fwdbwd":604.73,"peak_allocated_gib":null}

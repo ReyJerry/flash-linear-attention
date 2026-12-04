@@ -42,6 +42,9 @@ except ImportError:  # pragma: no cover - exercised only in CPU-only installs
 
 
 _TRITON_METADATA_MAX_CHUNK = 256
+_TRITON_TRANSITION_MAX_CHUNK = 256
+_TRITON_TRANSITION_MAX_KEY_DIM = 64
+_TRITON_TRANSITION_MAX_INDEX_DIM = 32
 
 
 if triton is not None:
@@ -94,6 +97,163 @@ if triton is not None:
         event_base = (batch_id * experts + expert_id) * length
         tl.store(event_tokens_ptr + event_base + rank_offsets, event_tokens, mask=rank_offsets < length)
         tl.store(event_mask_ptr + event_base + rank_offsets, event_valid, mask=rank_offsets < length)
+
+
+    @triton.jit
+    def _compact_transition_kernel(
+        state_in_ptr,
+        state_out_ptr,
+        projected_state_ptr,
+        event_k_ptr,
+        event_v_ptr,
+        event_log_decay_ptr,
+        event_beta_ptr,
+        event_gate_ptr,
+        event_mask_ptr,
+        batch,
+        experts,
+        heads,
+        length,
+        key_dim: tl.constexpr,
+        value_dim: tl.constexpr,
+        index_dim: tl.constexpr,
+        value_blocks: tl.constexpr,
+        BLOCK_K: tl.constexpr,
+        BLOCK_V: tl.constexpr,
+    ):
+        """Apply one compact expert-major transition stream.
+
+        A program owns one ``(batch, expert, head, value tile)``.  It scans
+        only the compact write events for that expert and keeps the recurrent
+        accumulator in FP32.  The leading index channels are written after
+        every event, while the full state is written once at the end.  This
+        is the transition-first primitive used by the D bring-up path.
+        """
+
+        pid = tl.program_id(0).to(tl.int64)
+        value_block = pid % value_blocks
+        pid = pid // value_blocks
+        head = pid % heads
+        pid = pid // heads
+        expert = pid % experts
+        batch_id = pid // experts
+
+        key_offsets = tl.arange(0, BLOCK_K)
+        value_offsets = value_block * BLOCK_V + tl.arange(0, BLOCK_V)
+        key_mask = key_offsets < key_dim
+        value_mask = value_offsets < value_dim
+        state_base = (((batch_id * experts + expert) * heads + head) * key_dim * value_dim)
+        state_offsets = state_base + key_offsets[:, None] * value_dim + value_offsets[None, :]
+        state = tl.load(state_in_ptr + state_offsets, mask=key_mask[:, None] & value_mask[None, :], other=0.0).to(tl.float32)
+
+        for event in range(length):
+            event_base = (((batch_id * experts + expert) * length + event) * heads + head)
+            active = tl.load(event_mask_ptr + (batch_id * experts + expert) * length + event)
+            k_offsets = event_base * key_dim + key_offsets
+            v_offsets = event_base * value_dim + value_offsets
+            k = tl.load(event_k_ptr + k_offsets, mask=key_mask, other=0.0).to(tl.float32)
+            v = tl.load(event_v_ptr + v_offsets, mask=value_mask, other=0.0).to(tl.float32)
+            log_decay = tl.load(event_log_decay_ptr + event_base).to(tl.float32)
+            beta = tl.load(event_beta_ptr + event_base).to(tl.float32)
+            gate = tl.load(event_gate_ptr + (batch_id * experts + expert) * length + event).to(tl.float32)
+            decay = tl.where(active, tl.exp(log_decay), 1.0)
+            beta_eff = tl.where(active, beta * gate, 0.0)
+            state = state * decay
+            correction = tl.sum(k[:, None] * state, axis=0)
+            update = beta_eff * (v - correction)
+            state = state + k[:, None] * update[None, :]
+
+            projected_offsets = (
+                (((((batch_id * experts + expert) * length + event) * heads + head) * key_dim)
+                + key_offsets[:, None]) * index_dim + tl.arange(0, 32)[None, :]
+            )
+            projected_mask = (
+                (value_block == 0)
+                & key_mask[:, None]
+                & (tl.arange(0, 32)[None, :] < index_dim)
+            )
+            tl.store(
+                projected_state_ptr + projected_offsets,
+                state.to(tl.float32),
+                mask=projected_mask,
+            )
+
+        tl.store(state_out_ptr + state_offsets, state, mask=key_mask[:, None] & value_mask[None, :])
+
+
+    @triton.jit
+    def _selected_state_kernel(
+        state_boundary_ptr,
+        selected_state_ptr,
+        event_k_ptr,
+        event_v_ptr,
+        event_log_decay_ptr,
+        event_beta_ptr,
+        event_gate_ptr,
+        event_mask_ptr,
+        selected_expert_ptr,
+        selected_rank_ptr,
+        batch,
+        experts,
+        heads,
+        length,
+        read_topk,
+        key_dim: tl.constexpr,
+        value_dim: tl.constexpr,
+        value_blocks: tl.constexpr,
+        BLOCK_K: tl.constexpr,
+        BLOCK_V: tl.constexpr,
+    ):
+        """Read only the selected full states from a compact transition stream."""
+
+        pid = tl.program_id(0).to(tl.int64)
+        value_block = pid % value_blocks
+        pid = pid // value_blocks
+        head = pid % heads
+        pid = pid // heads
+        route_slot = pid % (length * read_topk)
+        batch_id = pid // (length * read_topk)
+        token = route_slot // read_topk
+        read_slot = route_slot - token * read_topk
+
+        route_offset = (batch_id * length + token) * read_topk + read_slot
+        expert = tl.load(selected_expert_ptr + route_offset).to(tl.int64)
+        target_rank = tl.load(selected_rank_ptr + route_offset).to(tl.int32)
+        key_offsets = tl.arange(0, BLOCK_K)
+        value_offsets = value_block * BLOCK_V + tl.arange(0, BLOCK_V)
+        key_mask = key_offsets < key_dim
+        value_mask = value_offsets < value_dim
+        state_base = (((batch_id * experts + expert) * heads + head) * key_dim * value_dim)
+        state_offsets = state_base + key_offsets[:, None] * value_dim + value_offsets[None, :]
+        state = tl.load(state_boundary_ptr + state_offsets, mask=key_mask[:, None] & value_mask[None, :], other=0.0).to(tl.float32)
+
+        for event in range(length):
+            event_base = (((batch_id * experts + expert) * length + event) * heads + head)
+            event_active = tl.load(event_mask_ptr + (batch_id * experts + expert) * length + event)
+            active = event_active & (event <= target_rank)
+            k = tl.load(
+                event_k_ptr + event_base * key_dim + key_offsets,
+                mask=key_mask,
+                other=0.0,
+            ).to(tl.float32)
+            v = tl.load(
+                event_v_ptr + event_base * value_dim + value_offsets,
+                mask=value_mask,
+                other=0.0,
+            ).to(tl.float32)
+            log_decay = tl.load(event_log_decay_ptr + event_base).to(tl.float32)
+            beta = tl.load(event_beta_ptr + event_base).to(tl.float32)
+            gate = tl.load(event_gate_ptr + (batch_id * experts + expert) * length + event).to(tl.float32)
+            decay = tl.where(active, tl.exp(log_decay), 1.0)
+            beta_eff = tl.where(active, beta * gate, 0.0)
+            state = state * decay
+            correction = tl.sum(k[:, None] * state, axis=0)
+            update = beta_eff * (v - correction)
+            state = state + k[:, None] * update[None, :]
+
+        output_base = ((((batch_id * length + token) * read_topk + read_slot) * heads + head) * key_dim * value_dim)
+        output_offsets = output_base + key_offsets[:, None] * value_dim + value_offsets[None, :]
+        tl.store(selected_state_ptr + output_offsets, state, mask=key_mask[:, None] & value_mask[None, :])
 
 
 @dataclass(frozen=True)
@@ -605,6 +765,296 @@ def _run_transition_first_chunk(
     )
 
 
+def _triton_transition_supported(
+    state: torch.Tensor,
+    q: torch.Tensor,
+    index_dim: int,
+    length: int,
+) -> bool:
+    return bool(
+        triton is not None
+        and state.is_cuda
+        and q.is_cuda
+        and state.dtype == torch.float32
+        and q.shape[-1] <= _TRITON_TRANSITION_MAX_KEY_DIM
+        and index_dim <= _TRITON_TRANSITION_MAX_INDEX_DIM
+        and length <= _TRITON_TRANSITION_MAX_CHUNK
+        and q.shape[-1] == 64
+    )
+
+
+def _run_transition_first_chunk_triton(
+    state: torch.Tensor,
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_decay: torch.Tensor,
+    beta: torch.Tensor,
+    write_expert: torch.Tensor,
+    write_gate: torch.Tensor,
+    address: torch.Tensor,
+    index_proj: torch.Tensor,
+    gamma: torch.Tensor,
+    scale: float,
+    index_dim: int,
+    read_topk: int,
+    tie_break_epsilon: float,
+    return_metadata: bool,
+) -> tuple[torch.Tensor, ...]:
+    """Run D with Triton compact transitions and selected full-state reads.
+
+    The routing score and top-k selection remain ordinary tensor operations so
+    their semantics can be compared directly with the reference.  The two
+    recurrent scans are device kernels.  The first scan emits only projected
+    event states and a final full state.  The second scan reconstructs exactly
+    the selected full states from the chunk boundary without materialising a
+    full event-state history.
+    """
+
+    batch, length, heads, key_dim = q.shape
+    value_dim = v.shape[-1]
+    experts = address.shape[0]
+    if not _triton_transition_supported(state, q, index_dim, length):
+        return _run_transition_first_chunk(
+            state,
+            q,
+            k,
+            v,
+            log_decay,
+            beta,
+            write_expert,
+            write_gate,
+            address,
+            index_proj,
+            gamma,
+            scale,
+            index_dim,
+            read_topk,
+            tie_break_epsilon,
+            return_metadata,
+        )
+
+    state_boundary = state.permute(0, 2, 1, 3, 4).contiguous()
+    event_tokens, event_mask, rank_by_token = _build_chunk_write_layout(write_expert, experts)
+    rank_by_token = rank_by_token.to(torch.long)
+    event_k = _gather_compact_events(k, event_tokens).contiguous()
+    event_v = _gather_compact_events(v, event_tokens).contiguous()
+    event_decay = _gather_compact_events(log_decay, event_tokens).contiguous()
+    event_beta = _gather_compact_events(beta, event_tokens).contiguous()
+    event_gate = _gather_compact_events(write_gate.unsqueeze(-1), event_tokens).squeeze(-1).contiguous()
+    event_mask = event_mask.contiguous()
+
+    value_block = 32
+    value_blocks = (value_dim + value_block - 1) // value_block
+    state_after = torch.empty_like(state_boundary)
+    projected_event_states = torch.empty(
+        (batch, experts, length, heads, key_dim, index_dim),
+        device=q.device,
+        dtype=torch.float32,
+    )
+    _compact_transition_kernel[(batch * experts * heads * value_blocks,)](
+        state_boundary,
+        state_after,
+        projected_event_states,
+        event_k,
+        event_v,
+        event_decay,
+        event_beta,
+        event_gate,
+        event_mask,
+        batch,
+        experts,
+        heads,
+        length,
+        key_dim=key_dim,
+        value_dim=value_dim,
+        index_dim=index_dim,
+        value_blocks=value_blocks,
+        BLOCK_K=64,
+        BLOCK_V=value_block,
+        num_warps=4,
+        num_stages=2,
+    )
+
+    q_float = q.float()
+    index_proj_float = index_proj.float()
+    gamma_float = _gamma_for_heads(gamma.float(), heads)
+    projected_query = torch.einsum('bthk,kr->bthr', q_float, index_proj_float[:, :index_dim])
+    static_scores = torch.einsum('bthk,ek->bthe', q_float, address.float()) * scale
+    safe_rank = rank_by_token.permute(0, 2, 1).clamp_min(0)
+    gather_rank = safe_rank[..., None, None, None].expand(batch, experts, length, heads, key_dim, index_dim)
+    projected_state = projected_event_states.gather(2, gather_rank)
+    boundary_z = state_boundary[..., :index_dim].unsqueeze(2).expand(batch, experts, length, heads, key_dim, index_dim)
+    has_write = rank_by_token.permute(0, 2, 1) >= 0
+    projected_state = torch.where(has_write[..., None, None, None], projected_state, boundary_z)
+    projected_state = projected_state.permute(0, 2, 3, 1, 4, 5).contiguous()
+    projected_query_state = torch.einsum('bthk,bthekr->bther', q_float, projected_state)
+    dynamic_scores = torch.einsum('bthr,bther->bthe', projected_query, projected_query_state)
+    dynamic_scores = dynamic_scores * gamma_float.unsqueeze(1)
+    combined_scores = static_scores + dynamic_scores
+    shared_scores = combined_scores.mean(dim=2)
+    selected_scores = _stable_selection_scores(shared_scores, tie_break_epsilon)
+    selected = torch.topk(selected_scores, k=read_topk, dim=-1, sorted=True).indices
+    selected_weights = torch.softmax(shared_scores.gather(-1, selected), dim=-1)
+
+    selected_rank = rank_by_token.gather(-1, selected)
+    selected_has_write = selected_rank >= 0
+    selected_rank_for_kernel = selected_rank.clamp_min(0).to(torch.int32).contiguous()
+    selected_expert_for_kernel = selected.to(torch.int32).contiguous()
+    selected_state = torch.empty(
+        (batch, length, read_topk, heads, key_dim, value_dim),
+        device=q.device,
+        dtype=torch.float32,
+    )
+    _selected_state_kernel[(batch * length * read_topk * heads * value_blocks,)](
+        state_boundary,
+        selected_state,
+        event_k,
+        event_v,
+        event_decay,
+        event_beta,
+        event_gate,
+        event_mask,
+        selected_expert_for_kernel,
+        selected_rank_for_kernel,
+        batch,
+        experts,
+        heads,
+        length,
+        read_topk,
+        key_dim=key_dim,
+        value_dim=value_dim,
+        value_blocks=value_blocks,
+        BLOCK_K=64,
+        BLOCK_V=value_block,
+        num_warps=4,
+        num_stages=2,
+    )
+    read_value = torch.einsum('bthk,btrhkv->bthrv', q_float * scale, selected_state)
+    output = (read_value * selected_weights[:, :, None, :, None]).sum(dim=3)
+    final_state = state_after.permute(0, 2, 1, 3, 4).contiguous()
+    if not return_metadata:
+        return output, final_state
+    return (
+        output,
+        final_state,
+        selected,
+        selected_weights,
+        shared_scores,
+        static_scores.mean(dim=2),
+        dynamic_scores.mean(dim=2),
+    )
+
+
+class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
+    """Use Triton for forward and the validated reference graph for backward.
+
+    This keeps the forward transition gate independently measurable while the
+    full fused backward is still under development.  Backward recomputes one
+    compact chunk with the same fixed route and differentiates it with normal
+    PyTorch autograd, so it does not introduce an unverified gradient kernel.
+    """
+
+    @staticmethod
+    def forward(
+        ctx,
+        state,
+        q,
+        k,
+        v,
+        log_decay,
+        beta,
+        write_expert,
+        write_gate,
+        address,
+        index_proj,
+        gamma,
+        scale,
+        index_dim,
+        read_topk,
+        tie_break_epsilon,
+    ):
+        ctx.save_for_backward(
+            state,
+            q,
+            k,
+            v,
+            log_decay,
+            beta,
+            write_expert,
+            write_gate,
+            address,
+            index_proj,
+            gamma,
+        )
+        ctx.scale = scale
+        ctx.index_dim = index_dim
+        ctx.read_topk = read_topk
+        ctx.tie_break_epsilon = tie_break_epsilon
+        with torch.no_grad():
+            output, final_state = _run_transition_first_chunk_triton(
+                state,
+                q,
+                k,
+                v,
+                log_decay,
+                beta,
+                write_expert,
+                write_gate,
+                address,
+                index_proj,
+                gamma,
+                scale,
+                index_dim,
+                read_topk,
+                tie_break_epsilon,
+                False,
+            )[:2]
+        return output, final_state
+
+    @staticmethod
+    def backward(ctx, grad_output, grad_final_state):
+        saved = ctx.saved_tensors
+        recomputed = []
+        differentiable = []
+        for position, tensor in enumerate(saved):
+            value = tensor.detach()
+            if tensor.is_floating_point() or tensor.is_complex():
+                value.requires_grad_(tensor.requires_grad)
+            recomputed.append(value)
+            if value.requires_grad:
+                differentiable.append(position)
+        if not differentiable:
+            return (None,) * 15
+        with torch.enable_grad():
+            reference_output, reference_state = _run_transition_first_chunk(
+                *recomputed,
+                ctx.scale,
+                ctx.index_dim,
+                ctx.read_topk,
+                ctx.tie_break_epsilon,
+                False,
+            )[:2]
+            outputs = []
+            gradients = []
+            if grad_output is not None:
+                outputs.append(reference_output)
+                gradients.append(grad_output)
+            if grad_final_state is not None:
+                outputs.append(reference_state)
+                gradients.append(grad_final_state)
+            input_gradients = torch.autograd.grad(
+                outputs,
+                [recomputed[position] for position in differentiable],
+                grad_outputs=gradients,
+                allow_unused=True,
+            )
+        result = [None] * 15
+        for position, gradient in zip(differentiable, input_gradients):
+            result[position] = gradient
+        return tuple(result)
+
+
 def _compact_metadata(
     write_expert: torch.Tensor,
     write_scores: torch.Tensor,
@@ -699,6 +1149,7 @@ def exact_projected_state_routing(
     return_final_state: bool = True,
     return_metadata: bool = False,
     _transition_first: bool = True,
+    _use_triton_transition: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor | None, ExactRouteMetadata | None]:
     """Run exact current-state projected routing.
 
@@ -747,6 +1198,10 @@ def exact_projected_state_routing(
         _transition_first (bool, Optional):
             Internal switch used by the independent token reference.  The
             public/default candidate uses the compact transition-first path.
+        _use_triton_transition (bool, Optional):
+            Use the D transition-first Triton kernels when the shape is
+            supported.  The fused forward is paired with a reference-graph
+            backward until the gradient kernel passes its own gate.
 
     Returns:
         A tuple ``(output, final_state, metadata)``.  ``output`` has shape
@@ -855,7 +1310,26 @@ def exact_projected_state_routing(
             tensor.requires_grad
             for tensor in (state, q_chunk, k_chunk, v_chunk, log_decay_chunk, beta_chunk, address, index_proj, gamma)
         )
-        if should_checkpoint and not return_metadata:
+        use_triton_chunk = _use_triton_transition and _transition_first and not return_metadata
+        if use_triton_chunk:
+            chunk_result = _TritonTransitionFirstChunkFunction.apply(
+                state,
+                q_chunk,
+                k_chunk,
+                v_chunk,
+                log_decay_chunk,
+                beta_chunk,
+                write_expert_chunk,
+                write_gate_chunk,
+                address_work,
+                index_proj,
+                gamma,
+                scale,
+                index_dim,
+                read_topk,
+                tie_break_epsilon,
+            )
+        elif should_checkpoint and not return_metadata:
             chunk_result = _tensor_checkpoint(
                 run_chunk,
                 state,
@@ -940,6 +1414,7 @@ def benchmark_exact_projected_state_routing(
     warmup: int = 3,
     repeats: int = 10,
     backward: bool = True,
+    use_triton_transition: bool = False,
 ) -> dict[str, float | int | str]:
     """Measure warmed CUDA latency for the full exact candidate path.
 
@@ -984,7 +1459,9 @@ def benchmark_exact_projected_state_routing(
     full_event_state_bytes = batch * experts * chunk_size * heads * key_dim * value_dim * state_element_bytes
     projected_event_state_bytes = batch * experts * chunk_size * heads * key_dim * index_dim * state_element_bytes
     selected_state_bytes = batch * chunk_size * read_topk * heads * key_dim * value_dim * state_element_bytes
+    resident_state_bytes = batch * experts * heads * key_dim * value_dim * state_element_bytes
     streaming_state_bytes = projected_event_state_bytes + selected_state_bytes
+    streaming_total_with_resident_state_bytes = streaming_state_bytes + resident_state_bytes
 
     def step():
         output, final_state, _ = exact_projected_state_routing(
@@ -1001,6 +1478,7 @@ def benchmark_exact_projected_state_routing(
             chunk_size=chunk_size,
             use_checkpoint=True,
             return_metadata=False,
+            _use_triton_transition=use_triton_transition,
         )
         if backward:
             (output.float().square().mean() + final_state.float().square().mean()).backward()
@@ -1031,7 +1509,11 @@ def benchmark_exact_projected_state_routing(
         elapsed_ms.append(start.elapsed_time(end))
     median_seconds = statistics.median(elapsed_ms) / 1000
     return {
-        'variant': 'exact_projected_state_routing_transition_first_pytorch',
+        'variant': (
+            'exact_projected_state_routing_transition_first_triton_forward_reference_backward'
+            if use_triton_transition
+            else 'exact_projected_state_routing_transition_first_pytorch'
+        ),
         'batch': batch,
         'length': length,
         'heads': heads,
@@ -1043,6 +1525,8 @@ def benchmark_exact_projected_state_routing(
         'chunk_size': chunk_size,
         'dtype': str(dtype),
         'backward': int(backward),
+        'triton_transition_forward': int(use_triton_transition),
+        'triton_formal_backward_gate': 0,
         'transition_first': 1,
         'triton_formal_gate': 0,
         'metadata_backend': 'triton_fixed_capacity' if triton is not None else 'torch_reference',
@@ -1053,7 +1537,9 @@ def benchmark_exact_projected_state_routing(
         'full_event_state_bytes': full_event_state_bytes,
         'projected_event_state_bytes': projected_event_state_bytes,
         'selected_state_bytes': selected_state_bytes,
+        'resident_state_bytes': resident_state_bytes,
         'streaming_state_bytes': streaming_state_bytes,
+        'streaming_total_with_resident_state_bytes': streaming_total_with_resident_state_bytes,
         'state_history_reduction_ratio': full_event_state_bytes / streaming_state_bytes,
         'cold_seconds': cold_seconds,
         'median_seconds': median_seconds,

@@ -1,0 +1,48 @@
+{
+  "scope": "D2 direct H20 harness infrastructure and compiler evidence",
+  "excluded_from_correctness": true,
+  "attempts": [
+    {
+      "job_id": "d2-triton-transition-gate-20261205-r2",
+      "state": "failed",
+      "cause": "default /workspace/fla mixed source tree imports missing parallel_stickbreaking_attn_decoding",
+      "classification": "infrastructure"
+    },
+    {
+      "job_id": "d2-triton-transition-gate-20261205-r3",
+      "state": "failed",
+      "cause": "direct import harness did not register its module in sys.modules before dataclass processing",
+      "classification": "harness"
+    },
+    {
+      "job_id": "d2-triton-transition-gate-20261205-r4",
+      "state": "failed",
+      "cause": "Triton 3.5 rejected access to a non-constexpr Python global inside the jit kernel",
+      "classification": "compiler"
+    },
+    {
+      "job_id": "d2-triton-transition-gate-20261205-r5",
+      "state": "failed",
+      "cause": "Triton 3.5 rejected tensor slicing state[:, :32] inside the jit kernel",
+      "classification": "compiler"
+    },
+    {
+      "job_id": "d2-triton-transition-gate-20261205-r6",
+      "state": "succeeded",
+      "cause": "single-chunk BF16 transition gate after compiler fixes",
+      "classification": "corroborating"
+    },
+    {
+      "job_id": "d2-triton-transition-gate-20261205-r7",
+      "state": "succeeded",
+      "cause": "single-chunk BF16 transition gate with complete byte accounting",
+      "classification": "corroborating"
+    },
+    {
+      "job_id": "d2-triton-transition-gate-20261205-r8",
+      "state": "succeeded",
+      "cause": "final two-chunk BF16 correctness and warmed fwd+bwd gate",
+      "classification": "authoritative"
+    }
+  ]
+}

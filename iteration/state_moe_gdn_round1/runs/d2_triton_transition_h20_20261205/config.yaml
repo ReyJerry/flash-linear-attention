@@ -1,0 +1,21 @@
+run_id: d2_triton_transition_h20_20261205
+candidate: D2
+base_branch: research/state_moe_gdn_round1
+base_commit_before_d2: 0ba0f8a6
+device: NVIDIA H20
+dtype: bfloat16
+accumulation: float32
+batch: 1
+correctness_length: 128
+benchmark_length: 512
+heads: 8
+key_dim: 64
+value_dim: 128
+experts: 16
+index_dim: 4
+read_topk: 2
+chunk_size: 64
+backward: reference_autograd_recompute
+formal_triton_backward: false
+no_fp64: true
+

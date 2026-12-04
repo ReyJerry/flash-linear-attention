@@ -1,0 +1,31 @@
+{
+  "run_id": "b2_dynamic_route_tests_20261205",
+  "candidate": "B",
+  "status": "failed_semantic_regression",
+  "code_scope": "uncommitted B2 dynamic boundary route attempt",
+  "formal_training_started": false,
+  "one_billion_token_run_started": false,
+  "attempts": [
+    {
+      "job_id": "b2-boundary-dynamic-tests-20261205-r1",
+      "state": "failed_before_collection",
+      "classification": "infrastructure",
+      "reason": "mixed /workspace/fla source tree lacked fla.ops.cyfa"
+    },
+    {
+      "job_id": "b2-boundary-dynamic-tests-clean-20261205-r1",
+      "state": "failed",
+      "classification": "semantic_regression",
+      "passed_tests": 13,
+      "failed_tests": 2,
+      "failures": [
+        "compact_write_events_preserve_batch_expert_causality",
+        "boundary_checkpoint_backward_matches_reference"
+      ],
+      "reason": "cu_seqlens batch/expert ordering mismatch and checkpoint backward gradient mismatch, max abs 0.0232758"
+    }
+  ],
+  "decision": "B2 uncommitted dynamic changes were reverted. Existing committed fixed-route full-sequence B evidence remains authoritative.",
+  "raw_evidence": "test.log",
+  "next_step": "repair batch/expert stream ordering and checkpoint backward before another dynamic benchmark"
+}

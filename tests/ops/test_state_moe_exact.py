@@ -176,6 +176,44 @@ def test_exact_bfloat16_backward_is_finite_without_fp64_state():
         assert torch.isfinite(tensor.grad.float()).all()
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='D2 transition kernel requires H20/CUDA')
+def test_exact_d2_triton_transition_matches_bf16_reference():
+    torch.manual_seed(20261205)
+    batch, length, heads, key_dim, value_dim, experts, index_dim = 1, 64, 2, 64, 32, 4, 4
+    dtype = torch.bfloat16
+    q = torch.randn(batch, length, heads, key_dim, device='cuda', dtype=dtype)
+    k = torch.randn_like(q)
+    v = torch.randn(batch, length, heads, value_dim, device='cuda', dtype=dtype)
+    log_decay = torch.full((batch, length, heads), -0.05, device='cuda', dtype=dtype)
+    beta = torch.full((batch, length, heads), 0.2, device='cuda', dtype=dtype)
+    address = torch.randn(experts, key_dim, device='cuda', dtype=dtype)
+    index_proj = torch.randn(key_dim, index_dim, device='cuda', dtype=dtype)
+    gamma = torch.full((heads,), 0.1, device='cuda', dtype=dtype)
+    inputs = (q, k, v, log_decay, beta, address, index_proj, gamma)
+    with torch.no_grad():
+        reference_output, reference_state, _ = exact_projected_state_routing(
+            *inputs,
+            read_topk=2,
+            index_dim=index_dim,
+            chunk_size=64,
+            use_checkpoint=False,
+        )
+        candidate_output, candidate_state, _ = exact_projected_state_routing(
+            *inputs,
+            read_topk=2,
+            index_dim=index_dim,
+            chunk_size=64,
+            use_checkpoint=False,
+            _use_triton_transition=True,
+        )
+    assert candidate_output.dtype == dtype
+    assert candidate_state.dtype == torch.float32
+    assert torch.isfinite(candidate_output.float()).all()
+    assert torch.isfinite(candidate_state).all()
+    assert torch.allclose(candidate_output.float(), reference_output.float(), rtol=2e-2, atol=1e-2)
+    assert torch.allclose(candidate_state, reference_state, rtol=2e-5, atol=2e-5)
+
+
 def test_exact_transition_first_is_causal_across_chunk_boundaries():
     inputs = _inputs(requires_grad=False)
     baseline, baseline_state, _ = exact_projected_state_routing(

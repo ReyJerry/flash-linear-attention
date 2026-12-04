@@ -1,0 +1,104 @@
+{
+  "candidate": "D2",
+  "run_id": "d2_triton_transition_h20_20261205",
+  "source_sha256": {
+    "fla/ops/state_moe/exact.py": "45534542c92ca180bfded6e558dda8592376345a2d1ee7a4b11540875e0c19b9",
+    "benchmarks/ops/benchmark_state_moe_exact_d2.py": "0e1bdc6f2edcc84fa8fb2f0e809e85fe6cc082a7af0b7938a36d9febae876a17"
+  },
+  "nice_data": {
+    "model_id": 2102819,
+    "org_id": 0,
+    "pod": "mpi-1917639778-launcher",
+    "gpu": "NVIDIA H20",
+    "job_id": "d2-triton-transition-gate-20261205-r8",
+    "log_path": "/data/codex-nicedata-jobs/d2-triton-transition-gate-20261205-r8/task-0000.log"
+  },
+  "precision": {
+    "input": "BF16",
+    "transition_accumulation": "FP32",
+    "formal_fp64": false
+  },
+  "shape_correctness": {
+    "B": 1,
+    "T": 128,
+    "H": 8,
+    "K": 64,
+    "V": 128,
+    "E": 16,
+    "index_dim": 4,
+    "read_topk": 2,
+    "chunk_size": 64
+  },
+  "correctness": {
+    "output_dtype": "torch.bfloat16",
+    "state_dtype": "torch.float32",
+    "output_finite": true,
+    "state_finite": true,
+    "output_max_abs": 0.00966501235961914,
+    "output_rms": 0.0005075016524642706,
+    "state_max_abs": 1.341104507446289e-07,
+    "state_rms": 1.563580198649106e-08,
+    "loss_abs": 2.1570303943008184e-07,
+    "all_grad_finite": true,
+    "gradient_max_abs": {
+      "q": 3.1650415621697903e-10,
+      "k": 2.8467184165492654e-10,
+      "v": 2.0736479200422764e-10,
+      "log_decay": 7.450580596923828e-09,
+      "beta": 7.450580596923828e-09,
+      "address": 2.9103830456733704e-11,
+      "index_proj": 2.7284841053187847e-12,
+      "gamma": 8.731149137020111e-11
+    },
+    "reference_comparison": "FP32 accumulation reference with identical fixed route, two 64-token chunks"
+  },
+  "memory_bytes": {
+    "full_event_state_bytes": 268435456,
+    "projected_event_state_bytes": 8388608,
+    "selected_state_bytes": 33554432,
+    "resident_state_bytes": 4194304,
+    "streaming_state_bytes": 41943040,
+    "streaming_total_with_resident_state_bytes": 46137344,
+    "full_to_streaming_total_ratio": 5.818181818181818,
+    "state_history_reduction_ratio_without_resident": 6.4
+  },
+  "benchmark": {
+    "shape": "B=1,T=512,H=8,K=64,V=128,E=16,index_dim=4,read_topk=2,chunk_size=64",
+    "warmup": 1,
+    "repeats": 3,
+    "reference_pytorch": {
+      "variant": "exact_projected_state_routing_transition_first_pytorch",
+      "median_seconds": 0.982760986328125,
+      "tokens_per_second": 520.9812020651917,
+      "cold_seconds": 0.9877543752081692,
+      "peak_allocated_gib": 1.3371553421020508,
+      "peak_reserved_gib": 2.375,
+      "metadata_median_ms": 0.3083840012550354,
+      "metadata_reference_median_ms": 0.28115200996398926
+    },
+    "triton_forward_reference_backward": {
+      "variant": "exact_projected_state_routing_transition_first_triton_forward_reference_backward",
+      "median_seconds": 0.7473981323242187,
+      "tokens_per_second": 685.0431889732047,
+      "cold_seconds": 0.7372133573517203,
+      "peak_allocated_gib": 1.3352007865905762,
+      "peak_reserved_gib": 2.375,
+      "metadata_median_ms": 0.3118079900741577,
+      "metadata_reference_median_ms": 0.2927680015563965
+    },
+    "fwd_bwd_speedup_vs_pytorch": 1.314901295822831
+  },
+  "gates": {
+    "triton_transition_forward_gate": true,
+    "triton_formal_gate": false,
+    "triton_formal_backward_gate": false,
+    "formal_training_ready": false
+  },
+  "implementation": {
+    "transition": "Triton compact expert-major scan with FP32 state accumulator",
+    "projected_state": "only index channels written per compact event",
+    "selected_read": "Triton scan from chunk boundary for selected expert/rank pairs",
+    "history": "no full [B,E,rank,H,K,V] event-state history",
+    "backward": "custom Function recomputes validated PyTorch chunk graph, no fused Triton gradient kernel"
+  }
+}

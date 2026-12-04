@@ -53,7 +53,7 @@ The ordinary FLA GDN chunk reference measured approximately 1.27–1.30M tokens/
 
 ## Training bring-up
 
-The public branch contains the operator and layer smoke tests. The temporary GSA2 harness instantiated the 374M model and completed a random-token forward/backward smoke. The StateMoE 340M run completed a 10-step FineWeb smoke with train CE moving from `10.3753` to `9.8122`. The stable harness used StateMoE residual scale `0.1`, block residual scale `0.1`, weak initial decay/beta gates, and FP64 reverse adjoints. The FP64 path is retained as a diagnostic stability record only; the current public recurrent prototype and all formal candidate work use BF16 with FP32 accumulation. The ordinary GDN control completed the same data and optimizer smoke. These are smoke observations, not architecture rankings.
+The public branch contains the operator and layer smoke tests. The temporary GSA2 harness instantiated the 374M model and completed a random-token forward/backward smoke. The StateMoE 340M run completed a 10-step FineWeb smoke with train CE moving from `10.3753` to `9.8122`. The stable harness used StateMoE residual scale `0.1`, block residual scale `0.1`, weak initial decay/beta gates, and FP64 reverse adjoints. The FP64 path is retained as a diagnostic stability record only; the current public recurrent prototype and all formal candidate work use BF16 with FP32 accumulation. The ordinary GDN control completed the same data and optimizer smoke. Its 32-GPU control completed 20 steps at global batch 131,072 tokens, CE `10.3746 → 7.7288`, 2.62M tokens total, peak 9.60 GiB/GPU, and 139.8 seconds wall time. These are smoke observations, not architecture rankings.
 
 No architecture ranking or loss-based selection is made from these results.
 

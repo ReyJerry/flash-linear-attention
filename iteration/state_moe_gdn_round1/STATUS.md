@@ -22,7 +22,7 @@
 ## In progress
 
 - Validate D2 Triton-forward/reference-backward integration and continue toward a fused backward gate.
-- Repair B dynamic route ordering and checkpoint backward before another H20 attempt.
+- Reduce B3 full-sequence boundary checkpoint memory and validate the dynamic fused-scan gate.
 - Align S/B/D backbone, initialization, ShortConv, route budget, and provenance before formal screening.
 - Keep the 1B-token phase paused until the remaining candidate gates and fairness audit are complete.
 
@@ -50,6 +50,7 @@ Every run must have a unique run ID, code commit SHA, configuration, seed, effec
 - B's integrated GPU-native metadata recheck passed 12/12 BF16 H20 tests and measured `14,317 tok/s` fwd+bwd at T=512 with `0.065 GiB` allocated. Refresh-loop and sort fusion remain pending. Raw records are under `runs/b_boundary_gpu_native_h20/`.
 - B fixed-route full-sequence dispatch passed CPU semantic equivalence and BF16 H20 correctness. At T=512 it measured `169,259 tok/s` fwd+bwd and `0.048 GiB` allocated, compared with `13,656 tok/s` for the refresh-window path. The raw records are under `runs/b_boundary_full_sequence_h20/`. Dynamic boundary routing remains on the windowed path and is excluded from formal readiness.
 - B2 dynamic routing was tested against the clean source tree. Thirteen tests passed and two failed. The failed cases were batch/expert `cu_seqlens` ordering and checkpoint backward gradient mismatch with max absolute difference `0.0233`. The uncommitted B2 code was reverted. Raw failure evidence is under `runs/b2_dynamic_route_tests_20261205/`.
+- B3 repaired the dynamic boundary stream ordering and checkpoint backward path. Clean-source CPU semantics passed 15 tests with exact output, final state, and read weights. At T=2048 on H20 BF16, full sparse read reached `40,534.75 tok/s` versus `10,699.40 tok/s` for refresh-window execution. The formal fused-scan gate remains pending because full-sequence boundary checkpoint memory reached `8.71 GiB`. Raw evidence is under `runs/b3_dynamic_boundary_route_h20_t2048/`.
 - D2 adds a Triton compact expert-major transition forward and selected-state readout. The authoritative two-chunk BF16 H20 gate passed with finite output/state/grads and reference gradient max error `7.45e-9`. At T=512, Triton-forward/reference-backward reached `685.04 tok/s` and `1.335 GiB`, versus `520.98 tok/s` for the PyTorch transition-first path. Fused Triton backward remains false. Raw evidence is under `runs/d2_triton_transition_h20_20261205/`.
 
 - H20 compact forward, BF16, `B=1,H=8,K=64,V=128,E=16,Kr=2` reached 1.54M tokens/s at `T=4096` including metadata construction and final-state retention. Peak allocated memory was 0.114 GiB for the operator-only benchmark.

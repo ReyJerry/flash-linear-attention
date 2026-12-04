@@ -1,0 +1,1 @@
+{"status":"passed_correctness","variant":"B_boundary","code_sha":"aad36d94","dtype":"bfloat16","shape":"B=1,T=65,H=3,K=8,V=16,E=4,Kr=2","finite_gradients":true,"refresh_interval":32,"kernel_tile_size":16,"formal_training_ready":false,"reason":"PyTorch checkpoint path, Triton fusion pending","evidence":"NiceData direct H20 validation"}

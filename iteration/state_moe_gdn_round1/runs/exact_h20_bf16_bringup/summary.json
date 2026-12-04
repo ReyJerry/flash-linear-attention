@@ -1,0 +1,1 @@
+{"status":"passed_correctness","variant":"D_exact_projected","code_sha":"9f57c104","dtype":"bfloat16","shape":"B=1,T=65,H=3,K=8,V=16,E=4,R=4,Kr=2","finite_gradients":true,"metadata_write_tokens":65,"formal_training_ready":false,"reason":"PyTorch checkpoint path, Triton fusion pending","evidence":"NiceData direct H20 validation"}

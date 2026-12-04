@@ -1,0 +1,1 @@
+{"status":"passed_bringup","variant":"M_shared_mom","code_sha":"95110a68","dtype":"bfloat16","max_output_abs":0.00195,"max_state_abs":0.00719,"max_grad_abs":0.0064,"read_weight_grad_norm":12.33,"formal_training_ready":false,"evidence":"Agent M H20 task"}

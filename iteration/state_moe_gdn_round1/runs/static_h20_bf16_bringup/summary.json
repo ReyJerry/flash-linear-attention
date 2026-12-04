@@ -1,0 +1,1 @@
+{"status":"passed_correctness","variant":"S_static_chunk","code_sha":"ffafaeda","dtype":"bfloat16","pytest_passed":6,"formal_training_ready":false,"reason":"Triton fusion and full benchmark pending","evidence":"Agent S NiceData H20 task"}

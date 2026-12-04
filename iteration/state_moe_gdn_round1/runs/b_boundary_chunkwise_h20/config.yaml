@@ -1,0 +1,30 @@
+run_id: b_boundary_chunkwise_h20
+variant: B-boundary-routing
+code_sha: b5dbc610
+upstream_commit: 22e4a304
+platform: NiceData
+model: fla4
+gpu: H20
+gpu_count: 1
+torch: 2.9.0+cu128
+cuda: "12.8"
+dtype: bfloat16
+accumulation: fp32
+batch: 1
+heads: 8
+key_dim: 64
+value_dim: 128
+experts: 16
+read_topk: 2
+refresh_interval: 64
+kernel_tile_size: 64
+test_job_id: 1e5271f59ace4345a248cde27831e214
+benchmark_job_ids:
+  - 9ea95dd267de4f3681580d3c97e6329a
+  - 4f2002b0cc9b4de0b515cdfb071c5d5f
+formal_triton_gate: false
+formal_gate_note: >-
+  The recurrence and backward use official FLA chunk_gated_delta_rule on the
+  CUDA path. Boundary dispatch, refresh-window control, and route metadata are
+  still PyTorch, so this is a chunkwise Triton-backed candidate and not the
+  final fused Boundary formal gate.

@@ -1,0 +1,52 @@
+{
+  "run_id": "b_boundary_chunkwise_h20",
+  "variant": "B-boundary-routing",
+  "code_sha": "b5dbc610",
+  "platform": "NiceData fla4",
+  "gpu": "H20",
+  "gpu_count": 1,
+  "dtype": "bfloat16",
+  "accumulation": "fp32",
+  "shape": {
+    "batch": 1,
+    "heads": 8,
+    "key_dim": 64,
+    "value_dim": 128,
+    "experts": 16,
+    "read_topk": 2
+  },
+  "routing": {
+    "refresh_interval": 64,
+    "kernel_tile_size": 64,
+    "write_then_read": true,
+    "metadata_device": "cuda"
+  },
+  "tests": {
+    "job_id": "1e5271f59ace4345a248cde27831e214",
+    "passed": 11,
+    "failed": 0,
+    "duration_seconds": 29.76
+  },
+  "benchmarks": [
+    {
+      "length": 512,
+      "median_seconds": 0.051863,
+      "tokens_per_second": 9872.13,
+      "peak_allocated_gib": 0.129198,
+      "peak_reserved_gib": 0.132812,
+      "job_id": "9ea95dd267de4f3681580d3c97e6329a"
+    },
+    {
+      "length": 2048,
+      "median_seconds": 0.199728,
+      "tokens_per_second": 10253.96,
+      "peak_allocated_gib": 0.238702,
+      "peak_reserved_gib": 0.267578,
+      "job_id": "4f2002b0cc9b4de0b515cdfb071c5d5f"
+    }
+  ],
+  "formal_triton_gate": false,
+  "formal_gate_note": "Official FLA GDN WY/UT transition and backward are used on CUDA. Boundary refresh control, compact dispatch, and route metadata remain PyTorch, so the final fused Boundary formal gate is not reached.",
+  "training_started": false,
+  "one_billion_token_run_started": false
+}

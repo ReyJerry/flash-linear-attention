@@ -1,0 +1,15 @@
+{
+  "run_id": "b_boundary_aligned_validation_ce_20261205",
+  "code_sha": "0bd8c414",
+  "job_id": "b-boundary-aligned-validation-ce-20261205-r1",
+  "checkpoint": "/mnt/cephfs/akseli/state_moe_round1_smoke/b_boundary_aligned_340M_bf16_r1/outputs/b_boundary_aligned_340M_bf16_r1/final-model-ckpt.pth",
+  "dataset": "FINEWEB_EDU_ROOT/sample/100BT",
+  "split": "val_sampled",
+  "context": 4096,
+  "samples": 8,
+  "valid_tokens": 32768,
+  "dtype": "bfloat16",
+  "validation_ce": 6.673018932342529,
+  "ppl": 790.7793137697964,
+  "elapsed_seconds": 16.488529205322266
+}

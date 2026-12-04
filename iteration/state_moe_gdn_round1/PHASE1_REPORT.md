@@ -36,6 +36,10 @@ The aligned S run `s-static-aligned-340M-bf16-20261205-r1` used the shared backb
 
 The aligned S run `s-static-aligned-340M-bf16-20261205-r1` completed `249,954,304` effective tokens on 8 H20 with global batch `131,072`, 50M warmup, and the shared backbone contract. Final sampled train CE was `3.1952`, cumulative throughput was `7,810 tok/s/GPU`, peak allocation was `12.06 GiB/GPU`, and resource use was `8.995 GPU-hours`. The independent held-out validation at 4096 context measured CE `3.546224` over `32,768` valid tokens. This is the first aligned S early observation point and remains a single-seed result. Raw metrics and validation evidence are under `runs/s_static_aligned_340M_250M_8gpu_r1/`.
 
+## Aligned B full-model smoke
+
+The aligned B Boundary model completed 50 BF16 optimizer steps on 8 H20 with global batch `131,072` tokens. Train CE decreased from `10.3741` to `6.6378`, cumulative throughput was `1,060 tok/s/GPU`, peak allocation was `20.05 GiB/GPU`, and the model instantiated `374,687,936` parameters. Independent held-out Validation CE at context 4096 was `6.673019` over `32,768` valid tokens. This is a smoke point. The aligned B 250M extension remains conditional on dynamic route memory and diagnostics. Raw records are under `runs/b_boundary_aligned_340M_bf16_r1/`.
+
 ## Aligned S held-out validation
 
 The aligned S final checkpoint was evaluated independently on the fixed FineWeb-Edu `val_sampled` Parquet split at context `4096`. Eight batches contributed `32,768` valid tokens under BF16 forward. Token-weighted Validation CE was `6.66405` with PPL `783.72`. The validation job used the clean FLA import path and is recorded in `runs/s_static_aligned_340M_bf16_r1/validation_ce.json`.

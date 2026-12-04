@@ -1,0 +1,17 @@
+{
+  "run_id": "b_boundary_aligned_340M_bf16_r1",
+  "code_sha": "0bd8c414",
+  "source_sha256": {
+    "backbone": "e9ed7fac0ed3d2d90e27621a8277008a2fe7b48ca8bb7f606b64eb63f10f43ad",
+    "boundary_layer": "bbbb1556e315b067414641c62edb8c5cdcd09732b54ac34eba092861caefdb9a",
+    "boundary_operator": "8427a4779003abc73981ad986308b2da96a167314ee50053062214386dd576d1"
+  },
+  "environment": {
+    "python": "/opt/conda/bin/python3",
+    "torch": "2.9.0+cu128",
+    "cuda": "12.8",
+    "gpu": "NVIDIA H20 sm90",
+    "triton": "3.5.0",
+    "tccl": "2.30.4.R001C01+cuda12.8"
+  }
+}

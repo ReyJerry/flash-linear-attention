@@ -1,0 +1,13 @@
+{
+  "candidate": "B",
+  "status": "gpu_native_metadata_candidate_passed",
+  "test_job": "b-boundary-gpu-native-h20-20261204-03",
+  "targeted_fix_job": "b-boundary-gpu-native-h20-20261204-02",
+  "code_sha": "7772ab46",
+  "tests": "12 passed",
+  "metadata_path": "Triton candidate keys, GPU stable sort, prefix event IDs, inverse read map",
+  "transition_path": "official FLA GDN WY/UT chunkwise forward/backward",
+  "formal_training_ready": false,
+  "formal_gate": "pending refresh-loop and sort fusion",
+  "note": "The minimum GPU-native metadata increment passed BF16 H20 correctness and benchmark checks."
+}

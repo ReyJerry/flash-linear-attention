@@ -1,0 +1,21 @@
+candidate: B
+target: fla4
+model_id: 2102819
+org_id: 0
+dtype: bfloat16
+batch: 1
+heads: 8
+key_dim: 64
+value_dim: 128
+experts: 16
+read_topk: 2
+refresh_interval: 64
+chunk_size: 64
+benchmark_lengths: [512, 2048]
+transition: official_gdn_chunkwise_wy_ut
+metadata: triton_candidate_keys_device_sort_prefix_event_ids_inverse_read_map
+formal_gate: pending_refresh_loop_and_sort_fusion
+test_job: b-boundary-gpu-native-h20-20261204-03
+targeted_fix_job: b-boundary-gpu-native-h20-20261204-02
+source_base_sha: 728fb720
+code_sha: 7772ab46

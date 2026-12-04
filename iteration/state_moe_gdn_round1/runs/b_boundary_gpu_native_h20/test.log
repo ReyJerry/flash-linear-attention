@@ -1,0 +1,5 @@
+target: fla4/2102819
+job_id: b-boundary-gpu-native-h20-20261204-03
+command: python3 -m pytest -q tests/ops/test_state_moe_boundary.py
+result: 12 passed in 3.95s
+tests: all Boundary tests passed, including CPU/GPU metadata equivalence, BF16 finite FP32 transition accumulation, refresh/tile independence, causality, checkpoint backward, and official tile 16/32 paths

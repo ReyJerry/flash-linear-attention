@@ -1,0 +1,142 @@
+# Copyright (c) 2026, State MoE GDN Round 1 contributors
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Shared-projection MoM-style State MoE layer."""
+
+from __future__ import annotations
+
+import math
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from einops import rearrange
+
+from fla.modules import FusedRMSNormGated, RMSNorm, ShortConvolution
+from fla.ops.state_moe.mom import chunk_state_moe_mom
+
+
+class StateMoEMoM(nn.Module):
+    """Shared-projection State MoE with hard write Top-1 and soft read Top-K."""
+
+    def __init__(
+        self,
+        hidden_size: int,
+        head_dim: int = 64,
+        num_heads: int = 8,
+        num_experts: int = 16,
+        read_topk: int = 2,
+        use_gate: bool = True,
+        use_short_conv: bool = True,
+        conv_size: int = 4,
+        norm_eps: float = 1e-5,
+        residual_scale: float = 1.0,
+        chunk_size: int = 64,
+    ) -> None:
+        super().__init__()
+        if not 1 <= read_topk <= num_experts:
+            raise ValueError('read_topk must be between 1 and num_experts.')
+        if chunk_size not in (16, 32, 64):
+            raise ValueError('chunk_size must be 16, 32, or 64.')
+        self.hidden_size = hidden_size
+        self.head_dim = head_dim
+        self.num_heads = num_heads
+        self.num_experts = num_experts
+        self.read_topk = read_topk
+        self.key_dim = num_heads * head_dim
+        self.head_v_dim = 2 * head_dim
+        self.value_dim = num_heads * self.head_v_dim
+        self.use_gate = use_gate
+        self.use_short_conv = use_short_conv
+        self.residual_scale = residual_scale
+        self.chunk_size = chunk_size
+
+        self.q_proj = nn.Linear(hidden_size, self.key_dim, bias=False)
+        self.k_proj = nn.Linear(hidden_size, self.key_dim, bias=False)
+        self.v_proj = nn.Linear(hidden_size, self.value_dim, bias=False)
+        self.router = nn.Linear(hidden_size, num_experts, bias=False)
+        self.a_proj = nn.Linear(hidden_size, num_heads, bias=False)
+        self.b_proj = nn.Linear(hidden_size, num_heads, bias=False)
+
+        A = torch.empty(num_heads, dtype=torch.float32).uniform_(0, 16)
+        self.A_log = nn.Parameter(torch.log(A))
+        self.A_log._no_weight_decay = True
+        dt_min, dt_max, dt_init_floor = 0.001, 0.1, 1e-4
+        dt = torch.exp(torch.rand(num_heads) * (math.log(dt_max) - math.log(dt_min)) + math.log(dt_min))
+        dt = torch.clamp(dt, min=dt_init_floor)
+        inv_dt = dt + torch.log(-torch.expm1(-dt))
+        self.dt_bias = nn.Parameter(inv_dt)
+        self.dt_bias._no_weight_decay = True
+
+        if use_short_conv:
+            self.q_conv1d = ShortConvolution(self.key_dim, conv_size, bias=False, activation='silu')
+            self.k_conv1d = ShortConvolution(self.key_dim, conv_size, bias=False, activation='silu')
+            self.v_conv1d = ShortConvolution(self.value_dim, conv_size, bias=False, activation='silu')
+        if use_gate:
+            self.g_proj = nn.Linear(hidden_size, self.value_dim, bias=False)
+            self.o_norm = FusedRMSNormGated(self.head_v_dim, eps=norm_eps, activation='swish')
+        else:
+            self.o_norm = RMSNorm(self.head_v_dim, eps=norm_eps, dtype=torch.float32)
+        self.o_proj = nn.Linear(self.value_dim, hidden_size, bias=False)
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        attention_mask: torch.Tensor | None = None,
+        past_key_values=None,
+        use_cache: bool = False,
+        **kwargs,
+    ):
+        if hidden_states.ndim != 3:
+            raise ValueError('hidden_states must have shape [B, T, hidden_size].')
+        if attention_mask is not None:
+            raise NotImplementedError('StateMoEMoM currently supports unmasked full-sequence training only.')
+        if use_cache or past_key_values is not None:
+            raise NotImplementedError('StateMoEMoM currently supports full-sequence training only.')
+        if kwargs:
+            unexpected = sorted(kwargs)
+            raise TypeError(f'Unexpected StateMoEMoM arguments: {unexpected}')
+
+        if self.use_short_conv:
+            q, _ = self.q_conv1d(self.q_proj(hidden_states))
+            k, _ = self.k_conv1d(self.k_proj(hidden_states))
+            v, _ = self.v_conv1d(self.v_proj(hidden_states))
+        else:
+            q = F.silu(self.q_proj(hidden_states))
+            k = F.silu(self.k_proj(hidden_states))
+            v = F.silu(self.v_proj(hidden_states))
+        q = rearrange(q, 'b t (h d) -> b t h d', h=self.num_heads)
+        k = rearrange(k, 'b t (h d) -> b t h d', h=self.num_heads)
+        v = rearrange(v, 'b t (h d) -> b t h d', h=self.num_heads)
+
+        router_logits = self.router(hidden_states)
+        read_logits, read_idx = torch.topk(router_logits.float(), self.read_topk, dim=-1)
+        read_weight = torch.softmax(read_logits, dim=-1)
+        write_idx = router_logits.argmax(dim=-1)
+        g = -self.A_log.float().exp() * F.softplus(self.a_proj(hidden_states).float() + self.dt_bias)
+        beta = self.b_proj(hidden_states).float().sigmoid()
+        output, _ = chunk_state_moe_mom(
+            q=q,
+            k=k,
+            v=v,
+            g=g,
+            beta=beta,
+            write_idx=write_idx,
+            read_idx=read_idx,
+            read_weight=read_weight,
+            num_experts=self.num_experts,
+            chunk_size=self.chunk_size,
+        )
+
+        if self.use_gate:
+            output_gate = rearrange(self.g_proj(hidden_states), '... (h d) -> ... h d', h=self.num_heads, d=self.head_v_dim)
+            output = self.o_norm(output, output_gate)
+        else:
+            output = self.o_norm(output)
+        output = self.o_proj(rearrange(output, 'b t h d -> b t (h d)')) * self.residual_scale
+        return output, None, None
+
+
+__all__ = ['StateMoEMoM']

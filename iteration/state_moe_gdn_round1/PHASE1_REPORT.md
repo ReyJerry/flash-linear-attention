@@ -33,7 +33,7 @@ S current GPU-native operator gate
 
 This S result includes the Triton route-key kernel, device sort/prefix inverse, sparse read gather, and official GDN chunkwise transition. It is an operator-level result and excludes 340M projections, output module, optimizer, and DDP. The raw record is under `runs/s_static_gpu_native_h20_bf16_t512/raw_results.json`.
 
-The integrated main-branch recheck passed the debug layer test and measured `140,049 tok/s` fwd+bwd, `0.444 ms` metadata, and `0.041 GiB` peak allocated memory. The difference from the earlier 131,164 tok/s run is within this operator benchmark's run-to-run timing variation.
+The integrated main-branch recheck passed the debug layer test and measured `140,049 tok/s` fwd+bwd, `0.444 ms` metadata, and `0.041 GiB` peak allocated memory. The difference from the earlier 131,164 tok/s run is within this operator benchmark's run-to-run timing variation. The 340M FSDP smoke reached model construction, FineWeb streaming, NCCL registration, and the first backward launch, then failed in official GDN TileLang layout inference with `Get different layout for b_dq`. The raw attempt summary is under `runs/s_static_340m_smoke_current/summary.json`.
 
 D current transition-first gate
 

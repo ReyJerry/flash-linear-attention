@@ -1,0 +1,22 @@
+{
+  "run_id": "s_static_340m_smoke_current",
+  "code_sha": "6c91ea33",
+  "model": "state_moe_static_340M",
+  "parameters": 374312960,
+  "gpu_count": 8,
+  "dtype": "bfloat16",
+  "dataset": "/mnt/cephfs/akseli/fineweb-edu/sample/100BT",
+  "max_tokens": 524288,
+  "global_batch_size": 128,
+  "context": 4096,
+  "attempts": [
+    {"job_id":"3d72609a3ce44db7bb666870c95a45cb","status":"cancelled_infrastructure","reason":"torchrun standalone rendezvous repeatedly resolved gemini-rank-9 instead of local rendezvous"},
+    {"job_id":"727a3248817d4651b5c6f905ace8926f","status":"failed_dataset_format","reason":"packed dataset loader was pointed at FineWeb Parquet files"},
+    {"job_id":"b4945f60ce6b4c22bdbc0b027abab994","status":"failed_dataloader_config","reason":"stateful dataloader requires persistent_workers with num_workers > 0"},
+    {"job_id":"502949a4cbde42d2b72410c8e6459110","status":"failed_dtype","reason":"q/k/v activation dtype mismatch under FSDP autocast, fixed by 6c91ea33"},
+    {"job_id":"0128a5b3242746c4b7582ca4784af364","status":"failed_backend_compile","reason":"official GDN backward TileLang layout inference failed with Get different layout for b_dq"}
+  ],
+  "formal_training_ready": false,
+  "terminal_status": "backend_kernel_compile_blocked",
+  "notes": "The run reached model construction, FineWeb streaming, 8-process NCCL registration, and the first model backward. No training loss step completed."
+}

@@ -448,11 +448,11 @@ def _state_moe_compact_bwd_kernel(
         + offsets_k[:, None] * stride_final_state_k
         + offsets_v[None, :] * stride_final_state_v
     )
-    state = tl.load(final_state_ptr + state_offsets, mask=mask_k[:, None] & mask_v[None, :], other=0).to(tl.float64)
+    state = tl.load(final_state_ptr + state_offsets, mask=mask_k[:, None] & mask_v[None, :], other=0).to(tl.float32)
     if HAS_FINAL_GRAD:
-        dstate = tl.load(dfinal_ptr + state_offsets, mask=mask_k[:, None] & mask_v[None, :], other=0).to(tl.float64)
+        dstate = tl.load(dfinal_ptr + state_offsets, mask=mask_k[:, None] & mask_v[None, :], other=0).to(tl.float32)
     else:
-        dstate = tl.zeros((BK, BV), dtype=tl.float64)
+        dstate = tl.zeros((BK, BV), dtype=tl.float32)
 
     write_start = tl.load(write_offsets_ptr + batch * stride_write_offsets_b + expert * stride_write_offsets_e).to(tl.int64)
     write_end = tl.load(write_offsets_ptr + batch * stride_write_offsets_b + (expert + 1) * stride_write_offsets_e).to(tl.int64)
@@ -484,9 +484,9 @@ def _state_moe_compact_bwd_kernel(
         q_offsets = batch * stride_q_b + safe_token * stride_q_t + head * stride_q_h + offsets_k
         k_offsets = batch * stride_k_b + safe_token * stride_k_t + head * stride_k_h + offsets_k
         v_offsets = batch * stride_v_b + safe_token * stride_v_t + head * stride_v_h + offsets_v
-        q = tl.load(q_ptr + q_offsets, mask=mask_k, other=0).to(tl.float64) * scale
-        k = tl.load(k_ptr + k_offsets, mask=mask_k, other=0).to(tl.float64)
-        v = tl.load(v_ptr + v_offsets, mask=mask_v, other=0).to(tl.float64)
+        q = tl.load(q_ptr + q_offsets, mask=mask_k, other=0).to(tl.float32) * scale
+        k = tl.load(k_ptr + k_offsets, mask=mask_k, other=0).to(tl.float32)
+        v = tl.load(v_ptr + v_offsets, mask=mask_v, other=0).to(tl.float32)
 
         read_slot = tl.load(
             read_slots_ptr + batch * stride_read_slots_b + prev_read_pos * stride_read_slots_t,
@@ -494,12 +494,12 @@ def _state_moe_compact_bwd_kernel(
             other=0,
         ).to(tl.int64)
         do_offsets = batch * stride_do_b + safe_token * stride_do_t + head * stride_do_h + offsets_v
-        do = tl.load(do_ptr + do_offsets, mask=mask_v, other=0).to(tl.float64)
+        do = tl.load(do_ptr + do_offsets, mask=mask_v, other=0).to(tl.float32)
         read_weight = tl.load(
             read_weight_ptr + batch * stride_weight_b + safe_token * stride_weight_t + read_slot * stride_weight_r,
             mask=is_read,
             other=0,
-        ).to(tl.float64)
+        ).to(tl.float32)
         read_value = tl.sum(state * q[:, None], axis=0)
         d_read_value = do * read_weight
         dq_part = tl.sum(state * d_read_value[None, :], axis=1) * scale
@@ -531,9 +531,9 @@ def _state_moe_compact_bwd_kernel(
             + safe_token * stride_write_update_t
             + offsets_v * stride_write_update_v
         )
-        update = tl.load(write_update_ptr + update_offsets, mask=mask_v, other=0).to(tl.float64)
-        alpha = tl.exp(tl.load(g_ptr + batch * stride_g_b + safe_token * stride_g_t + head * stride_g_h).to(tl.float64))
-        beta = tl.load(beta_ptr + batch * stride_beta_b + safe_token * stride_beta_t + head * stride_beta_h).to(tl.float64)
+        update = tl.load(write_update_ptr + update_offsets, mask=mask_v, other=0).to(tl.float32)
+        alpha = tl.exp(tl.load(g_ptr + batch * stride_g_b + safe_token * stride_g_t + head * stride_g_h).to(tl.float32))
+        beta = tl.load(beta_ptr + batch * stride_beta_b + safe_token * stride_beta_t + head * stride_beta_h).to(tl.float32)
         previous_state = state - k[:, None] * update[None, :]
         du = tl.sum(dstate * k[:, None], axis=0)
         dprevious = dstate - beta * k[:, None] * du[None, :]

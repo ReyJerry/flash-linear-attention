@@ -10,17 +10,88 @@
   "global_batch_size": 128,
   "context": 4096,
   "attempts": [
-    {"job_id":"3d72609a3ce44db7bb666870c95a45cb","status":"cancelled_infrastructure","reason":"torchrun standalone rendezvous repeatedly resolved gemini-rank-9 instead of local rendezvous"},
-    {"job_id":"727a3248817d4651b5c6f905ace8926f","status":"failed_dataset_format","reason":"packed dataset loader was pointed at FineWeb Parquet files"},
-    {"job_id":"b4945f60ce6b4c22bdbc0b027abab994","status":"failed_dataloader_config","reason":"stateful dataloader requires persistent_workers with num_workers > 0"},
-    {"job_id":"502949a4cbde42d2b72410c8e6459110","status":"failed_dtype","reason":"q/k/v activation dtype mismatch under FSDP autocast, fixed by 6c91ea33"},
-    {"job_id":"0128a5b3242746c4b7582ca4784af364","status":"failed_backend_compile","reason":"historical run used a stale backend source tree and reported Get different layout for b_dq"},
-    {"job_id":"e38a9ae547c4436ab9eee1da6f7fa72b","status":"failed_backend_compile_recheck","reason":"historical recheck also used the stale backend source tree"},
-    {"job_id":"a80a486808d04d35996e569cfe40ccf7","status":"passed_bf16_activation_gate","reason":"Single StateMoEStatic T4096 BF16 autocast forward/backward passed after keeping q/k/v in autocast dtype"}
+    {
+      "job_id": "3d72609a3ce44db7bb666870c95a45cb",
+      "status": "cancelled_infrastructure",
+      "reason": "torchrun standalone rendezvous repeatedly resolved gemini-rank-9 instead of local rendezvous"
+    },
+    {
+      "job_id": "727a3248817d4651b5c6f905ace8926f",
+      "status": "failed_dataset_format",
+      "reason": "packed dataset loader was pointed at FineWeb Parquet files"
+    },
+    {
+      "job_id": "b4945f60ce6b4c22bdbc0b027abab994",
+      "status": "failed_dataloader_config",
+      "reason": "stateful dataloader requires persistent_workers with num_workers > 0"
+    },
+    {
+      "job_id": "502949a4cbde42d2b72410c8e6459110",
+      "status": "failed_dtype",
+      "reason": "q/k/v activation dtype mismatch under FSDP autocast, fixed by 6c91ea33"
+    },
+    {
+      "job_id": "0128a5b3242746c4b7582ca4784af364",
+      "status": "failed_backend_compile",
+      "reason": "historical run used a stale backend source tree and reported Get different layout for b_dq"
+    },
+    {
+      "job_id": "e38a9ae547c4436ab9eee1da6f7fa72b",
+      "status": "failed_backend_compile_recheck",
+      "reason": "historical recheck also used the stale backend source tree"
+    },
+    {
+      "job_id": "a80a486808d04d35996e569cfe40ccf7",
+      "status": "passed_bf16_activation_gate",
+      "reason": "Single StateMoEStatic T4096 BF16 autocast forward/backward passed after keeping q/k/v in autocast dtype"
+    },
+    {
+      "job_id": "s-static-clean-340m-bf16-20261204-r1",
+      "status": "failed_import_environment",
+      "reason": "clean FLA import passed, but the root GSA2 pretrain entry loaded the stale /workspace/GSA2/lit_gpt package and failed on fla.modules.fused_norm_gate"
+    },
+    {
+      "job_id": "s-static-clean-340m-bf16-20261204-r2",
+      "status": "cancelled_infrastructure",
+      "reason": "exact clean source and GatedDeltaNet lit_gpt import passed, but NiceData MASTER_ADDR/Master port forced an unreachable gemini-rank-9 rendezvous before training"
+    },
+    {
+      "job_id": "s-static-clean-340m-bf16-20261204-r3",
+      "status": "passed_bf16_full_model_smoke",
+      "reason": "clean FLA source, ShortConv enabled, 8-GPU FSDP smoke completed 50 optimizer steps with finite decreasing CE"
+    }
   ],
   "formal_training_ready": false,
-  "terminal_status": "exact_source_sync_required_before_full_smoke",
-  "backend_audit": {"audit_commit":"9e21f748","public_gdn_use_graph_false":"passed","direct_tilelang_kernel":"passed","use_graph_true":"forward_only_api_limit","historical_failure":"source_path_shadowing"},
-  "activation_gate": {"job_id":"a80a486808d04d35996e569cfe40ccf7","output_dtype":"torch.bfloat16","peak_allocated_gib":0.4407076835632324,"write_route_grad_norm":0.00002098800723561568,"read_route_grad_norm":0.000004654924850910902,"finite":true},
-  "notes": "The historical run reached model construction, FineWeb streaming, NCCL registration, and the first model backward. The exact-source audit passed public GDN use_graph=False backward and a direct TileLang kernel. A clean full FSDP smoke remains pending."
+  "terminal_status": "clean_source_full_smoke_passed_formal_matrix_pending",
+  "backend_audit": {
+    "audit_commit": "9e21f748",
+    "public_gdn_use_graph_false": "passed",
+    "direct_tilelang_kernel": "passed",
+    "use_graph_true": "forward_only_api_limit",
+    "historical_failure": "source_path_shadowing"
+  },
+  "activation_gate": {
+    "job_id": "a80a486808d04d35996e569cfe40ccf7",
+    "output_dtype": "torch.bfloat16",
+    "peak_allocated_gib": 0.4407076835632324,
+    "write_route_grad_norm": 2.098800723561568e-05,
+    "read_route_grad_norm": 4.654924850910902e-06,
+    "finite": true
+  },
+  "notes": "The clean-source 8-GPU BF16 smoke passed 50 optimizer steps with ShortConv enabled. The r1 import failure and r2 rendezvous cancellation are retained as infrastructure records. Formal 250M screening remains pending unified backbone review and independent validation CE.",
+  "latest_success": {
+    "job_id": "s-static-clean-340m-bf16-20261204-r3",
+    "run_id": "s_static_clean_340M_bf16_shortconv_r3",
+    "code_sha": "f70da819b48d1f5b82b706c6b353c05ce6a8bb00",
+    "effective_tokens": 6553600,
+    "optimizer_steps": 50,
+    "first_train_ce": 10.3748,
+    "last_train_ce": 6.5753,
+    "global_batch_tokens": 131072,
+    "short_convolution": true,
+    "peak_allocated_gib_per_gpu": 12.055,
+    "final_cumulative_tokens_per_s_gpu": 2760.0,
+    "source_manifest": "runs/s_static_clean_340M_bf16_shortconv_r3/source_manifest.json",
+    "raw_metrics": "runs/s_static_clean_340M_bf16_shortconv_r3/metrics.csv"
+  }
 }

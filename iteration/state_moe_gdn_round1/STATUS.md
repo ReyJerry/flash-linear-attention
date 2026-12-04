@@ -8,7 +8,7 @@
 - Repository: `ReyJerry/flash-linear-attention`
 - Target model resource: NiceData model `2102819`, organization `0`
 - Guidance snapshot: `docs/GUIDANCE_SHA256SUMS.txt`
-- Results: compact State MoE forward/backward passed small-shape numerical checks and H20 benchmarks are recorded below
+- Results: compact State MoE forward/backward passed small-shape numerical checks and H20 benchmarks are recorded below; S also passed a clean 8-GPU BF16 full-model smoke
 
 ## Completed
 
@@ -21,10 +21,10 @@
 
 ## In progress
 
-- Push the clean baseline and initial research records.
-- Inspect the upstream GDN, MoM, chunk/WY/UT, recurrent, and varlen interfaces.
-- Verify the NiceData Pod topology, data format, software versions, and available training harness.
-- Resolve deep-stack mixed-precision NaN in the State MoE backward before starting a long training run.
+- Complete B and D transition-path optimization and review the uncommitted candidate changes.
+- Align S/B/D backbone, initialization, ShortConv, route budget, and provenance before formal screening.
+- Add independent held-out Validation CE for G/M and the next candidate smoke runs.
+- Keep the 1B-token phase paused until the remaining candidate gates and fairness audit are complete.
 
 ## Gates before long training
 
@@ -42,11 +42,13 @@ Every run must have a unique run ID, code commit SHA, configuration, seed, effec
 - Earlier BF16 H20 reference gates at `B=1,T=512,H=8,K=64,V=128,E=16,Kr=2` measured 55,744 tok/s for the S layer, 448 tok/s for the B token-reference path, and 258 tok/s for the D checkpoint reference. These historical microbenchmarks are retained for comparison and are not end-to-end 340M training throughput.
 - S also passed a BF16 `T=4096` layer gate with short convolution enabled. The result was finite at `102.8 tok/s`, `0.520 GiB` peak allocated memory, with finite nonzero route-key gradients.
 - S's GPU-native metadata path passed 12 BF16 H20 tests and the integrated main-branch recheck measured `140,049 tok/s` for operator fwd+bwd at T=512 with `0.041 GiB` peak allocated memory. The benchmark remains operator-level and device sort is still the main metadata cost.
-- The historical 340M S smoke instantiated 374,312,960 parameters, read 140 FineWeb shards, registered 8 NCCL processes, and reached the official GDN backward launch. Its TileLang `b_dq` error came from an older shadowed backend source tree. The exact-source audit at commit `47ec3e29` passed public GDN `use_graph=False` backward and a direct TileLang kernel. A clean full FSDP smoke remains pending. The full attempt history is under `runs/s_static_340m_smoke_current/summary.json`.
+- The historical 340M S smoke instantiated 374,312,960 parameters, read 140 FineWeb shards, registered 8 NCCL processes, and reached the official GDN backward launch. Its TileLang `b_dq` error came from an older shadowed backend source tree. The exact-source audit at commit `47ec3e29` passed public GDN `use_graph=False` backward and a direct TileLang kernel. A clean full FSDP smoke now passes 50 optimizer steps with ShortConv enabled. The attempt history is under `runs/s_static_340m_smoke_current/summary.json`, and raw metrics are under `runs/s_static_clean_340M_bf16_shortconv_r3/`.
 - D's integrated transition-first path passed 9 BF16 H20 tests, including GPU/reference compact write metadata equivalence, and measured `1,084 tok/s` at T=512 with `1.383 GiB` peak allocated memory. The full transition remains outside the Triton formal gate.
+- D's streaming transition-first commit `43d8c199` removes full event State history, keeps projected index-channel snapshots, and gathers only selected Top-k full states in a second compact pass. Direct BF16 H20 correctness passed with finite output/state/grads; T=512 fwd+bwd measured `502.96 tok/s` at `1.324 GiB`, with a `6.4x` reduction from the full event-state buffer. The full transition remains PyTorch and `triton_formal_gate=false`. Raw evidence is under `runs/d_exact_streaming_state_history_20261205/`.
 - The first S retry is retained as a failed record because its remote launch used the pre-fix q/k/v dtype path. It is excluded from current-code evidence.
 - B chunkwise increment `c5ce5f90` uses GPU-resident expert-stream metadata and official FLA GDN WY/UT transition/backward inside each refresh window. The BF16 H20 test job passed 11 tests. Current warmed forward/backward measurements are `9,872 tok/s` at `T=512` with `0.129 GiB` allocated and `10,254 tok/s` at `T=2048` with `0.239 GiB` allocated. The final fused Boundary formal gate remains pending because compact dispatch and refresh control are still PyTorch. Raw records are under `runs/b_boundary_chunkwise_h20/`.
 - B's integrated GPU-native metadata recheck passed 12/12 BF16 H20 tests and measured `14,317 tok/s` fwd+bwd at T=512 with `0.065 GiB` allocated. Refresh-loop and sort fusion remain pending. Raw records are under `runs/b_boundary_gpu_native_h20/`.
+- B fixed-route full-sequence dispatch passed CPU semantic equivalence and BF16 H20 correctness. At T=512 it measured `169,259 tok/s` fwd+bwd and `0.048 GiB` allocated, compared with `13,656 tok/s` for the refresh-window path. The raw records are under `runs/b_boundary_full_sequence_h20/`. Dynamic boundary routing remains on the windowed path and is excluded from formal readiness.
 
 - H20 compact forward, BF16, `B=1,H=8,K=64,V=128,E=16,Kr=2` reached 1.54M tokens/s at `T=4096` including metadata construction and final-state retention. Peak allocated memory was 0.114 GiB for the operator-only benchmark.
 - The same operator's fwd+bwd reached 0.332M tokens/s at `T=2048`, with 0.142 GiB peak allocated memory.
@@ -57,6 +59,12 @@ Every run must have a unique run ID, code commit SHA, configuration, seed, effec
 - FineWeb-Edu streaming reached the first optimizer step with CE `10.3737` before the subsequent non-finite-loss gate stopped the run.
 - A same-backbone ordinary GDN depth audit at 12 and 24 layers had finite gradients under the same mixed-precision setup.
 - The ordinary GDN 340M FineWeb control completed 10 optimizer steps with train CE decreasing from `10.3748` to `9.0913`.
+
+## Latest S full-model smoke
+
+- NiceData job `s-static-clean-340m-bf16-20261204-r3` used clean FLA source hashes, the GatedDeltaNet-2-main pretrain entry, `use_graph=False`, ShortConv, BF16 mixed precision, 8 H20, global batch 131,072 tokens, and 50 optimizer steps.
+- Training CE decreased from `10.3748` to `6.5753` over `6,553,600` effective tokens. The final cumulative training throughput was `2,760 tok/s/GPU`, peak allocation was `12.94 GB` (`12.06 GiB`) per GPU, and no non-finite loss occurred.
+- Raw metrics, configuration, and source manifest are under `runs/s_static_clean_340M_bf16_shortconv_r3/`. Validation CE was not run in this smoke and remains blank.
 
 ## Blockers
 

@@ -1,0 +1,36 @@
+{
+  "run_id": "s_static_clean_340M_bf16_shortconv_r3",
+  "code_sha": "f70da819b48d1f5b82b706c6b353c05ce6a8bb00",
+  "source_imports": {
+    "fla": "/workspace/flash-linear-attention-clean/fla/__init__.py",
+    "fla_utils": "/workspace/flash-linear-attention-clean/fla/utils/__init__.py",
+    "fla_modules": "/workspace/flash-linear-attention-clean/fla/modules/__init__.py",
+    "fla_ops_utils": "/workspace/flash-linear-attention-clean/fla/ops/utils/__init__.py",
+    "gdn_chunk": "/workspace/flash-linear-attention-clean/fla/ops/gated_delta_rule/chunk.py",
+    "state_moe_mom": "/workspace/flash-linear-attention-clean/fla/ops/state_moe/mom.py",
+    "lit_gpt": "/workspace/GSA2/GatedDeltaNet-2-main/lit_gpt/__init__.py",
+    "lit_gpt_model": "/workspace/GSA2/GatedDeltaNet-2-main/lit_gpt/model.py",
+    "lit_gpt_config": "/workspace/GSA2/GatedDeltaNet-2-main/lit_gpt/config.py"
+  },
+  "source_sha256": {
+    "mom": "218a959fcaf09c83867c38b9dbb2dc25940754af4ab4b478a27e8262c0139904",
+    "gdn_chunk": "ee3729738b44f651b39bba26e5684fce800c195811d82cef6d4af0fd4baa5bc1",
+    "tilelang_backend": "dd87b178718f8bdc0f2327ef72fca87868e4fba29ac90b7f401a3cb3cc0ce55a",
+    "training_config": "17f09fff7689674a11b510f79c811eb0f85bc8ebd8bcd2ae7af0ce83e44eadcb"
+  },
+  "environment": {
+    "python": "/opt/conda/bin/python3",
+    "torch": "2.9.0+cu128",
+    "cuda": "12.8",
+    "gpu": "NVIDIA H20 sm90",
+    "triton": "3.5.0",
+    "tccl": "2.30.4.R001C01+cuda12.8"
+  },
+  "checks": [
+    "full import path audit",
+    "BF16 full-model FSDP smoke",
+    "ShortConv enabled",
+    "8-GPU NCCL launch",
+    "50 optimizer steps finite"
+  ]
+}

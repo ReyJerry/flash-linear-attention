@@ -1,6 +1,6 @@
 # Phase 1 report
 
-Phase 1 is partially complete. Formal aligned 250M-token points are available for ordinary GDN and Shared MoM. S, B, and D now have current-code BF16 H20 measurements, while B and D remain reference paths and all three remain outside the formal training matrix until the full candidate gates pass.
+Phase 1 is partially complete. Formal aligned 250M-token points are available for ordinary GDN and Shared MoM. S now has a clean full-model BF16 smoke, while B and D remain outside the formal training matrix until their transition paths and unified backbone checks pass.
 
 ## Aligned formal point
 
@@ -12,6 +12,12 @@ Phase 1 is partially complete. Formal aligned 250M-token points are available fo
 Both runs used BF16 mixed precision with the GSA2 training harness, FineWeb-Edu streaming data, seed 3407, context 4096, and the same global batch token count. The raw sampled metrics and remote log paths are recorded under the corresponding `runs/` directories and in `EXPERIMENTS.csv` and `GPU_JOBS.csv`.
 
 M is faster by approximately 16% at this point and uses approximately 12% more allocated memory. Its train CE is higher by 0.0762. This is an early screening point without validation CE, so it does not select a winner.
+
+## S clean-source full-model smoke
+
+The clean-source S run `s-static-clean-340M-bf16-20261204-r3` used code SHA `f70da819`, the synchronized FLA source manifest, the GatedDeltaNet-2-main pretrain entry, ShortConv enabled, BF16 mixed precision, 8 H20, and global batch `131,072` tokens. It completed 50 optimizer steps and `6,553,600` effective tokens with training CE `10.3748 -> 6.5753`. Peak allocation was `12.06 GiB/GPU` after converting the logged `12.94 GB`, and the final cumulative training throughput was `2,760 tok/s/GPU`. The raw `metrics.csv`, `config.yaml`, `summary.json`, and `source_manifest.json` are under `runs/s_static_clean_340M_bf16_shortconv_r3/`. Validation CE was not collected.
+
+The first clean-source attempt is retained as an import-environment failure, and the second as a rendezvous cancellation. The successful run explicitly cleared NiceData's pre-set rendezvous variables and used `127.0.0.1`.
 
 ## Current-code H20 candidate gate
 
@@ -33,23 +39,31 @@ S current GPU-native operator gate
 
 This S result includes the Triton route-key kernel, device sort/prefix inverse, sparse read gather, and official GDN chunkwise transition. It is an operator-level result and excludes 340M projections, output module, optimizer, and DDP. The raw record is under `runs/s_static_gpu_native_h20_bf16_t512/raw_results.json`.
 
-The integrated main-branch recheck passed the debug layer test and measured `140,049 tok/s` fwd+bwd, `0.444 ms` metadata, and `0.041 GiB` peak allocated memory. The difference from the earlier 131,164 tok/s run is within this operator benchmark's run-to-run timing variation. The historical 340M FSDP smoke reached model construction, FineWeb streaming, NCCL registration, and the first backward launch before reporting a TileLang `b_dq` layout error. The independent audit at exact commit `47ec3e29` found that source path shadowing caused that result. On the exact source, public GDN `use_graph=False` backward and the direct TileLang kernel both passed. A fresh full FSDP smoke with exact source synchronization remains pending. The raw attempt summary is under `runs/s_static_340m_smoke_current/summary.json`.
+The integrated main-branch recheck passed the debug layer test and measured `140,049 tok/s` fwd+bwd, `0.444 ms` metadata, and `0.041 GiB` peak allocated memory. The difference from the earlier 131,164 tok/s run is within this operator benchmark's run-to-run timing variation. The historical 340M FSDP smoke reached model construction, FineWeb streaming, NCCL registration, and the first backward launch before reporting a TileLang `b_dq` layout error. The independent audit at exact commit `47ec3e29` found that source path shadowing caused that result. On the exact source, public GDN `use_graph=False` backward and the direct TileLang kernel both passed. The clean-source full-model smoke now passes. The raw attempt summary is under `runs/s_static_340m_smoke_current/summary.json`, and the successful raw metrics are under `runs/s_static_clean_340M_bf16_shortconv_r3/`.
+
+B fixed-route full-sequence dispatch
+
+B now has a fixed-route optimization that batches explicit write/read metadata into one full-sequence expert-stream GDN dispatch. CPU semantic equivalence passed with output and final-state error `0`, reducing 12 window transition calls to 3 compact expert streams. The BF16 H20 correctness run at `B=1,T=129,H=8,K=64,V=128` had output error `4.88e-4`, final-state error `7.81e-3`, and gradient error `5.96e-8`. At `T=512`, fixed-route fwd+bwd reached `169,259 tok/s` with `0.048 GiB`, compared with `13,656 tok/s` and `0.065 GiB` for the windowed path. This is a fixed-metadata optimization. Dynamic boundary `read_idx/read_weight` generation still runs per refresh window, so B remains outside formal training readiness. Raw records are under `runs/b_boundary_full_sequence_h20/`.
 
 D current transition-first gate
 
 D passed 9 H20 tests, including GPU/reference compact write metadata equivalence, with BF16 output, FP32 state, and finite gradients. The integrated transition-first PyTorch reference measured `1,084 tok/s` at T=512 with `1.383 GiB` allocated memory. The result is recorded under `runs/d_exact_transition_first_h20/raw_results.json`. The full transition Triton formal gate remains pending.
 
-S also passed a corrected BF16 autocast layer gate at `T=4096` with short convolution disabled. Output and gradients remained finite, output dtype was BF16, peak allocated memory was `0.441 GiB`, and write/read route gradient norms were `2.10e-5` and `4.65e-6`. The earlier full FSDP smoke used a shadowed backend source tree. The exact-source audit passed the public GDN backward, and a fresh full smoke with clean source synchronization remains pending.
+D streamed projected State history
+
+D commit `43d8c199` replaces the full `[batch, expert, rank, head, key, value]` event-State materialization with projected index-channel snapshots and a second compact transition pass that gathers only selected Top-k full states. The direct BF16 H20 correctness run passed finite output, State, gradients, and metadata, with FP32 reference forward/state error `0` and backward max error `1.16e-10`. At `B=1,T=512,H=8,K=64,V=128,E=16,index_dim=4,read_topk=2`, transition-first fwd+bwd measured `502.96 tok/s`, `1.324 GiB`, and `6.4x` State-history reduction. The formal Triton gate remains false because the transition and backward are still PyTorch. Raw evidence is under `runs/d_exact_streaming_state_history_20261205/`.
+
+S also passed a corrected BF16 autocast layer gate at `T=4096` with short convolution disabled. Output and gradients remained finite, output dtype was BF16, peak allocated memory was `0.441 GiB`, and write/read route gradient norms were `2.10e-5` and `4.65e-6`. The earlier full FSDP smoke used a shadowed backend source tree. The exact-source audit passed the public GDN backward, and the subsequent clean-source 8-GPU smoke passed.
 
 ## Candidate readiness
 
 - G has a formal BF16 baseline and a completed aligned 250M point.
 - M has a formal BF16 chunkwise bring-up and a completed aligned 250M point. Its implementation delegates transitions and backward to official GDN chunkwise code.
-- S has a GPU-native route-key and compact metadata path with an integrated operator-level fwd+bwd measurement of 140,049 tok/s at T=512. Device sort remains in the path, and the result does not establish end-to-end 340M training readiness. The exact-source GDN backend audit passed, while the full FSDP smoke remains to be rerun without stale backend shadowing.
-- B has an official FLA GDN chunkwise transition and backward path with GPU-native compact write/read metadata. Twelve BF16 H20 tests pass, while refresh-loop and global sort fusion remain pending, so B has not entered the 340M training matrix.
-- The integrated GPU-native B recheck passed 12/12 H20 tests. At T=512 it measured `0.434 ms` metadata, `14,317 tok/s` fwd+bwd, and `0.065 GiB` peak allocated memory. The refresh loop and global sort are still outside a fused kernel, so the formal gate remains pending.
-- D has an integrated transition-first reference measurement of 1,084 tok/s at T=512 and a fixed-capacity GPU metadata candidate. The full transition still has no fused Triton implementation.
+- S has a GPU-native route-key and compact metadata path with an integrated operator-level fwd+bwd measurement of 140,049 tok/s at T=512. Its clean-source 8-GPU smoke now passes 50 BF16 optimizer steps with ShortConv enabled. Device sort remains in the path, and formal screening still requires unified backbone/provenance review and held-out Validation CE.
+- B has an official FLA GDN chunkwise transition and backward path with GPU-native compact write/read metadata. The fixed-route full-sequence path passes BF16 correctness and reaches 169,259 tok/s at T=512, while dynamic boundary route generation remains windowed and B has not entered the 340M training matrix.
+- The integrated GPU-native B recheck passed 12/12 H20 tests. The fixed-route full-sequence recheck is recorded separately from the original windowed benchmark, and the formal gate remains pending for dynamic boundary route generation.
+- D has a streamed projected-State transition-first candidate with direct BF16 correctness and a 503 tok/s T=512 benchmark. The full transition and backward still have no fused Triton implementation.
 
 ## Decision status
 
-No final architecture decision is made. The next formal gate is a true BF16 chunkwise/Triton performance path for S, B, or D, followed by aligned validation CE and a decision whether M merits extension. No 1B or 3B run is started in this partial report.
+No final architecture decision is made. S has cleared the full-model smoke gate. The next formal gates are B/D transition-path review, unified S/B/D backbone comparison, aligned held-out Validation CE, and a decision whether any candidate merits extension. No 1B or 3B run is started in this partial report.

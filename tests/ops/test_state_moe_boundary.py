@@ -160,6 +160,30 @@ def test_compact_metadata_is_device_local_and_write_then_read():
     assert event_is_write[read_positions[0, 0, 0]]
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required for the Triton metadata path")
+def test_gpu_native_boundary_metadata_matches_cpu_key_path():
+    write_idx = torch.tensor(
+        [[0, 1, 0, 2, 3, 1, 4], [2, 2, 1, 0, 4, 3, 0]],
+        dtype=torch.int32,
+    )
+    read_idx = torch.tensor(
+        [
+            [[0, 2, 1], [1, 0, 3], [2, 4, 0], [3, 1, 2], [4, 0, 3], [1, 2, 4], [0, 3, 1]],
+            [[2, 0, 4], [2, 1, 0], [1, 3, 2], [0, 2, 4], [4, 1, 0], [3, 0, 2], [0, 4, 1]],
+        ],
+        dtype=torch.int32,
+    )
+    cpu_metadata = _build_compact_events(write_idx, read_idx, num_experts=5)
+    gpu_metadata = _build_compact_events(write_idx.cuda(), read_idx.cuda(), num_experts=5)
+    for cpu_value, gpu_value in zip(cpu_metadata, gpu_metadata):
+        torch.testing.assert_close(cpu_value, gpu_value.cpu())
+    event_tokens, event_is_write, _, _, read_positions = gpu_metadata
+    assert event_tokens.is_cuda
+    assert event_is_write.is_cuda
+    assert read_positions.is_cuda
+    assert read_positions.numel() == read_idx.numel()
+
+
 def test_boundary_future_perturbation_does_not_change_prefix():
     base = _inputs(batch=1, length=12, heads=1, key_dim=4, value_dim=6, experts=4)
     output, _ = state_moe_boundary(

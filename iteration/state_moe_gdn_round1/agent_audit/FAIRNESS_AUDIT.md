@@ -1,6 +1,6 @@
 # G/M/S/B/D 公共公平性审计
 
-审计基于仓库 `37777cee7da0ffa5a4eaa51049d88b30846f1b69`，分支 `research/state_moe_gdn_round1`。
+审计基于仓库 `0bd8c41458f31cb426f4b2b867b6d47f772419c4`，分支 `research/state_moe_gdn_round1`。
 脚本只读取当前层源码和已提交 run 元数据，没有导入模型、启动 GPU 任务或修改算子代码。
 
 ## 结论

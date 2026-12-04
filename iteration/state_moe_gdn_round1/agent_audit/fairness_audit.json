@@ -1,7 +1,7 @@
 {
   "audit": "Round 1 public fairness audit",
   "repository": "/Users/lrj/Documents/Codex/2026-12-03/https-nicedata-woa-com-wego-wemetisweb-2/work/flash-linear-attention",
-  "git_head": "37777cee7da0ffa5a4eaa51049d88b30846f1b69",
+  "git_head": "0bd8c41458f31cb426f4b2b867b6d47f772419c4",
   "git_branch": "research/state_moe_gdn_round1",
   "git_status_clean": false,
   "generated_from": "source files and committed run metadata only",

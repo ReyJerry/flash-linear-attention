@@ -11,6 +11,10 @@ This table tracks formal BF16 training readiness. S/B/D now share an aligned bac
 | D exact projected | transition-first path plus compact metadata integrated; streamed projected State history; D2 Triton transition forward added | Triton compact transition forward with reference backward; selected-state readout | custom recompute backward; fused Triton backward pending | D2 two-chunk BF16 H20 correctness passed; output/state/grad finite; reference gradient max error 7.45e-9 | D2 Triton-forward/reference-backward 685 tok/s at T=512, 1.335 GiB; PyTorch path 521 tok/s; state history reduction 6.4x | not ready for formal training | D | Triton forward gate passed, fused Triton backward gate false | implement and validate fused backward over compact checkpoints |
 | T audit | complete | audit complete | audit complete | H20 causal/race evidence passed | benchmark audit complete | audit only | T | fixed dread_weight race in main | rerun integrated regression |
 
+## Shared aligned backbone gate
+
+S/B/D aligned mode passes the clean-source BF16 H20 layer gate after the shared `StateMoEBackbone` refactor. The gate covers q/k/v projection, ShortConv, FP32 decay/beta, output norm/gate, residual scale, and finite backward gradients. Route operator correctness and formal 340M training remain separate gates.
+
 ## Formal precision rule
 
 Formal model training and benchmark results use BF16 inputs and outputs with FP32 accumulation, gate arithmetic, decay accumulation, and optimizer state where the kernel requires it. FP64 reverse adjoints are retained as a diagnostic experiment record and are excluded from formal readiness.

@@ -15,6 +15,7 @@
 - Created the branch from the fetched official FLA `main` commit.
 - Recorded the three local guidance document SHA-256 values.
 - Added a shared S/B/D backbone contract and passed a clean-source BF16 H20 gate for q/k/v, ShortConv, FP32 decay/beta, output gate/norm, residual scale, and finite gradients. Route operators remain separate gates.
+- The aligned S/B/D full-layer H20 gate passed after fixing head-shared write-gate broadcasting. S/B/D output and gradients were BF16/finite with ShortConv enabled. Raw evidence is under `runs/aligned_layer_gate_h20_20261205/`.
 - Created the public experiment-recording layout without copying training data, weights, or private logs.
 - Implemented compact expert-major write/read event dispatch without a dense State history.
 - Implemented a reverse compact-event Triton backward with partial-buffer reductions instead of cross-value-tile atomics.

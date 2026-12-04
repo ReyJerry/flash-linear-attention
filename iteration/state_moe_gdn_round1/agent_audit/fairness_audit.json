@@ -1,7 +1,7 @@
 {
   "audit": "Round 1 public fairness audit",
   "repository": "/Users/lrj/Documents/Codex/2026-12-03/https-nicedata-woa-com-wego-wemetisweb-2/work/flash-linear-attention",
-  "git_head": "0ba0f8a6314b76fe37e4a3a3f156922c089be805",
+  "git_head": "37777cee7da0ffa5a4eaa51049d88b30846f1b69",
   "git_branch": "research/state_moe_gdn_round1",
   "git_status_clean": false,
   "generated_from": "source files and committed run metadata only",
@@ -78,23 +78,25 @@
     },
     "S": {
       "source_path": "fla/layers/state_moe_static.py",
-      "source_sha256": "7bd775a1db2a0695417f6c7964ad47fa4e7e9a76e8a40d95fa69f30d0ee09cb5",
+      "source_sha256": "7b0c93269086a856b23cdfedf4b64acfad1aebf4a9ebe1b01708594017937fa5",
       "source": {
-        "projection": "q_proj/key_dim, k_proj/key_dim, v_proj/projected_value_dim",
+        "backbone_contract": "shared StateMoEBackbone in aligned mode",
+        "projection": "separate q_proj/key_dim, k_proj/key_dim, v_proj/value_dim",
         "qkv_bias": false,
-        "shortconv": "q=key_dim, k=key_dim, v=projected_value_dim, activation=silu, conv_size=4 default",
-        "decay": "-softplus(a_proj - 4.0), no A_log or dt_bias",
-        "beta": "sigmoid(b_proj) multiplied by continuous selected write_gate",
-        "A_log": "absent",
-        "dt_bias": "absent",
-        "initialization": "q/k/v/a/b/o Xavier uniform with gain 2^-2.5; route tables normal with std=dk^-0.5",
-        "output": "FusedRMSNormGated(swish) plus g_proj when use_gate=True, then o_proj",
-        "residual_scale": "output multiplied by residual_scale, default 1.0",
-        "routing": "independent write/read route keys, write Top-1, read Top-2, E=16",
-        "dims": "H=8, dk=64, dv=128",
+        "shortconv": "shared causal ShortConvolution q/k/v, kernel_size=4 by default",
+        "decay": "shared FP32 -softplus(decay_proj - 4.0)",
+        "beta": "shared FP32 sigmoid(beta_proj - 4.0), with optional continuous write gate",
+        "A_log": "absent in aligned StateMoEBackbone",
+        "dt_bias": "absent in aligned StateMoEBackbone",
+        "initialization": "shared Xavier uniform gain 2^-2.5 for backbone projections and output path",
+        "output": "shared FusedRMSNormGated(swish) plus g_proj when enabled, then o_proj",
+        "residual_scale": "shared explicit residual_scale field",
+        "routing": "independent static write/read tables",
+        "dims": "H/head_dim/value_dim are layer configuration values",
         "checks": {
-          "has_A_log": false,
-          "has_dt_bias": false
+          "shared_backbone": true,
+          "aligned_mode": true,
+          "legacy_exact_ablation": false
         }
       },
       "run_path": "iteration/state_moe_gdn_round1/runs/s_static_clean_340M_bf16_shortconv_r3/summary.json",
@@ -113,23 +115,25 @@
     },
     "B": {
       "source_path": "fla/layers/state_moe_boundary.py",
-      "source_sha256": "67932e1468e5deb8e389c97977d2b588fbc797d21835969fcebbc1c1e439391c",
+      "source_sha256": "bbbb1556e315b067414641c62edb8c5cdcd09732b54ac34eba092861caefdb9a",
       "source": {
-        "projection": "q_proj/key_dim, k_proj/key_dim, v_proj/value_dim",
+        "backbone_contract": "shared StateMoEBackbone in aligned mode",
+        "projection": "separate q_proj/key_dim, k_proj/key_dim, v_proj/value_dim",
         "qkv_bias": false,
-        "shortconv": "q=key_dim, k=key_dim, v=value_dim, activation=silu, conv_size=4 default",
-        "decay": "-softplus(a_proj - 4.0), no A_log or dt_bias",
-        "beta": "sigmoid(b_proj - 4.0)",
-        "A_log": "absent",
-        "dt_bias": "absent",
-        "initialization": "q/k/v/a/b/o Linear layers use module defaults; route_keys/index_proj use module-default normal; gamma_proj weight=0 and bias=inv-softplus(0.25)",
-        "output": "FusedRMSNormGated(swish) plus g_proj when use_gate=True, then o_proj",
-        "residual_scale": "output multiplied by residual_scale, default 1.0",
-        "routing": "boundary index routing, index_dim=4, read Top-2, E=16; write Top-1 is operator convention and is not explicit in the run config",
-        "dims": "H=8, dk=64, dv=128",
+        "shortconv": "shared causal ShortConvolution q/k/v, kernel_size=4 by default",
+        "decay": "shared FP32 -softplus(decay_proj - 4.0)",
+        "beta": "shared FP32 sigmoid(beta_proj - 4.0), with optional continuous write gate",
+        "A_log": "absent in aligned StateMoEBackbone",
+        "dt_bias": "absent in aligned StateMoEBackbone",
+        "initialization": "shared Xavier uniform gain 2^-2.5 for backbone projections and output path",
+        "output": "shared FusedRMSNormGated(swish) plus g_proj when enabled, then o_proj",
+        "residual_scale": "shared explicit residual_scale field",
+        "routing": "boundary index dynamic read routing",
+        "dims": "H/head_dim/value_dim are layer configuration values",
         "checks": {
-          "has_A_log": false,
-          "has_dt_bias": false
+          "shared_backbone": true,
+          "aligned_mode": true,
+          "legacy_exact_ablation": false
         }
       },
       "run_path": "iteration/state_moe_gdn_round1/runs/b_boundary_full_sequence_h20/summary.json",
@@ -148,23 +152,25 @@
     },
     "D": {
       "source_path": "fla/layers/state_moe_exact.py",
-      "source_sha256": "9c5b8386a9374f26d5f2d608154feacb1b8bfc2a6014fa2a20c99de0cd8b4f37",
+      "source_sha256": "6ccfcd964eecdd369542a963b7627683b12894a84e5930a43d0662a2c93860eb",
       "source": {
-        "projection": "qk_proj/2*key_dim combined projection, v_proj/projected_value_dim",
+        "backbone_contract": "shared StateMoEBackbone in aligned mode",
+        "projection": "separate q_proj/key_dim, k_proj/key_dim, v_proj/value_dim",
         "qkv_bias": false,
-        "shortconv": "disabled by default; optional custom depthwise q/k/v convolution",
-        "decay": "-softplus(decay_proj), no A_log or dt_bias",
-        "beta": "sigmoid(beta_proj)",
-        "A_log": "absent",
-        "dt_bias": "absent",
-        "initialization": "qk/v/beta/decay/o/g Xavier uniform; address/index normal with std=dk^-0.5; gamma initialized to 0.1",
-        "output": "LayerNorm(value_dim), optional g_proj with silu, then o_proj",
-        "residual_scale": "no layer-local residual_scale multiplier",
-        "routing": "exact projected state routing, E=16, index_dim=4, read Top-2; one write event per token",
-        "dims": "H=8, dk=64, dv=128",
+        "shortconv": "shared causal ShortConvolution q/k/v, kernel_size=4 by default",
+        "decay": "shared FP32 -softplus(decay_proj - 4.0)",
+        "beta": "shared FP32 sigmoid(beta_proj - 4.0), with optional continuous write gate",
+        "A_log": "absent in aligned StateMoEBackbone",
+        "dt_bias": "absent in aligned StateMoEBackbone",
+        "initialization": "shared Xavier uniform gain 2^-2.5 for backbone projections and output path",
+        "output": "shared FusedRMSNormGated(swish) plus g_proj when enabled, then o_proj",
+        "residual_scale": "shared explicit residual_scale field",
+        "routing": "exact projected-state routing; legacy_exact remains explicit ablation",
+        "dims": "H/head_dim/value_dim are layer configuration values",
         "checks": {
-          "has_A_log": false,
-          "has_dt_bias": false
+          "shared_backbone": true,
+          "aligned_mode": true,
+          "legacy_exact_ablation": true
         }
       },
       "run_path": "iteration/state_moe_gdn_round1/runs/d_exact_streaming_state_history_20261205/raw_results.json",
@@ -184,6 +190,6 @@
   },
   "direct_loss_comparison": {
     "currently_permitted": [],
-    "reason": "No pair has both a uniform backbone contract and independent validation CE recorded in committed evidence."
+    "reason": "S/B/D now pass a shared backbone contract gate, but no candidate pair has aligned training provenance and independent validation CE recorded in committed evidence."
   }
 }

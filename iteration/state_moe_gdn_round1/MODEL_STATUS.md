@@ -1,6 +1,6 @@
 # Round 1 model implementation status
 
-This table tracks formal BF16 training readiness. The existing compact recurrent operator remains a correctness and decode prototype while chunkwise candidates are developed.
+This table tracks formal BF16 training readiness. S/B/D now share an aligned backbone contract gate. The existing compact recurrent operator remains a correctness and decode prototype while chunkwise candidates are developed.
 
 | Model | Code | Triton forward | Triton backward | BF16 correctness | H20 performance | Formal training | Agent | Current blocker | Next step |
 |---|---|---|---|---|---|---|---|---|---|

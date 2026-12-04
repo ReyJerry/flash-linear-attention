@@ -62,5 +62,6 @@
     }
   },
   "scope_note": "Backbone-only contract gate. Candidate route operator correctness and formal training readiness remain separate gates.",
-  "raw_log": "/data/codex-nicedata-jobs/state-moe-backbone-contract-h20-20261205-r1/task-0000.log"
+  "raw_log": "/data/codex-nicedata-jobs/state-moe-backbone-contract-h20-20261205-r1/task-0000.log",
+  "code_sha": "37777cee"
 }

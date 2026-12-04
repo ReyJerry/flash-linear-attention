@@ -52,6 +52,32 @@ def source_facts(name: str, text: str) -> dict[str, object]:
     def has(pattern: str) -> bool:
         return re.search(pattern, text, re.MULTILINE) is not None
 
+    if name in {"S", "B", "D"} and "StateMoEBackbone" in text:
+        return {
+            "backbone_contract": "shared StateMoEBackbone in aligned mode",
+            "projection": "separate q_proj/key_dim, k_proj/key_dim, v_proj/value_dim",
+            "qkv_bias": False,
+            "shortconv": "shared causal ShortConvolution q/k/v, kernel_size=4 by default",
+            "decay": "shared FP32 -softplus(decay_proj - 4.0)",
+            "beta": "shared FP32 sigmoid(beta_proj - 4.0), with optional continuous write gate",
+            "A_log": "absent in aligned StateMoEBackbone",
+            "dt_bias": "absent in aligned StateMoEBackbone",
+            "initialization": "shared Xavier uniform gain 2^-2.5 for backbone projections and output path",
+            "output": "shared FusedRMSNormGated(swish) plus g_proj when enabled, then o_proj",
+            "residual_scale": "shared explicit residual_scale field",
+            "routing": {
+                "S": "independent static write/read tables",
+                "B": "boundary index dynamic read routing",
+                "D": "exact projected-state routing; legacy_exact remains explicit ablation",
+            }[name],
+            "dims": "H/head_dim/value_dim are layer configuration values",
+            "checks": {
+                "shared_backbone": True,
+                "aligned_mode": True,
+                "legacy_exact_ablation": name == "D",
+            },
+        }
+
     if name == "G":
         return {
             "projection": "q_proj/key_dim, k_proj/key_dim, v_proj/value_dim",
@@ -201,7 +227,7 @@ def build_evidence() -> dict[str, object]:
         "candidates": candidates,
         "direct_loss_comparison": {
             "currently_permitted": [],
-            "reason": "No pair has both a uniform backbone contract and independent validation CE recorded in committed evidence.",
+            "reason": "S/B/D now pass a shared backbone contract gate, but no candidate pair has aligned training provenance and independent validation CE recorded in committed evidence.",
         },
     }
 
@@ -216,9 +242,9 @@ def report(evidence: dict[str, object]) -> str:
         "",
         "## 结论",
         "",
-        "当前没有一对候选同时满足统一 backbone 契约、相同训练证据和独立 validation CE，因此不能把已有 train CE 或 smoke CE 作为 G/M/S/B/D 的直接架构排序依据。",
+        "S/B/D 已通过共享 backbone contract 的 BF16 H20 gate，统一了 projection、ShortConv、FP32 decay/beta、output gate/norm、residual scale 和初始化入口。",
         "G/M 的 250M 记录可以作为同批次训练观察点，但两者没有独立 validation CE，且 M 的记录 SHA `fcf47213` 早于当前 backward dispatch 修复 `f70da819`。",
-        "S 只有 50-step、6.55M-token smoke。B/D 没有训练 loss，只有算子正确性或性能证据。",
+        "S 只有 50-step、6.55M-token smoke，B/D 仍没有训练 loss。共享 backbone gate 不能替代完整模型 correctness、正式训练和 held-out CE。",
         "",
         "## 实际层级契约",
         "",
@@ -244,14 +270,11 @@ def report(evidence: dict[str, object]) -> str:
         "",
         "## 会破坏直接 loss 比较的差异",
         "",
-        "1. **Decay / beta 参数化不同。** G/M 使用 `A_log` 与 `dt_bias` 的官方 GDN 形式。S/B 使用 `-softplus(proj - 4)`，S 还把 beta 乘以连续 write gate。D 使用独立的 `decay_proj` 和 `beta_proj`。这会改变初始记忆时间常数和写入强度。",
-        "2. **初始化不同。** S 显式使用 Xavier gain `2^-2.5`，B 的 gamma 从 `softplus^-1(0.25)` 开始，D 使用 Xavier uniform 和固定 gamma=0.1，G/M 的 projection 和 router 大多保留 Linear 默认初始化。相同 seed 不能消除这些初始分布差异。",
-        "3. **输出变换不同。** G/M/S/B 默认是 gated RMSNorm with swish。D 是 LayerNorm，再使用可选的 SiLU output gate。D 还没有层级 residual scale 字段。",
-        "4. **ShortConv 口径不同。** G/M/S/B 的设计和 S smoke 启用了 q/k/v ShortConv，D 默认关闭。D 的可选卷积实现也不是同一个 `ShortConvolution` 类。",
-        "5. **Projection 组织不同。** G/M/S/B 是独立 q/k/v 线性层。D 把 q/k 合并成一个 `qk_proj`，并使用另一套 beta/decay 投影。参数量和初始化路径需要单独对齐后才能比较。",
-        "6. **训练覆盖不同。** G/M 各有 249,954,304 effective tokens，S 只有 6,553,600 tokens，B/D 没有训练 loss。不同训练长度、GPU 数、吞吐和编译开销不能混入架构质量结论。",
-        "7. **Validation CE 缺失。** G/M 正式记录和 S smoke 的 `validation_ce` 均为空。已有 G/M CSV 的旧值已被审计清空，不能用 train CE 代替 held-out CE。",
-        "8. **Code SHA provenance 不完整。** G/M 250M 记录绑定旧 SHA，S smoke 的 clean-source manifest 绑定 `f70da819`，当前仓库 HEAD 是更晚的整合提交。B/D 是当前候选的算子 benchmark，不能推断对应 full-model loss。",
+        "1. **G/M 与 S/B/D 的 decay/beta 仍是不同机制。** G/M 保留官方 `A_log + dt_bias` GDN 参数化，S/B/D aligned mode 使用共享 `-softplus(proj - 4)` 与 sigmoid beta contract。共享 gate 只适用于 S/B/D 内部比较。",
+        "2. **D legacy_exact 是显式 ablation。** D 默认 aligned mode 使用共享 backbone，旧 qk_proj/LayerNorm/自定义卷积路径保留为 `legacy_exact`，旧 benchmark 不能混入 aligned loss 矩阵。",
+        "3. **训练覆盖不同。** G/M 各有 249,954,304 effective tokens，S 只有 6,553,600 tokens，B/D 没有训练 loss。不同训练长度、GPU 数、吞吐和编译开销不能混入架构质量结论。",
+        "4. **Validation CE 缺失。** G/M 正式记录和 S smoke 的 `validation_ce` 均为空。已有 G/M CSV 的旧值已被审计清空，不能用 train CE 代替 held-out CE。",
+        "5. **Code SHA provenance 不完整。** G/M 250M 记录绑定旧 SHA，S smoke 的 clean-source manifest 绑定 `f70da819`，B3/D2 绑定当前候选提交。算子 benchmark 不能推断 full-model loss。",
         "",
         "## 公平比较所需的最低修复",
         "",

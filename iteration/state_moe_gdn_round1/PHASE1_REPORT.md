@@ -19,6 +19,10 @@ The clean-source S run `s-static-clean-340M-bf16-20261204-r3` used code SHA `f70
 
 The first clean-source attempt is retained as an import-environment failure, and the second as a rendezvous cancellation. The successful run explicitly cleared NiceData's pre-set rendezvous variables and used `127.0.0.1`.
 
+## Shared S/B/D backbone contract gate
+
+Commit `37777cee` adds `StateMoEBackbone` and migrates S, B, and D aligned mode to the same q/k/v projection widths, causal ShortConv default, FP32 decay/beta parameterization, gated RMSNorm output path, residual scale field, and Xavier initialization entry. The clean-source H20 gate used `B=2,T=64,H=2,head_dim=16,value_dim=32` with ShortConv enabled. All three candidates produced BF16 q/k/v/output, FP32 decay/beta, and finite gradients. D retains `legacy_exact` as an explicit ablation mode. Route operator correctness and formal training remain separate gates. Raw evidence is under `runs/backbone_contract_h20_20261205/`, and the reproducible source audit is under `agent_audit/FAIRNESS_AUDIT.md`.
+
 ## Current-code H20 candidate gate
 
 The measurements below use NiceData `fla4`, one H20, `B=1,T=512,H=8,K=64,V=128,E=16,read_topk=2`, BF16 inputs and FP32 accumulation. S has both an operator-level GPU-native metadata benchmark and a layer-level measurement. B and D measurements are reported separately because their current paths have different transition organizations.

@@ -78,6 +78,10 @@ B3 dynamic boundary route repair
 
 B3 repaired the batch/expert compact stream ordering and checkpoint backward path exposed by B2. The clean-source CPU gate passed 15 tests with exact output, final state, read weights, and causal boundary metadata. On H20 BF16 at `B=1,T=2048,H=8,K=64,V=128,E=16,refresh=64`, the full sparse read path reached `40,534.75 tok/s` fwd+bwd versus `10,699.40 tok/s` for refresh-window execution, a `3.79x` speedup. Full-sequence boundary checkpoint allocation was `8.71 GiB`, so the dynamic fused-scan formal gate remains pending. Raw records are under `runs/b3_dynamic_boundary_route_h20_t2048/`.
 
+B3 index-only boundary checkpoint optimization
+
+B3 now retains only the projected index channels in the batched boundary metadata used for dynamic routing. The clean-source CPU semantics remained exact across 15 tests. At T=2048 on H20 BF16, full sparse read reached `47,291 tok/s` with `0.721 GiB` allocated and `0.943 GiB` reserved. The prior full-sequence checkpoint allocation was `8.71 GiB`. This materially reduces B's memory blocker, while the dynamic fused-scan formal gate and longer-sequence validation remain pending. Raw records are under `runs/b3_index_checkpoint_h20_20261205/`.
+
 D2 Triton transition-forward gate
 
 D2 adds a Triton compact expert-major transition scan with FP32 state accumulation and selected-state readout. The authoritative two-chunk H20 run `d2-triton-transition-gate-20261205-r8` passed BF16 output, state, metadata, and gradient finiteness. Against the FP32 accumulation reference, the loss difference was `2.16e-7`, with maximum gradient differences below `7.45e-9`. At `T=512`, the Triton-forward/reference-backward path reached `685.04 tok/s` at `1.335 GiB`, compared with `520.98 tok/s` for the PyTorch transition-first path. The Triton transition-forward gate is true. The fused Triton backward gate remains false, so D is not formal-training ready. Raw records are under `runs/d2_triton_transition_h20_20261205/`.

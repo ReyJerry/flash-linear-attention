@@ -1,0 +1,18 @@
+run_id: backbone_contract_h20_20261205
+candidates: [S, B, D]
+model_id: 2102819
+org_id: 0
+device: NVIDIA H20 sm90
+dtype: bfloat16
+accumulation: float32
+batch: 2
+length: 64
+hidden_size: 128
+heads: 2
+head_dim: 16
+value_dim: 32
+shortconv: true
+conv_size: 4
+route_operator: excluded_from_this_gate
+formal_training: false
+job_id: state-moe-backbone-contract-h20-20261205-r1

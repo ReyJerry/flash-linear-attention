@@ -1,0 +1,66 @@
+{
+  "run_id": "backbone_contract_h20_20261205",
+  "candidate_group": [
+    "S",
+    "B",
+    "D"
+  ],
+  "status": "passed_shared_backbone_contract_gate",
+  "nice_data_job_id": "state-moe-backbone-contract-h20-20261205-r1",
+  "model_id": 2102819,
+  "org_id": 0,
+  "device": "NVIDIA H20 sm90",
+  "source_root": "/workspace/flash-linear-attention-clean",
+  "precision": "BF16 activations with FP32 decay/beta and accumulation",
+  "shape": {
+    "batch": 2,
+    "length": 64,
+    "hidden_size": 128,
+    "heads": 2,
+    "head_dim": 16,
+    "value_dim": 32
+  },
+  "shortconv": true,
+  "contract": [
+    "separate q/k/v projection",
+    "causal ShortConv kernel 4",
+    "FP32 decay and beta",
+    "FusedRMSNormGated output path",
+    "residual scale field",
+    "common Xavier gain 2^-2.5 projection initialization"
+  ],
+  "results": {
+    "S": {
+      "q_dtype": "torch.bfloat16",
+      "k_dtype": "torch.bfloat16",
+      "v_dtype": "torch.bfloat16",
+      "decay_dtype": "torch.float32",
+      "beta_dtype": "torch.float32",
+      "out_dtype": "torch.bfloat16",
+      "finite_grads": true,
+      "loss": 0.12952902913093567
+    },
+    "B": {
+      "q_dtype": "torch.bfloat16",
+      "k_dtype": "torch.bfloat16",
+      "v_dtype": "torch.bfloat16",
+      "decay_dtype": "torch.float32",
+      "beta_dtype": "torch.float32",
+      "out_dtype": "torch.bfloat16",
+      "finite_grads": true,
+      "loss": 0.12967677414417267
+    },
+    "D": {
+      "q_dtype": "torch.bfloat16",
+      "k_dtype": "torch.bfloat16",
+      "v_dtype": "torch.bfloat16",
+      "decay_dtype": "torch.float32",
+      "beta_dtype": "torch.float32",
+      "out_dtype": "torch.bfloat16",
+      "finite_grads": true,
+      "loss": 0.12938502430915833
+    }
+  },
+  "scope_note": "Backbone-only contract gate. Candidate route operator correctness and formal training readiness remain separate gates.",
+  "raw_log": "/data/codex-nicedata-jobs/state-moe-backbone-contract-h20-20261205-r1/task-0000.log"
+}

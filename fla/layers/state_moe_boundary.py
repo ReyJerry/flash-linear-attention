@@ -12,13 +12,12 @@ import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from einops import rearrange
 
-from fla.modules import FusedRMSNormGated, RMSNorm, ShortConvolution
+from fla.layers.state_moe_backbone import StateMoEBackbone
 from fla.ops.state_moe.boundary import state_moe_boundary
 
 
-class StateMoEBoundary(nn.Module):
+class StateMoEBoundary(StateMoEBackbone):
     """State MoE using boundary-index token-level dynamic read routing.
 
     ``refresh_interval`` controls when the low-dimensional state index is
@@ -43,7 +42,6 @@ class StateMoEBoundary(nn.Module):
         residual_scale: float = 1.0,
         **kwargs,
     ) -> None:
-        super().__init__()
         if kwargs:
             raise TypeError(f"Unexpected StateMoEBoundary arguments: {sorted(kwargs)}")
         if not 1 <= read_topk <= num_experts:
@@ -53,42 +51,33 @@ class StateMoEBoundary(nn.Module):
         if refresh_interval < 1 or kernel_tile_size < 1:
             raise ValueError("refresh_interval and kernel_tile_size must be positive.")
 
-        self.hidden_size = hidden_size
-        self.head_dim = head_dim
-        self.num_heads = num_heads
+        super().__init__(
+            hidden_size=hidden_size,
+            head_dim=head_dim,
+            num_heads=num_heads,
+            value_dim=head_dim * 2,
+            use_gate=use_gate,
+            use_short_conv=use_short_conv,
+            conv_size=conv_size,
+            norm_eps=norm_eps,
+            residual_scale=residual_scale,
+        )
         self.num_experts = num_experts
         self.read_topk = read_topk
         self.index_dim = index_dim
         self.refresh_interval = refresh_interval
         self.kernel_tile_size = kernel_tile_size
-        self.residual_scale = residual_scale
-        self.key_dim = num_heads * head_dim
-        self.head_v_dim = head_dim * 2
-        self.value_dim = num_heads * self.head_v_dim
-        self.use_gate = use_gate
-        self.use_short_conv = use_short_conv
-
-        self.q_proj = nn.Linear(hidden_size, self.key_dim, bias=False)
-        self.k_proj = nn.Linear(hidden_size, self.key_dim, bias=False)
-        self.v_proj = nn.Linear(hidden_size, self.value_dim, bias=False)
-        self.a_proj = nn.Linear(hidden_size, num_heads, bias=False)
-        self.b_proj = nn.Linear(hidden_size, num_heads, bias=False)
-        self.route_keys = nn.Parameter(torch.randn(num_experts, head_dim) * head_dim**-0.5)
-        self.index_proj = nn.Parameter(torch.randn(head_dim, index_dim) * head_dim**-0.5)
+        self.route_keys = nn.Parameter(torch.empty(num_experts, head_dim))
+        self.index_proj = nn.Parameter(torch.empty(head_dim, index_dim))
         self.gamma_proj = nn.Linear(hidden_size, num_heads, bias=True)
+        self.reset_parameters()
+
+    def reset_parameters(self) -> None:
+        self.reset_backbone_parameters()
+        nn.init.normal_(self.route_keys, mean=0.0, std=self.head_dim**-0.5)
+        nn.init.normal_(self.index_proj, mean=0.0, std=self.head_dim**-0.5)
         nn.init.zeros_(self.gamma_proj.weight)
         nn.init.constant_(self.gamma_proj.bias, math.log(math.expm1(0.25)))
-
-        if use_short_conv:
-            self.q_conv1d = ShortConvolution(hidden_size=self.key_dim, kernel_size=conv_size, bias=False, activation="silu")
-            self.k_conv1d = ShortConvolution(hidden_size=self.key_dim, kernel_size=conv_size, bias=False, activation="silu")
-            self.v_conv1d = ShortConvolution(hidden_size=self.value_dim, kernel_size=conv_size, bias=False, activation="silu")
-        if use_gate:
-            self.g_proj = nn.Linear(hidden_size, self.value_dim, bias=False)
-            self.o_norm = FusedRMSNormGated(hidden_size=self.head_v_dim, eps=norm_eps, activation="swish")
-        else:
-            self.o_norm = RMSNorm(hidden_size=self.head_v_dim, eps=norm_eps, dtype=torch.float32)
-        self.o_proj = nn.Linear(self.value_dim, hidden_size, bias=False)
 
     def forward(self, hidden_states: torch.Tensor, use_cache: bool = False, **kwargs):
         if use_cache or kwargs.get("past_key_values") is not None:
@@ -96,21 +85,14 @@ class StateMoEBoundary(nn.Module):
         if hidden_states.ndim != 3:
             raise ValueError("hidden_states must have shape [B, T, hidden_size].")
 
-        if self.use_short_conv:
-            q, _ = self.q_conv1d(self.q_proj(hidden_states))
-            k, _ = self.k_conv1d(self.k_proj(hidden_states))
-            v, _ = self.v_conv1d(self.v_proj(hidden_states))
-        else:
-            q = F.silu(self.q_proj(hidden_states))
-            k = F.silu(self.k_proj(hidden_states))
-            v = F.silu(self.v_proj(hidden_states))
-        q = F.normalize(rearrange(q, "b t (h d) -> b t h d", h=self.num_heads), p=2, dim=-1)
-        k = F.normalize(rearrange(k, "b t (h d) -> b t h d", h=self.num_heads), p=2, dim=-1)
-        v = rearrange(v, "b t (h d) -> b t h d", h=self.num_heads)
-        route_keys = F.normalize(self.route_keys, p=2, dim=-1)
-        gamma = F.softplus(self.gamma_proj(hidden_states))
-        log_decay = -F.softplus(self.a_proj(hidden_states) - 4.0)
-        beta = (self.b_proj(hidden_states) - 4.0).sigmoid()
+        q, k, v = self.project_qkv(hidden_states)
+        route_keys = F.normalize(self.route_keys.float(), p=2, dim=-1)
+        write_logits = torch.einsum('bthk,ek->bthe', k.float(), route_keys).mean(dim=2)
+        write_idx = write_logits.argmax(dim=-1)
+        write_selected = write_logits.gather(-1, write_idx.unsqueeze(-1)).squeeze(-1)
+        write_gate = torch.sigmoid(write_selected)
+        log_decay, beta = self.compute_decay_beta(hidden_states, write_gate=write_gate)
+        gamma = F.softplus(self.gamma_proj(hidden_states).float())
 
         o, _ = state_moe_boundary(
             q,
@@ -121,18 +103,13 @@ class StateMoEBoundary(nn.Module):
             route_keys,
             index_proj=self.index_proj,
             gamma=gamma,
+            write_idx=write_idx,
             refresh_interval=self.refresh_interval,
             kernel_tile_size=self.kernel_tile_size,
             read_topk=self.read_topk,
             scale=self.head_dim**-0.5,
         )
-        if self.use_gate:
-            output_gate = rearrange(self.g_proj(hidden_states), "... (h d) -> ... h d", h=self.num_heads, d=self.head_v_dim)
-            o = self.o_norm(o, output_gate)
-        else:
-            o = self.o_norm(o)
-        output = self.o_proj(rearrange(o, "b t h d -> b t (h d)")) * self.residual_scale
-        return output, None, kwargs.get("past_key_values")
+        return self.apply_output(o, hidden_states), None, kwargs.get("past_key_values")
 
 
 __all__ = ["StateMoEBoundary"]

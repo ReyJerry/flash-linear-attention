@@ -13,6 +13,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from fla.layers.state_moe_backbone import StateMoEBackbone
 from fla.ops.state_moe.exact import ExactRouteMetadata, exact_projected_state_routing
 
 
@@ -30,12 +31,13 @@ class _CausalDepthwiseConv1d(nn.Module):
         return self.conv(x).transpose(1, 2)
 
 
-class ExactProjectedStateRouting(nn.Module):
+class ExactProjectedStateRouting(StateMoEBackbone):
     """Shared-projection layer for exact current-state routing.
 
-    The layer has one combined q/k projection, one value projection and one
-    address/index bank.  Expert states are dynamic per sequence and are not
-    expert-specific projection parameters.
+    The aligned mode uses the shared S/B projection and output contract.  The
+    previous combined-qk/LayerNorm/no-convolution implementation remains
+    available only as ``ablation_mode='legacy_exact'`` so old measurements
+    stay reproducible without entering the aligned comparison.
 
     Args:
         hidden_size (int, Optional):
@@ -70,63 +72,112 @@ class ExactProjectedStateRouting(nn.Module):
         read_topk: int = 2,
         index_dim: int = 4,
         chunk_size: int = 64,
-        use_short_conv: bool = False,
+        use_short_conv: bool = True,
         conv_size: int = 4,
         norm_eps: float = 1e-5,
         use_output_gate: bool = True,
+        residual_scale: float = 1.0,
+        ablation_mode: str = 'aligned',
     ) -> None:
-        super().__init__()
+        if ablation_mode not in ('aligned', 'legacy_exact'):
+            raise ValueError("ablation_mode must be 'aligned' or 'legacy_exact'.")
         if hidden_size <= 0 or num_heads <= 0 or head_dim <= 0 or value_dim <= 0:
             raise ValueError('hidden_size, num_heads, head_dim, and value_dim must be positive')
         if read_topk < 1 or read_topk > num_experts:
             raise ValueError(f'read_topk must be in [1, num_experts={num_experts}]')
         if index_dim < 1 or index_dim > value_dim:
             raise ValueError(f'index_dim must be in [1, value_dim={value_dim}]')
-        self.hidden_size = hidden_size
-        self.num_heads = num_heads
-        self.head_dim = head_dim
-        self.value_dim = value_dim
+        self.ablation_mode = ablation_mode
         self.num_experts = num_experts
         self.read_topk = read_topk
         self.index_dim = index_dim
         self.chunk_size = chunk_size
+        self.use_output_gate = use_output_gate
+        if ablation_mode == 'legacy_exact':
+            self._init_legacy(
+                hidden_size,
+                num_heads,
+                head_dim,
+                value_dim,
+                index_dim,
+                norm_eps,
+                use_output_gate,
+                use_short_conv,
+                conv_size,
+            )
+            self.residual_scale = float(residual_scale)
+            return
+
+        super().__init__(
+            hidden_size=hidden_size,
+            head_dim=head_dim,
+            num_heads=num_heads,
+            value_dim=value_dim,
+            use_gate=use_output_gate,
+            use_short_conv=use_short_conv,
+            conv_size=conv_size,
+            norm_eps=norm_eps,
+            residual_scale=residual_scale,
+        )
+        self.index_proj = nn.Parameter(torch.empty(head_dim, index_dim))
+        self.address = nn.Parameter(torch.empty(num_experts, head_dim))
+        self.gamma = nn.Parameter(torch.full((num_heads,), 0.1))
+        self.reset_parameters()
+
+    def _init_legacy(
+        self,
+        hidden_size: int,
+        num_heads: int,
+        head_dim: int,
+        value_dim: int,
+        index_dim: int,
+        norm_eps: float,
+        use_output_gate: bool,
+        use_short_conv: bool,
+        conv_size: int,
+    ) -> None:
+        """Build the pre-contract D path for explicit ablation runs."""
+        nn.Module.__init__(self)
+        self.hidden_size = hidden_size
+        self.num_heads = num_heads
+        self.head_dim = head_dim
+        self.value_dim = value_dim
         self.key_dim = num_heads * head_dim
         self.projected_value_dim = num_heads * value_dim
-        self.use_output_gate = use_output_gate
-
+        self.use_short_conv = use_short_conv
+        self.use_gate = use_output_gate
+        self.conv_size = conv_size
+        self.index_proj = nn.Parameter(torch.empty(head_dim, index_dim))
+        self.address = nn.Parameter(torch.empty(self.num_experts, head_dim))
+        self.gamma = nn.Parameter(torch.full((num_heads,), 0.1))
         self.qk_proj = nn.Linear(hidden_size, 2 * self.key_dim, bias=False)
         self.v_proj = nn.Linear(hidden_size, self.projected_value_dim, bias=False)
         self.beta_proj = nn.Linear(hidden_size, num_heads, bias=False)
         self.decay_proj = nn.Linear(hidden_size, num_heads, bias=False)
-        self.index_proj = nn.Parameter(torch.empty(head_dim, index_dim))
-        self.address = nn.Parameter(torch.empty(num_experts, head_dim))
-        self.gamma = nn.Parameter(torch.full((num_heads,), 0.1))
         self.o_norm = nn.LayerNorm(value_dim, eps=norm_eps)
         self.o_proj = nn.Linear(self.projected_value_dim, hidden_size, bias=False)
-        if use_output_gate:
-            self.g_proj = nn.Linear(hidden_size, self.projected_value_dim, bias=False)
-        else:
-            self.g_proj = None
-
-        if use_short_conv:
-            self.q_conv = _CausalDepthwiseConv1d(self.key_dim, conv_size)
-            self.k_conv = _CausalDepthwiseConv1d(self.key_dim, conv_size)
-            self.v_conv = _CausalDepthwiseConv1d(self.projected_value_dim, conv_size)
-        else:
-            self.q_conv = None
-            self.k_conv = None
-            self.v_conv = None
-
-        self.reset_parameters()
+        self.g_proj = nn.Linear(hidden_size, self.projected_value_dim, bias=False) if use_output_gate else None
+        self.q_conv = _CausalDepthwiseConv1d(self.key_dim, conv_size) if use_short_conv else None
+        self.k_conv = _CausalDepthwiseConv1d(self.key_dim, conv_size) if use_short_conv else None
+        self.v_conv = _CausalDepthwiseConv1d(self.projected_value_dim, conv_size) if use_short_conv else None
+        self._reset_legacy_parameters()
 
     def reset_parameters(self) -> None:
+        if self.ablation_mode == 'legacy_exact':
+            self._reset_legacy_parameters()
+            return
+        self.reset_backbone_parameters()
+        nn.init.normal_(self.index_proj, std=self.head_dim**-0.5)
+        nn.init.normal_(self.address, std=self.head_dim**-0.5)
+
+    def _reset_legacy_parameters(self) -> None:
         nn.init.normal_(self.index_proj, std=self.head_dim**-0.5)
         nn.init.normal_(self.address, std=self.head_dim**-0.5)
         for module in (self.qk_proj, self.v_proj, self.beta_proj, self.decay_proj, self.o_proj, self.g_proj):
             if module is not None:
                 nn.init.xavier_uniform_(module.weight)
 
-    def _project(self, hidden_states: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def _project_legacy(self, hidden_states: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         q, k = self.qk_proj(hidden_states).chunk(2, dim=-1)
         v = self.v_proj(hidden_states)
         if self.q_conv is not None:
@@ -151,9 +202,13 @@ class ExactProjectedStateRouting(nn.Module):
 
         if hidden_states.ndim != 3 or hidden_states.shape[-1] != self.hidden_size:
             raise ValueError(f'hidden_states must have shape [B, T, {self.hidden_size}]')
-        q, k, v = self._project(hidden_states)
-        beta = torch.sigmoid(self.beta_proj(hidden_states))
-        log_decay = -F.softplus(self.decay_proj(hidden_states))
+        if self.ablation_mode == 'legacy_exact':
+            q, k, v = self._project_legacy(hidden_states)
+            beta = torch.sigmoid(self.beta_proj(hidden_states))
+            log_decay = -F.softplus(self.decay_proj(hidden_states))
+        else:
+            q, k, v = self.project_qkv(hidden_states)
+            log_decay, beta = self.compute_decay_beta(hidden_states)
         output, final_state, metadata = exact_projected_state_routing(
             q,
             k,
@@ -173,11 +228,15 @@ class ExactProjectedStateRouting(nn.Module):
             return_metadata=return_metadata,
         )
 
-        output = self.o_norm(output.reshape(-1, self.value_dim)).reshape_as(output)
-        if self.g_proj is not None:
-            gate = self.g_proj(hidden_states).reshape_as(output)
-            output = output * F.silu(gate)
-        output = self.o_proj(output.reshape(hidden_states.shape[0], hidden_states.shape[1], -1))
+        if self.ablation_mode == 'legacy_exact':
+            output = self.o_norm(output.reshape(-1, self.value_dim)).reshape_as(output)
+            if self.g_proj is not None:
+                gate = self.g_proj(hidden_states).reshape_as(output)
+                output = output * F.silu(gate)
+            output = self.o_proj(output.reshape(hidden_states.shape[0], hidden_states.shape[1], -1))
+        else:
+            output = self.apply_output(output, hidden_states)
+        output = output * self.residual_scale if self.ablation_mode == 'legacy_exact' else output
         if return_metadata:
             return output, final_state, metadata
         if return_state:

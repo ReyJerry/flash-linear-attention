@@ -34,6 +34,42 @@ def test_state_moe_mom_reference_write_then_read_and_budget():
     assert torch.isfinite(final_state).all()
 
 
+def test_compact_metadata_is_stable_and_keeps_empty_stream_slots():
+    write_idx = torch.tensor([[0, 1, 0, 2]], dtype=torch.int32)
+    read_idx = torch.tensor(
+        [[[0, 2], [1, 0], [2, 1], [1, 2]]],
+        dtype=torch.int32,
+    )
+    event_tokens, event_is_write, streams, cu_seqlens, read_positions = _build_compact_events(
+        write_idx,
+        read_idx,
+        num_experts=5,
+    )
+
+    # The stream table is fixed [batch, expert], even for experts with no
+    # event.  A write/read collision has one event, ordered as write-first.
+    assert streams.tolist() == [0, 1, 2, 3, 4]
+    assert cu_seqlens.tolist() == [0, 3, 6, 9, 9, 9]
+    assert event_tokens.tolist() == [0, 1, 2, 1, 2, 3, 0, 2, 3]
+    assert event_is_write.tolist() == [True, False, True, True, False, False, False, False, True]
+    assert read_positions.tolist() == [0, 6, 3, 1, 7, 4, 5, 8]
+
+
+def test_compact_metadata_has_no_dense_expert_axis():
+    write_idx = torch.tensor([[0, 1, 2, 3, 0]], dtype=torch.int32)
+    read_idx = torch.tensor(
+        [[[1, 2], [2, 3], [3, 0], [0, 1], [1, 2]]],
+        dtype=torch.int32,
+    )
+    event_tokens, _, _, _, read_positions = _build_compact_events(
+        write_idx,
+        read_idx,
+        num_experts=32,
+    )
+    assert event_tokens.numel() <= write_idx.numel() * 3
+    assert read_positions.numel() == write_idx.numel() * 2
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA is required for the chunkwise implementation.')
 def test_state_moe_mom_bf16_matches_reference():
     torch.manual_seed(11)
@@ -88,3 +124,43 @@ def test_state_moe_mom_bf16_gradients_match_reference():
 
     assert actual_inputs[5].grad is not None
     assert actual_inputs[5].grad.abs().sum() > 0
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA is required for the chunkwise implementation.')
+def test_state_moe_mom_bf16_real_tile_shape_is_causal():
+    torch.manual_seed(23)
+    device = torch.device('cuda')
+    B, T, H, K, V, E, Kr = 1, 65, 2, 64, 128, 4, 2
+    q = torch.randn(B, T, H, K, device=device, dtype=torch.bfloat16, requires_grad=True)
+    k = torch.randn_like(q, requires_grad=True)
+    v = torch.randn(B, T, H, V, device=device, dtype=torch.bfloat16, requires_grad=True)
+    g = (-0.08 * torch.rand(B, T, H, device=device, dtype=torch.float32)).requires_grad_()
+    beta = torch.sigmoid(torch.randn(B, T, H, device=device, dtype=torch.float32)).requires_grad_()
+    write_idx, read_idx, read_weight = _routes(B, T, E, Kr, device)
+    read_weight = read_weight.requires_grad_()
+
+    output, final_state = chunk_state_moe_mom(
+        q, k, v, g, beta, write_idx, read_idx, read_weight,
+        num_experts=E, output_final_state=True, chunk_size=64,
+    )
+    assert output.shape == (B, T, H, V)
+    assert final_state.shape == (B, H, E, K, V)
+    assert torch.isfinite(output.float()).all()
+    assert torch.isfinite(final_state.float()).all()
+
+    changed_q = q.detach().clone()
+    changed_k = k.detach().clone()
+    changed_v = v.detach().clone()
+    changed_q[:, 32:] += 3
+    changed_k[:, 32:] -= 2
+    changed_v[:, 32:] *= -4
+    changed_output, _ = chunk_state_moe_mom(
+        changed_q, changed_k, changed_v, g.detach(), beta.detach(),
+        write_idx, read_idx, read_weight.detach(), num_experts=E, chunk_size=64,
+    )
+    torch.testing.assert_close(output[:, :32].float(), changed_output[:, :32].float(), atol=8e-2, rtol=8e-2)
+
+    output.float().square().mean().backward()
+    for tensor in (q, k, v, g, beta, read_weight):
+        assert tensor.grad is not None
+        assert torch.isfinite(tensor.grad.float()).all()

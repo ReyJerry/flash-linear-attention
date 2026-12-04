@@ -1,0 +1,4 @@
+variant,length,dtype,cold_seconds,median_seconds,tokens_per_second,peak_allocated_gib,peak_reserved_gib
+compact_forward,1024,torch.bfloat16,0.749398,0.000993,1030844.80,0.0313,0.0430
+compact_forward,2048,torch.bfloat16,0.001624,0.001523,1344523.68,0.0587,0.0742
+compact_forward,4096,torch.bfloat16,0.013027,0.002657,1541435.10,0.1136,0.1367

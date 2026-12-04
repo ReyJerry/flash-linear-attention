@@ -1,0 +1,4 @@
+variant,length,median_seconds,tokens_per_second,peak_allocated_gib,peak_reserved_gib
+compact_fwdbwd_fp64,512,0.002068,247624.36,0.0384,0.0430
+compact_fwdbwd_fp64,1024,0.003330,307479.45,0.0728,0.0938
+compact_fwdbwd_fp64,2048,0.006227,328888.21,0.1418,0.1562

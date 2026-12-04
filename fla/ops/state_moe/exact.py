@@ -33,6 +33,68 @@ from typing import Any
 import torch
 import torch.nn.functional as F
 
+try:
+    import triton
+    import triton.language as tl
+except ImportError:  # pragma: no cover - exercised only in CPU-only installs
+    triton = None
+    tl = None
+
+
+_TRITON_METADATA_MAX_CHUNK = 256
+
+
+if triton is not None:
+
+    @triton.jit
+    def _compact_write_metadata_kernel(
+        write_expert_ptr,
+        event_tokens_ptr,
+        event_mask_ptr,
+        rank_by_token_ptr,
+        length,
+        experts,
+        BLOCK_C: tl.constexpr,
+    ):
+        """Build one stable expert-major write layout per batch in one launch.
+
+        A program owns one ``(batch, expert)`` pair.  It scans the fixed-size
+        time tile once, writes the per-token rank for that expert, and uses a
+        bounded ``BLOCK_C x BLOCK_C`` compare to place real tokens into the
+        compact fixed-capacity row.  No dense one-hot tensor or Python loop is
+        needed.  The output capacity remains the original chunk length, so
+        padded rows are represented by ``event_mask``.
+        """
+
+        pid = tl.program_id(0).to(tl.int64)
+        batch_id = pid // experts
+        expert_id = pid - batch_id * experts
+        token_offsets = tl.arange(0, BLOCK_C)
+        token_valid = token_offsets < length
+        expert_values = tl.load(
+            write_expert_ptr + batch_id * length + token_offsets,
+            mask=token_valid,
+            other=-1,
+        )
+        is_match = token_valid & (expert_values == expert_id)
+        match_i32 = is_match.to(tl.int32)
+        rank = tl.cumsum(match_i32, axis=0) - 1
+
+        rank_ptr = rank_by_token_ptr + (batch_id * length + token_offsets) * experts + expert_id
+        # The rank table stores the latest causal rank for every expert.  A
+        # non-writing token therefore keeps the previous rank for that
+        # expert, which is what exact readout needs for its causal gather.
+        tl.store(rank_ptr, rank, mask=token_valid)
+
+        rank_offsets = tl.arange(0, BLOCK_C)
+        rank_matches = is_match[None, :] & (rank[None, :] == rank_offsets[:, None])
+        event_tokens = tl.sum(tl.where(rank_matches, token_offsets[None, :], 0), axis=1)
+        event_count = tl.sum(match_i32, axis=0)
+        event_valid = rank_offsets < event_count
+        event_base = (batch_id * experts + expert_id) * length
+        tl.store(event_tokens_ptr + event_base + rank_offsets, event_tokens, mask=rank_offsets < length)
+        tl.store(event_mask_ptr + event_base + rank_offsets, event_valid, mask=rank_offsets < length)
+
 
 @dataclass(frozen=True)
 class ExactRouteMetadata:
@@ -312,7 +374,7 @@ def _gather_compact_events(x: torch.Tensor, event_tokens: torch.Tensor) -> torch
     return flat_x.index_select(0, flat_index).reshape(*event_tokens.shape, *x.shape[2:])
 
 
-def _build_chunk_write_layout(
+def _build_chunk_write_layout_reference(
     write_expert: torch.Tensor,
     experts: int,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -331,12 +393,56 @@ def _build_chunk_write_layout(
     batch_index = torch.arange(batch, device=write_expert.device, dtype=torch.long)[:, None]
     batch_index = batch_index.expand_as(write_expert)
     flat_slot = ((batch_index * experts + write_expert) * length + rank.to(torch.long)).reshape(-1)
-    event_tokens = torch.zeros(batch * experts * length, device=write_expert.device, dtype=torch.long)
-    token_index = torch.arange(length, device=write_expert.device, dtype=torch.long).expand(batch, length)
+    event_tokens = torch.zeros(batch * experts * length, device=write_expert.device, dtype=torch.int32)
+    token_index = torch.arange(length, device=write_expert.device, dtype=torch.int32).expand(batch, length)
     event_tokens.scatter_(0, flat_slot, token_index.reshape(-1))
     event_tokens = event_tokens.reshape(batch, experts, length)
-    event_mask = torch.arange(length, device=write_expert.device, dtype=torch.long)[None, None, :] < counts[..., None]
+    event_mask = torch.arange(length, device=write_expert.device, dtype=torch.int32)[None, None, :] < counts[..., None]
     return event_tokens, event_mask, one_hot.cumsum(dim=1).to(torch.int32) - 1
+
+
+def _next_power_of_two(value: int) -> int:
+    return 1 << (value - 1).bit_length()
+
+
+def _build_chunk_write_layout(
+    write_expert: torch.Tensor,
+    experts: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Build compact write metadata on GPU without a dense one-hot temporary.
+
+    The Triton path is intentionally limited to bounded fixed-capacity chunks.
+    It is a metadata increment only.  The transition and exact readout still
+    use the existing checkpointed reference path until their own formal gates
+    are implemented.  CPU, unsupported chunk sizes and missing Triton retain
+    the deterministic reference implementation.
+    """
+
+    if (
+        triton is None
+        or not write_expert.is_cuda
+        or write_expert.ndim != 2
+        or write_expert.shape[1] > _TRITON_METADATA_MAX_CHUNK
+        or experts < 1
+    ):
+        return _build_chunk_write_layout_reference(write_expert, experts)
+
+    batch, length = write_expert.shape
+    block_c = _next_power_of_two(length)
+    event_tokens = torch.empty((batch, experts, length), device=write_expert.device, dtype=torch.int32)
+    event_mask = torch.empty((batch, experts, length), device=write_expert.device, dtype=torch.bool)
+    rank_by_token = torch.empty((batch, length, experts), device=write_expert.device, dtype=torch.int32)
+    _compact_write_metadata_kernel[(batch * experts,)](
+        write_expert,
+        event_tokens,
+        event_mask,
+        rank_by_token,
+        length,
+        experts,
+        BLOCK_C=block_c,
+        num_warps=4 if block_c <= 64 else 8,
+    )
+    return event_tokens, event_mask, rank_by_token
 
 
 def _run_transition_first_chunk(
@@ -816,6 +922,26 @@ def benchmark_exact_projected_state_routing(
     address = torch.randn(experts, key_dim, device=device, dtype=dtype, requires_grad=backward)
     index_proj = torch.randn(key_dim, index_dim, device=device, dtype=dtype, requires_grad=backward)
     gamma = torch.full((heads,), 0.1, device=device, dtype=dtype, requires_grad=backward)
+    metadata_write_expert = torch.randint(experts, (batch, length), device=device, dtype=torch.int64)
+
+    def measure_metadata(builder) -> float:
+        elapsed = []
+        for _ in range(max(1, warmup)):
+            builder(metadata_write_expert, experts)
+        torch.cuda.synchronize()
+        for _ in range(repeats):
+            start = torch.cuda.Event(enable_timing=True)
+            end = torch.cuda.Event(enable_timing=True)
+            start.record()
+            builder(metadata_write_expert, experts)
+            end.record()
+            end.synchronize()
+            elapsed.append(start.elapsed_time(end))
+        return statistics.median(elapsed)
+
+    metadata_ms = measure_metadata(_build_chunk_write_layout)
+    metadata_reference_ms = measure_metadata(_build_chunk_write_layout_reference)
+    metadata_bytes = batch * experts * length * (4 + 1) + batch * length * experts * 4
 
     def step():
         output, final_state, _ = exact_projected_state_routing(
@@ -876,6 +1002,11 @@ def benchmark_exact_projected_state_routing(
         'backward': int(backward),
         'transition_first': 1,
         'triton_formal_gate': 0,
+        'metadata_backend': 'triton_fixed_capacity' if triton is not None else 'torch_reference',
+        'metadata_median_ms': metadata_ms,
+        'metadata_reference_median_ms': metadata_reference_ms,
+        'metadata_speedup_vs_reference': metadata_reference_ms / metadata_ms,
+        'metadata_output_bytes': metadata_bytes,
         'cold_seconds': cold_seconds,
         'median_seconds': median_seconds,
         'tokens_per_second': batch * length / median_seconds,

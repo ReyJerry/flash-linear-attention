@@ -1,0 +1,29 @@
+{
+  "run_id": "gm_validation_ce_20261205",
+  "job_id": "gm-validation-ce-20261205-r1",
+  "device": "NVIDIA H20",
+  "dtype": "bfloat16",
+  "context": 4096,
+  "samples": 8,
+  "valid_tokens": 32768,
+  "validation_source_sha": "current_clean_fla_source",
+  "records": [
+    {
+      "variant": "G",
+      "model_name": "gdn_340M_control",
+      "train_code_sha": "f45015b7",
+      "checkpoint": "/mnt/cephfs/akseli/state_moe_round1_training/outputs/gdn_340M_250M_formal_16gpu/final-model-ckpt.pth",
+      "validation_ce": 3.3982165157794952,
+      "ppl": 29.91070717460665
+    },
+    {
+      "variant": "M",
+      "model_name": "state_moe_mom_340M",
+      "train_code_sha": "fcf47213",
+      "checkpoint": "/mnt/cephfs/akseli/state_moe_round1_training/outputs/mom_340M_250M_formal_16gpu/final-model-ckpt.pth",
+      "validation_ce": 3.4793387055397034,
+      "ppl": 32.438263737394436
+    }
+  ],
+  "scope_note": "Independent validation of historical 250M checkpoints using current clean FLA import path. Training SHA and validation source SHA are recorded separately."
+}

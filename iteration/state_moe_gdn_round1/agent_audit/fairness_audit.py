@@ -30,8 +30,8 @@ SOURCES = {
 RUNS = {
     "G": "iteration/state_moe_gdn_round1/runs/gdn_340_250M_formal_16gpu/summary.json",
     "M": "iteration/state_moe_gdn_round1/runs/mom_340_250M_formal_16gpu/summary.json",
-    "S": "iteration/state_moe_gdn_round1/runs/s_static_clean_340M_bf16_shortconv_r3/summary.json",
-    "B": "iteration/state_moe_gdn_round1/runs/b_boundary_full_sequence_h20/summary.json",
+    "S": "iteration/state_moe_gdn_round1/runs/s_static_aligned_340M_250M_8gpu_r1/summary.json",
+    "B": "iteration/state_moe_gdn_round1/runs/b_boundary_aligned_340M_bf16_r1/summary.json",
     "D": "iteration/state_moe_gdn_round1/runs/d_exact_streaming_state_history_20261205/raw_results.json",
 }
 
@@ -177,17 +177,22 @@ def training_facts(name: str, data: dict[str, object]) -> dict[str, object]:
             "dtype": data.get("dtype"),
             "training_evidence": "250M-token formal screening point",
         }
-    if name == "S":
+    if name in {"S", "B"}:
+        effective_tokens = data.get("effective_tokens")
+        if name == "S" and effective_tokens and effective_tokens >= 200_000_000:
+            evidence = "aligned 250M-token early observation"
+        else:
+            evidence = "aligned 340M 50-step smoke, 6.55M tokens"
         return {
             "status": data.get("status"),
             "code_sha": data.get("code_sha"),
             "gpu_count": data.get("gpu_count"),
             "global_batch_tokens": data.get("global_batch_tokens"),
-            "effective_tokens": data.get("effective_tokens"),
-            "train_ce": data.get("last_train_ce"),
+            "effective_tokens": effective_tokens,
+            "train_ce": data.get("last_train_ce") or data.get("last_sampled_train_ce"),
             "validation_ce": data.get("validation_ce"),
             "dtype": data.get("dtype"),
-            "training_evidence": "50-step smoke, 6.55M tokens",
+            "training_evidence": evidence,
         }
     return {
         "status": data.get("status") or data.get("benchmark", {}).get("state"),
@@ -273,7 +278,7 @@ def report(evidence: dict[str, object]) -> str:
         "1. **G/M 与 S/B/D 的 decay/beta 仍是不同机制。** G/M 保留官方 `A_log + dt_bias` GDN 参数化，S/B/D aligned mode 使用共享 `-softplus(proj - 4)` 与 sigmoid beta contract。共享 gate 只适用于 S/B/D 内部比较。",
         "2. **D legacy_exact 是显式 ablation。** D 默认 aligned mode 使用共享 backbone，旧 qk_proj/LayerNorm/自定义卷积路径保留为 `legacy_exact`，旧 benchmark 不能混入 aligned loss 矩阵。",
         "3. **训练覆盖不同。** G/M 各有 249,954,304 effective tokens，S 只有 6,553,600 tokens，B/D 没有训练 loss。不同训练长度、GPU 数、吞吐和编译开销不能混入架构质量结论。",
-        "4. **Validation CE 缺失。** G/M 正式记录和 S smoke 的 `validation_ce` 均为空。已有 G/M CSV 的旧值已被审计清空，不能用 train CE 代替 held-out CE。",
+        "4. **Validation CE coverage remains partial.** G/M and aligned S/B now have independent 32768-token Validation CE. D has no full-model training checkpoint, and the validation source for historical G/M uses the current clean FLA import tree rather than the original training SHA.",
         "5. **Code SHA provenance 不完整。** G/M 250M 记录绑定旧 SHA，S smoke 的 clean-source manifest 绑定 `f70da819`，B3/D2 绑定当前候选提交。算子 benchmark 不能推断 full-model loss。",
         "",
         "## 公平比较所需的最低修复",

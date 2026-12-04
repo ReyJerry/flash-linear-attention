@@ -1,7 +1,7 @@
 {
   "audit": "Round 1 public fairness audit",
   "repository": "/Users/lrj/Documents/Codex/2026-12-03/https-nicedata-woa-com-wego-wemetisweb-2/work/flash-linear-attention",
-  "git_head": "0bd8c41458f31cb426f4b2b867b6d47f772419c4",
+  "git_head": "b38f155b16307e4e490d6059fc7947c2c69a0a4a",
   "git_branch": "research/state_moe_gdn_round1",
   "git_status_clean": false,
   "generated_from": "source files and committed run metadata only",
@@ -28,7 +28,7 @@
         }
       },
       "run_path": "iteration/state_moe_gdn_round1/runs/gdn_340_250M_formal_16gpu/summary.json",
-      "run_sha256": "2d9506fc830309d5bdf093e8a4282d261caeedf7dcb58eb4a5d67687b9d49167",
+      "run_sha256": "3806fb981add81a38168cc524834b2028add31ef85a93fc5bb92d5cf2c92d1d4",
       "run": {
         "status": "passed_formal_screening_point",
         "code_sha": "f45015b7",
@@ -36,7 +36,7 @@
         "global_batch_tokens": 131072,
         "effective_tokens": 249954304,
         "train_ce": 3.129,
-        "validation_ce": null,
+        "validation_ce": 3.3982165157794952,
         "dtype": "bfloat16",
         "training_evidence": "250M-token formal screening point"
       }
@@ -63,7 +63,7 @@
         }
       },
       "run_path": "iteration/state_moe_gdn_round1/runs/mom_340_250M_formal_16gpu/summary.json",
-      "run_sha256": "349c47428a625d9d0b69e7f25c2e3accb0cf6e5cd5f1f9009a53b0412129fe44",
+      "run_sha256": "fa6ae48c7a801daacd68fb8a0c5eb82df1425373216cbb2ff326e7e868380b35",
       "run": {
         "status": "passed_formal_screening_point",
         "code_sha": "fcf47213",
@@ -71,7 +71,7 @@
         "global_batch_tokens": 131072,
         "effective_tokens": 249954304,
         "train_ce": 3.2052,
-        "validation_ce": null,
+        "validation_ce": 3.4793387055397034,
         "dtype": "bfloat16",
         "training_evidence": "250M-token formal screening point"
       }
@@ -99,18 +99,18 @@
           "legacy_exact_ablation": false
         }
       },
-      "run_path": "iteration/state_moe_gdn_round1/runs/s_static_clean_340M_bf16_shortconv_r3/summary.json",
-      "run_sha256": "4612ff45cfc3423281c3930d823a4e73ffdf68331fc663c76b2c03f733604bc7",
+      "run_path": "iteration/state_moe_gdn_round1/runs/s_static_aligned_340M_250M_8gpu_r1/summary.json",
+      "run_sha256": "998fb1a9377e0d9f4308b95656fde45efeb4f44548fdf6a53ad8e23fc9712198",
       "run": {
-        "status": "passed_bf16_full_model_smoke",
-        "code_sha": "f70da819b48d1f5b82b706c6b353c05ce6a8bb00",
+        "status": "passed_aligned_250M_screening_point",
+        "code_sha": "0bd8c414",
         "gpu_count": 8,
         "global_batch_tokens": 131072,
-        "effective_tokens": 6553600,
-        "train_ce": 6.5753,
-        "validation_ce": null,
+        "effective_tokens": 249954304,
+        "train_ce": 3.1952,
+        "validation_ce": 3.54622420668602,
         "dtype": "bfloat16-mixed",
-        "training_evidence": "50-step smoke, 6.55M tokens"
+        "training_evidence": "aligned 250M-token early observation"
       }
     },
     "B": {
@@ -136,18 +136,18 @@
           "legacy_exact_ablation": false
         }
       },
-      "run_path": "iteration/state_moe_gdn_round1/runs/b_boundary_full_sequence_h20/summary.json",
-      "run_sha256": "9a85f69e692150753564c6eac0a2bd6d84228606484316af9aa94c9df048a210",
+      "run_path": "iteration/state_moe_gdn_round1/runs/b_boundary_aligned_340M_bf16_r1/summary.json",
+      "run_sha256": "a918a48424c378114687ac568dac1a82d7c315928bfed8468140ecf52ff4e2a5",
       "run": {
-        "status": "passed_incremental_candidate",
-        "code_sha": null,
-        "gpu_count": null,
-        "global_batch_tokens": null,
-        "effective_tokens": null,
-        "train_ce": null,
-        "validation_ce": null,
-        "dtype": "bfloat16",
-        "training_evidence": "operator correctness/benchmark only; no training loss"
+        "status": "passed_bf16_aligned_full_model_smoke",
+        "code_sha": "0bd8c414",
+        "gpu_count": 8,
+        "global_batch_tokens": 131072,
+        "effective_tokens": 6553600,
+        "train_ce": 6.6378,
+        "validation_ce": 6.673018932342529,
+        "dtype": "bfloat16-mixed",
+        "training_evidence": "aligned 340M 50-step smoke, 6.55M tokens"
       }
     },
     "D": {

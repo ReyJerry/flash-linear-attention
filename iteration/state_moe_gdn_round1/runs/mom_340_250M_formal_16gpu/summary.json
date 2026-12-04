@@ -1,1 +1,21 @@
-{"status":"passed_formal_screening_point","variant":"M_shared_mom","code_sha":"fcf47213","gpu_count":16,"global_batch_tokens":131072,"steps":1907,"effective_tokens":249954304,"last_sampled_train_ce":3.2052,"peak_allocated_gib_per_gpu":19.6761,"training_time_seconds":701.2,"dtype":"bfloat16","raw_log":"/mnt/cephfs/akseli/state_moe_round1_training/mom_340_250M_formal_16gpu/node*.log","raw_metrics":"/mnt/cephfs/akseli/state_moe_round1_training/mom_340_250M_formal_16gpu/metrics_sampled.csv"}
+{
+  "status": "passed_formal_screening_point",
+  "variant": "M_shared_mom",
+  "code_sha": "fcf47213",
+  "gpu_count": 16,
+  "global_batch_tokens": 131072,
+  "steps": 1907,
+  "effective_tokens": 249954304,
+  "last_sampled_train_ce": 3.2052,
+  "peak_allocated_gib_per_gpu": 19.6761,
+  "training_time_seconds": 701.2,
+  "dtype": "bfloat16",
+  "raw_log": "/mnt/cephfs/akseli/state_moe_round1_training/mom_340_250M_formal_16gpu/node*.log",
+  "raw_metrics": "/mnt/cephfs/akseli/state_moe_round1_training/mom_340_250M_formal_16gpu/metrics_sampled.csv",
+  "validation_ce": 3.4793387055397034,
+  "validation_ppl": 32.438263737394436,
+  "validation_tokens": 32768,
+  "validation_job_id": "gm-validation-ce-20261205-r1",
+  "validation_source_sha": "current_clean_fla_source",
+  "validation_raw_path": "runs/gm_validation_ce_20261205/raw_results.json"
+}

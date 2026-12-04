@@ -1,0 +1,10 @@
+run_id: gm_validation_ce_20261205
+job_id: gm-validation-ce-20261205-r1
+model_id: 2102819
+device: NVIDIA H20
+dtype: bfloat16
+context: 4096
+samples: 8
+valid_tokens: 32768
+validation_source: current_clean_fla_source
+train_checkpoints: G and M formal 250M checkpoints

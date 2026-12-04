@@ -48,6 +48,10 @@ The aligned B Boundary smoke checkpoint was evaluated independently at context 4
 
 The aligned B 340M checkpoint was profiled on eight held-out validation batches. Read-weight entropy was `0.6931`, close to the uniform Top-2 maximum, while write routing was highly concentrated in several layers. The minimum active write-expert count was `1` among the 24 layers. This collapse is a model-quality blocker independent of B's operator throughput and must be diagnosed before a B 250M extension. Raw records are under `runs/b_boundary_aligned_route_diagnostics_20261205/`.
 
+## G/M held-out validation
+
+Historical G/M 250M checkpoints were independently evaluated on the fixed FineWeb-Edu `val_sampled` split at context `4096`. Both used eight batches and `32,768` valid tokens. G Validation CE was `3.398217` with PPL `29.91`, and M Validation CE was `3.479339` with PPL `32.44`. The validation source is the current clean FLA tree, while training SHAs remain `f45015b7` and `fcf47213`, so these values support provenance-aware comparison and retain a source-version caveat. Raw records are under `runs/gm_validation_ce_20261205/`.
+
 ## Aligned S held-out validation
 
 The aligned S final checkpoint was evaluated independently on the fixed FineWeb-Edu `val_sampled` Parquet split at context `4096`. Eight batches contributed `32,768` valid tokens under BF16 forward. Token-weighted Validation CE was `6.66405` with PPL `783.72`. The validation job used the clean FLA import path and is recorded in `runs/s_static_aligned_340M_bf16_r1/validation_ce.json`.

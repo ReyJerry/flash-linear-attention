@@ -15,5 +15,21 @@
   "local_runtime_test": "blocked by missing einops dependency, pytest unavailable",
   "h20_runtime_test": "not_run",
   "formal_training": "not_started",
-  "acceptance": "not a route-health pass and not a performance pass"
+  "acceptance": "not a route-health pass and not a performance pass",
+  "h20_core_gate_math": {
+    "job_scope": "NiceData foreground BF16 core formula probe",
+    "device": "NVIDIA H20",
+    "shape": "B=2,T=257,E=16",
+    "gate_dtype": "torch.float32",
+    "gate_min": 0.641785562,
+    "gate_max": 0.9127717018,
+    "gate_mean": 0.7803273797,
+    "index_unchanged": true,
+    "finite_gate": true,
+    "finite_grad": true,
+    "nonzero_grad_fraction": 1.0,
+    "peak_allocated_gib": 0.0001606941,
+    "full_layer_path": "not measured",
+    "job_id": "foreground-task-20602842"
+  }
 }

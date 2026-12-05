@@ -1,0 +1,19 @@
+Job refine-b-index-only-full-model-warm-20261206-r1 on mpi-1921216079-launcher
+Command: torchrun --standalone --nproc_per_node=8 benchmark_b_index_only_full_model_warm.py
+Contract: 24 layers, hidden 1024, H=8, dk=64, dv=128, BF16, context 4096, global batch 131072
+Path: StateMoEBoundary(index_only_scan=True), write_gate_mode=softmax_top1, E=16, read_topk=2
+
+The real full-model entry initialized the 8-process DDP model and reached the
+first loss backward. It failed before completing optimizer step 1.
+
+Rank 0 traceback:
+Traceback (most recent call last):
+  File "/tmp/benchmark_b_index_only_full_model_warm_20261206.py", line 430, in main
+    run_optimizer_step(
+  File "/tmp/benchmark_b_index_only_full_model_warm_20261206.py", line 285, in run_optimizer_step
+    loss.backward()
+RuntimeError: expect_autograd_hooks_ INTERNAL ASSERT FAILED at "/pytorch/torch/csrc/distributed/c10d/reducer.cpp":1634, please report a bug to PyTorch.
+
+Result: BLOCKED_DDP_REDUCER_INTERNAL_ASSERT
+No cold/JIT, P50/P90, throughput, loss, or peak-memory result was accepted.
+The raw record preserves the exact NiceData log path and provenance.

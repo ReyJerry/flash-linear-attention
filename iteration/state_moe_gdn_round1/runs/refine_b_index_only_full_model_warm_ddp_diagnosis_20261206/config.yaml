@@ -1,0 +1,28 @@
+run_id: refine_b_index_only_full_model_warm_ddp_diagnosis_20261206
+job_id: refine-b-index-only-ddp-reducer-diagnosis-20261206-r1
+variant: B_boundary_index_only_full_model_warm
+controller_branch: research/state_moe_gdn_round1
+controller_sha_at_launch: 2a3c5cc44d0246ac207a744c92821f646bef3e03
+benchmark_script_sha256_at_launch: e7e319ce376479e3e76325e60911a9a06c729251d27409816f1d58a8f16b8afe
+source_root: /workspace/flash-linear-attention
+hardware: 8x NVIDIA H20
+model: hidden1024_layers24_heads8_head_dim64_value_head_dim128_params374687936
+state_moe: index_only_scan=true write_gate_mode=softmax_top1 experts=16 read_topk=2 index_dim=4 refresh_interval=64
+context_length: 4096
+precision: bf16
+fineweb_root: /mnt/cephfs/akseli/fineweb-edu/sample/100BT
+parquet: 000_00000.parquet
+tokenizer: /mnt/cephfs/akseli/tokenizer/TinyLlama_v1.1
+micro_batch_size_per_rank: 1
+gradient_accumulation_steps: 4
+global_batch_tokens: 131072
+optimizer_steps_requested: 2
+warmup_steps: 0
+steady_state_steps: 1
+ddp_find_unused_parameters: true
+ddp_static_graph: false
+status: BLOCKED_DDP_REDUCER_READY_TWICE
+formal_training_started: false
+accepted_throughput: false
+overhead_result: not_measured_due_to_first_backward_failure
+remote_log: /data/codex-nicedata-jobs/refine-b-index-only-ddp-reducer-diagnosis-20261206-r1/task-0000.log

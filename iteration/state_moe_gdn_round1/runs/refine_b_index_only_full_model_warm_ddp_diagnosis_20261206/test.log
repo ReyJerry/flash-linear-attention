@@ -1,0 +1,14 @@
+Job refine-b-index-only-ddp-reducer-diagnosis-20261206-r1 on mpi-1921216079-launcher
+Command: torchrun --standalone --nproc_per_node=8 benchmark_b_index_only_full_model_warm.py --diagnostic-ddp
+Contract: max 2 optimizer steps, static_graph=False, find_unused_parameters=True
+
+The real 24-layer full-model diagnostic reached the first loss backward and
+failed before completing optimizer step 1.
+
+Exact rank 0 error:
+RuntimeError: Expected to mark a variable ready only once.
+Parameter at index 482 with name lm_head.weight has been marked as ready twice.
+
+The error was raised from loss.backward() by the DDP reducer. No safety pass,
+reducer overhead, cold time, P50/P90, throughput, loss, or peak-memory result
+was accepted.

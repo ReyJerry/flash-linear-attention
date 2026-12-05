@@ -1,0 +1,10 @@
+run_id: refine_b_index_only_full_model_fallback_warm_20261206_r3
+job_id: refine-b-index-only-full-model-fallback-warm-20261206-r3
+variant: B_boundary_index_only_full_model_warm_fallback_reducer
+parameters: 374687936
+context_length: 4096
+global_batch_tokens: 131072
+world_size: 8
+ddp_find_unused_parameters: true
+ddp_static_graph: false
+status: safety_only_pass_find_unused_parameters

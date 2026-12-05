@@ -401,9 +401,6 @@ def failure_record(
 
 def main() -> None:
     args = parse_args()
-    if args.diagnostic_ddp:
-        args.warmup_steps = 0
-        args.measure_steps = 1
     if args.seq_len != 4096:
         raise ValueError("the B refinement benchmark is fixed at seq_len=4096")
     if args.batch_size_per_rank != 1:
@@ -411,8 +408,8 @@ def main() -> None:
     if args.grad_accumulation_steps != 4:
         raise ValueError("the B refinement benchmark is fixed at grad_accumulation_steps=4")
     if args.diagnostic_ddp:
-        if args.warmup_steps != 0 or args.measure_steps != 1:
-            raise ValueError("diagnostic mode must run exactly two optimizer steps")
+        if args.warmup_steps < 0 or args.measure_steps < 1:
+            raise ValueError("diagnostic mode requires at least one measured step")
     elif args.warmup_steps < 1 or args.measure_steps < 2:
         raise ValueError("use at least one warmup step and two steady-state samples")
 

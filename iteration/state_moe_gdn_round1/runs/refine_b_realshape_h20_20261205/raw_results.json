@@ -5,7 +5,7 @@
   "dtype": "torch.bfloat16",
   "shape": "B=1,T=4096,H=8,dk=64,dv=128,E=16,R=4,Kr=2,refresh=64,tile=64",
   "input_contract": "qk_l2_normalized_bf16, v_bf16, decay in [-0.08,0], beta in [0,0.25], route_keys l2 normalized",
-  "forward_seconds": 0.9544470310,
+  "forward_seconds": 0.954447031,
   "backward_seconds": 2.0034039021,
   "fwd_tokens_per_second": 4290.0,
   "fwd_bwd_tokens_per_second_using_sum": 1384.7,
@@ -15,7 +15,7 @@
   "grad_norms": {
     "q": 6.7765694212e-07,
     "k": 2.2496085421e-06,
-    "v": 2.0324870320e-07,
+    "v": 2.032487032e-07,
     "decay": 1.8544484192e-05,
     "beta": 1.0903152543e-05,
     "route_keys": 3.8054213114e-09,
@@ -23,5 +23,11 @@
     "gamma": 3.3283011902e-09
   },
   "peak_allocated_gib": 1.3762979507,
-  "status": "real_shape_operator_pass_full_layer_and_route_health_pending"
+  "status": "real_shape_operator_pass_full_layer_and_route_health_pending",
+  "g64_operator_control": {
+    "g64_t4096_fwdbwd_tok_per_s": 2082824.8247,
+    "candidate_fwd_bwd_tok_per_s_using_sum": 1384.7,
+    "operator_only_ratio": 0.0006649,
+    "comparison_scope": "operator-only, not full-model e2e"
+  }
 }

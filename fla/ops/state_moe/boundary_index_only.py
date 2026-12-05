@@ -38,6 +38,8 @@ def _index_write_checkpoint_kernel(
     cu_seqlens_ptr,
     initial_state_ptr,
     checkpoint_ptr,
+    valid_ptr,
+    event_count,
     sequence_length,
     heads,
     key_dim,
@@ -71,20 +73,31 @@ def _index_write_checkpoint_kernel(
     for event in range(MAX_EVENTS):
         active = event < stream_length
         event_id = stream_start + event
-        safe_event_id = tl.where(active, event_id, stream_start)
+        # Empty expert streams are valid after Top-1 routing collapse.  Their
+        # ``stream_start`` equals the end of the compact event buffer, so it
+        # is not a valid fallback pointer for inactive loop lanes.  Keep the
+        # fallback inside the buffer and mask all event-dependent arithmetic.
+        fallback_event = tl.where(stream_length > 0, stream_start, 0)
+        fallback_event = tl.minimum(fallback_event, event_count - 1)
+        safe_event_id = tl.where(active, event_id, fallback_event)
         event_token = tl.load(event_tokens_ptr + safe_event_id).to(tl.int64)
         local_token = event_token % sequence_length
         current_boundary = local_token // refresh_interval
         current_boundary = tl.minimum(current_boundary, NUM_BOUNDARIES - 1)
         safe_boundary = tl.where(active, current_boundary, -1)
-        for boundary in range(NUM_BOUNDARIES):
-            save = active & (boundary > last_boundary) & (boundary <= safe_boundary)
-            checkpoint_base = ((stream * NUM_BOUNDARIES + boundary) * heads + head) * key_dim * index_dim
-            tl.store(
-                checkpoint_ptr + checkpoint_base + key_offsets[:, None] * index_dim + rank_offsets[None, :],
-                state,
-                mask=save & key_mask[:, None] & rank_mask[None, :],
-            )
+        # Only the first event in a boundary can introduce a new checkpoint.
+        # Empty boundaries are filled from the next valid checkpoint by a
+        # reverse prefix operation after this compact event scan.  This avoids
+        # the previous event-by-boundary nested loop.
+        save = active & (current_boundary > last_boundary)
+        checkpoint_base = ((stream * (NUM_BOUNDARIES + 1) + current_boundary) * heads + head) * key_dim * index_dim
+        tl.store(
+            checkpoint_ptr + checkpoint_base + key_offsets[:, None] * index_dim + rank_offsets[None, :],
+            state,
+            mask=save & key_mask[:, None] & rank_mask[None, :],
+        )
+        valid_base = (stream * (NUM_BOUNDARIES + 1) + current_boundary) * heads + head
+        tl.store(valid_ptr + valid_base, 1, mask=save)
 
         k_base = (safe_event_id * heads + head) * key_dim
         v_base = (safe_event_id * heads + head) * index_dim
@@ -100,14 +113,14 @@ def _index_write_checkpoint_kernel(
         state = tl.where(active, updated, state)
         last_boundary = tl.where(active, safe_boundary, last_boundary)
 
-    for boundary in range(NUM_BOUNDARIES):
-        save = boundary > last_boundary
-        checkpoint_base = ((stream * NUM_BOUNDARIES + boundary) * heads + head) * key_dim * index_dim
-        tl.store(
-            checkpoint_ptr + checkpoint_base + key_offsets[:, None] * index_dim + rank_offsets[None, :],
-            state,
-            mask=save & key_mask[:, None] & rank_mask[None, :],
-        )
+    final_base = ((stream * (NUM_BOUNDARIES + 1) + NUM_BOUNDARIES) * heads + head) * key_dim * index_dim
+    tl.store(
+        checkpoint_ptr + final_base + key_offsets[:, None] * index_dim + rank_offsets[None, :],
+        state,
+        mask=key_mask[:, None] & rank_mask[None, :],
+    )
+    final_valid_base = (stream * (NUM_BOUNDARIES + 1) + NUM_BOUNDARIES) * heads + head
+    tl.store(valid_ptr + final_valid_base, 1)
 
 
 def _boundary_index_only_scan_triton(
@@ -141,14 +154,25 @@ def _boundary_index_only_scan_triton(
     del event_q
     compact_initial = _compact_initial_state(state, streams).contiguous()
     num_boundaries = (length + refresh_interval - 1) // refresh_interval
+    # Bound the compact scan by the longest actual expert stream.  The prior
+    # kernel used ``length`` for every stream, which reintroduced E-fold
+    # padded recurrence after the event compaction step.
+    max_events = int((cu_seqlens[1:] - cu_seqlens[:-1]).max().item())
     checkpoints = torch.empty(
         batch * num_experts,
-        num_boundaries,
+        num_boundaries + 1,
         heads,
         key_dim,
         index_dim,
         device=q.device,
         dtype=torch.float32,
+    )
+    valid = torch.zeros(
+        batch * num_experts,
+        num_boundaries + 1,
+        heads,
+        device=q.device,
+        dtype=torch.bool,
     )
     block_k = 1 << (key_dim - 1).bit_length()
     block_r = 1 << (index_dim - 1).bit_length()
@@ -161,6 +185,8 @@ def _boundary_index_only_scan_triton(
         cu_seqlens,
         compact_initial,
         checkpoints,
+        valid,
+        event_tokens.numel(),
         length,
         heads,
         key_dim,
@@ -168,13 +194,20 @@ def _boundary_index_only_scan_triton(
         refresh_interval,
         BLOCK_K=block_k,
         BLOCK_R=block_r,
-        MAX_EVENTS=length,
+        MAX_EVENTS=max_events,
         NUM_BOUNDARIES=num_boundaries,
         NUM_HEADS=heads,
         num_warps=4,
         num_stages=2,
     )
-    return checkpoints.reshape(batch, num_experts, num_boundaries, heads, key_dim, index_dim).permute(
+    boundary_ids = torch.arange(num_boundaries + 1, device=q.device, dtype=torch.long).view(1, -1, 1)
+    boundary_ids = boundary_ids.expand(batch * num_experts, -1, heads)
+    sentinel = torch.full_like(boundary_ids, num_boundaries + 1)
+    next_valid = torch.where(valid, boundary_ids, sentinel)
+    next_valid = torch.cummin(next_valid.flip(1), dim=1).values.flip(1)
+    gather_index = next_valid.unsqueeze(-1).unsqueeze(-1).expand(-1, -1, -1, key_dim, index_dim)
+    checkpoints = torch.gather(checkpoints, dim=1, index=gather_index)
+    return checkpoints[:, :num_boundaries].reshape(batch, num_experts, num_boundaries, heads, key_dim, index_dim).permute(
         0, 2, 3, 1, 4, 5
     ).contiguous()
 

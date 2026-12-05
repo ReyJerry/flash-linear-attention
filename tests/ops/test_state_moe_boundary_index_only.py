@@ -89,3 +89,32 @@ def test_index_only_scan_bf16_real_shape_is_finite_and_differentiable():
     for tensor in (k, v, decay, beta):
         assert tensor.grad is not None
         assert torch.isfinite(tensor.grad.float()).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required for the empty-stream Triton regression")
+def test_index_only_scan_handles_empty_expert_streams():
+    """Collapsed Top-1 writes must not load past the compact event buffer."""
+    device = torch.device("cuda")
+    batch, length, heads, key_dim, value_dim, experts, index_dim = 1, 128, 2, 64, 128, 16, 4
+    q = torch.randn(batch, length, heads, key_dim, device=device, dtype=torch.bfloat16)
+    k = torch.randn_like(q)
+    v = torch.randn(batch, length, heads, value_dim, device=device, dtype=torch.bfloat16)
+    log_decay = -0.08 * torch.rand(batch, length, heads, device=device, dtype=torch.float32)
+    beta = 0.25 * torch.rand(batch, length, heads, device=device, dtype=torch.float32)
+    write_idx = torch.zeros(batch, length, device=device, dtype=torch.int64)
+    with torch.no_grad():
+        boundary = boundary_index_only_scan(
+            q,
+            k,
+            v,
+            log_decay,
+            beta,
+            write_idx,
+            num_experts=experts,
+            index_dim=index_dim,
+            refresh_interval=64,
+            kernel_tile_size=64,
+            use_official=True,
+        )
+    assert boundary.shape == (batch, 2, heads, experts, key_dim, index_dim)
+    assert torch.isfinite(boundary).all()

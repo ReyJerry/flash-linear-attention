@@ -118,16 +118,22 @@ def _build_compact_events(
     write_idx: torch.Tensor,
     read_idx: torch.Tensor,
     num_experts: int,
+    deduplicate_write_reads: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Build compact event metadata with device-side stable dispatch.
 
-    The candidate buffer has exactly ``B*T*(1+Kr)`` entries.  A write and a
-    read for the same ``(batch, token, expert)`` share one event, with the
-    write ordered first.  Sorting the scalar route keys gives a stable
-    expert-major stream, and a device-side prefix sum creates both the
-    compact event IDs and the inverse read map.  No ``[B, T, E]`` event mask,
-    Python event loop, ``unique`` pass, or per-read ``searchsorted`` pass is
-    needed.
+    The default candidate buffer has exactly ``B*T*(1+Kr)`` entries.  A write
+    and a read for the same ``(batch, token, expert)`` share one event, with
+    the write ordered first.  M2 always places the hard write expert in the
+    read set, so ``deduplicate_write_reads=True`` removes those known
+    write/read collisions before sorting and maps their reads directly to the
+    write event.  This reduces the sort input by one candidate per M2 token
+    without changing the event stream or the recurrence.
+
+    Sorting the scalar route keys gives a stable expert-major stream, and a
+    device-side prefix sum creates the compact event IDs and inverse read map.
+    No ``[B, T, E]`` event mask, Python event loop, ``unique`` pass, or
+    per-read ``searchsorted`` pass is needed.
 
     The returned ``cu_seqlens`` includes empty ``(batch, expert)`` streams.
     Keeping those fixed slots lets the official GDN operator construct its
@@ -140,7 +146,28 @@ def _build_compact_events(
     total_tokens = B * T
     total_candidates = total_tokens * (Kr + 1)
 
-    if write_idx.is_cuda:
+    if deduplicate_write_reads:
+        # M2's router produces unique Top-K read IDs and explicitly includes
+        # the selected write ID.  Remove only write/read collisions here.
+        # Read/read collisions, if supplied by a caller, remain in the
+        # candidate list and are still handled by the stable event merge.
+        token_ids = torch.arange(total_tokens, device=device, dtype=torch.long)
+        batch_ids = token_ids // T
+        write_experts = write_idx.reshape(-1).long()
+        read_experts = read_idx.reshape(-1).long()
+        read_tokens = token_ids[:, None].expand(-1, Kr).reshape(-1)
+        read_batches = batch_ids[:, None].expand(-1, Kr).reshape(-1)
+        duplicate_read = read_experts == write_experts[:, None].expand(-1, Kr).reshape(-1)
+
+        write_streams = batch_ids * num_experts + write_experts
+        write_base_keys = write_streams * T + token_ids
+        read_streams = read_batches * num_experts + read_experts
+        read_base_keys = read_streams * T + read_tokens
+        write_keys = write_base_keys * (Kr + 1)
+        read_priorities = torch.arange(1, Kr + 1, device=device, dtype=torch.long).repeat(total_tokens)
+        read_keys = read_base_keys * (Kr + 1) + read_priorities
+        candidate_keys = torch.cat((write_keys, read_keys[~duplicate_read]))
+    elif write_idx.is_cuda:
         candidate_keys = torch.empty(total_candidates, device=device, dtype=torch.int64)
         _state_moe_candidate_keys_kernel[(triton.cdiv(total_candidates, 256),)](
             candidate_keys,
@@ -169,7 +196,8 @@ def _build_compact_events(
 
     sorted_keys, sorted_candidates = torch.sort(candidate_keys, stable=True)
     base_keys = sorted_keys.div(Kr + 1, rounding_mode='floor')
-    is_new_event = torch.ones(total_candidates, device=device, dtype=torch.bool)
+    candidate_count = candidate_keys.numel()
+    is_new_event = torch.ones(candidate_count, device=device, dtype=torch.bool)
     is_new_event[1:] = base_keys[1:] != base_keys[:-1]
     event_ids_sorted = is_new_event.to(torch.int64).cumsum(0) - 1
     event_keys = base_keys[is_new_event]
@@ -178,7 +206,20 @@ def _build_compact_events(
 
     candidate_event_ids = torch.empty_like(event_ids_sorted)
     candidate_event_ids.scatter_(0, sorted_candidates, event_ids_sorted)
-    read_positions = candidate_event_ids[total_tokens:].contiguous()
+    if deduplicate_write_reads:
+        # The first ``total_tokens`` candidates are always writes.  Removed
+        # read collisions use the event ID of their token's write candidate.
+        read_positions = torch.empty(
+            total_tokens * Kr,
+            device=device,
+            dtype=candidate_event_ids.dtype,
+        )
+        write_event_ids = candidate_event_ids[:total_tokens]
+        read_positions[duplicate_read] = write_event_ids[read_tokens[duplicate_read]]
+        read_positions[~duplicate_read] = candidate_event_ids[total_tokens:]
+        read_positions = read_positions.contiguous()
+    else:
+        read_positions = candidate_event_ids[total_tokens:].contiguous()
 
     event_streams = event_keys.div(T, rounding_mode='floor')
     local_tokens = event_keys.remainder(T)
@@ -263,8 +304,14 @@ def chunk_state_moe_mom(
     output_final_state: bool = False,
     num_experts: int | None = None,
     chunk_size: int = 64,
+    deduplicate_write_reads: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
-    """Run Shared MoM with official GDN chunkwise forward and backward."""
+    """Run Shared MoM with official GDN chunkwise forward and backward.
+
+    ``deduplicate_write_reads`` is the M2-only dispatch optimization. Enable
+    it when the route contract guarantees that the selected write expert is
+    present in the read set, as in :class:`StateMoEMoM`.
+    """
     if num_experts is None:
         num_experts = int(torch.maximum(write_idx.max(), read_idx.max()).item()) + 1
     _validate_inputs(q, k, v, g, beta, write_idx, read_idx, read_weight, initial_state, num_experts)
@@ -274,6 +321,7 @@ def chunk_state_moe_mom(
         write_idx=write_idx,
         read_idx=read_idx,
         num_experts=num_experts,
+        deduplicate_write_reads=deduplicate_write_reads,
     )
     q_flat, k_flat, v_flat = q.reshape(B * T, H, K), k.reshape(B * T, H, K), v.reshape(B * T, H, V)
     g_flat, beta_flat = g.reshape(B * T, H), beta.reshape(B * T, H)

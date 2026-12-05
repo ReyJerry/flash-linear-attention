@@ -70,6 +70,34 @@ def test_compact_metadata_has_no_dense_expert_axis():
     assert read_positions.numel() == write_idx.numel() * 2
 
 
+def test_m2_dispatch_removes_known_write_read_candidates(monkeypatch):
+    write_idx = torch.tensor([[0, 1, 0, 2]], dtype=torch.int32)
+    read_idx = torch.tensor(
+        [[[0, 2], [1, 0], [2, 1], [1, 2]]],
+        dtype=torch.int32,
+    )
+    sort_sizes = []
+    original_sort = torch.sort
+
+    def record_sort(input_tensor, *args, **kwargs):
+        sort_sizes.append(input_tensor.numel())
+        return original_sort(input_tensor, *args, **kwargs)
+
+    monkeypatch.setattr(torch, 'sort', record_sort)
+    generic = _build_compact_events(write_idx, read_idx, num_experts=4)
+    compact = _build_compact_events(
+        write_idx,
+        read_idx,
+        num_experts=4,
+        deduplicate_write_reads=True,
+    )
+
+    for generic_value, compact_value in zip(generic, compact, strict=True):
+        torch.testing.assert_close(generic_value, compact_value)
+    assert sort_sizes == [12, 9]
+    assert int((read_idx == write_idx.unsqueeze(-1)).sum()) == 3
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA is required for the chunkwise implementation.')
 def test_state_moe_mom_bf16_matches_reference():
     torch.manual_seed(11)

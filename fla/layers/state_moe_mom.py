@@ -147,6 +147,7 @@ class StateMoEMoM(nn.Module):
             read_weight=read_weight,
             num_experts=self.num_experts,
             chunk_size=self.chunk_size,
+            deduplicate_write_reads=self.include_write_in_read,
         )
 
         if self.use_gate:

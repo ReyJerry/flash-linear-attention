@@ -1,0 +1,10 @@
+run_id: refine_b_index_only_full_layer_h20_20261205
+variant: B_boundary_index_only_full_layer_prototype
+source_sha: pending_commit
+hardware: NVIDIA H20
+shape: B1_T4096_hidden1024_H8_dk64_dv128_E16_Kr2
+input_dtype: bfloat16
+shortconv: true
+route_mode: index_only_scan
+formal_path: false
+status: full_layer_prototype_pass_fused_pending

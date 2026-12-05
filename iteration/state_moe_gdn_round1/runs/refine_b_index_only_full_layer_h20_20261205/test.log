@@ -1,0 +1,3 @@
+B index_only_scan full Boundary layer T4096 BF16 H20 smoke passed.
+Forward 0.811 s, backward 2.265 s, peak 0.504 GiB, output and gradients finite.
+Default formal path remains unchanged. Fused backward is pending.

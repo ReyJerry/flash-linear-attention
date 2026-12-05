@@ -41,6 +41,7 @@ class StateMoEBoundary(StateMoEBackbone):
         norm_eps: float = 1e-5,
         residual_scale: float = 1.0,
         write_gate_mode: str = 'selected_sigmoid',
+        index_only_scan: bool = False,
         **kwargs,
     ) -> None:
         if kwargs:
@@ -70,6 +71,7 @@ class StateMoEBoundary(StateMoEBackbone):
         self.refresh_interval = refresh_interval
         self.kernel_tile_size = kernel_tile_size
         self.write_gate_mode = write_gate_mode
+        self.index_only_scan = bool(index_only_scan)
         self.route_keys = nn.Parameter(torch.empty(num_experts, head_dim))
         self.index_proj = nn.Parameter(torch.empty(head_dim, index_dim))
         self.gamma_proj = nn.Linear(hidden_size, num_heads, bias=True)
@@ -114,6 +116,7 @@ class StateMoEBoundary(StateMoEBackbone):
             kernel_tile_size=self.kernel_tile_size,
             read_topk=self.read_topk,
             scale=self.head_dim**-0.5,
+            index_only_scan=self.index_only_scan,
         )
         return self.apply_output(o, hidden_states), None, kwargs.get("past_key_values")
 

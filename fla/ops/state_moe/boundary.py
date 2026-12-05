@@ -912,6 +912,7 @@ def _boundary_impl(
     use_checkpoint: bool,
     prefer_official: bool,
     full_sequence: bool | None,
+    index_only_scan: bool,
 ) -> tuple[torch.Tensor, torch.Tensor | None] | tuple[torch.Tensor, torch.Tensor | None, dict[str, Any]]:
     batch, length, heads, num_experts, effective_topk = _validate_inputs(
         q,
@@ -973,28 +974,63 @@ def _boundary_impl(
     )
     if use_batched_dynamic:
         initial_boundary_state = state
-        boundary_states_tensor, dynamic_read_idx, dynamic_read_weight = _build_dynamic_boundary_metadata(
-            state,
-            q,
-            k,
-            v,
-            log_decay,
-            beta,
-            write_idx,
-            route_keys_f,
-            index_proj,
-            gamma,
-            refresh_interval,
-            effective_topk,
-            scale,
-            kernel_tile_size,
-            use_official,
-            # The write-only scan supplies differentiable boundary states to
-            # the read-weight router.  Checkpointing controls activation
-            # storage and recomputation, while the gradient path remains
-            # enabled for the public training caller.
-            use_checkpoint,
-        )
+        if index_only_scan:
+            from fla.ops.state_moe.boundary_index_only import boundary_index_only_scan
+
+            boundary_states_tensor = boundary_index_only_scan(
+                q,
+                k,
+                v,
+                log_decay,
+                beta,
+                write_idx,
+                num_experts=num_experts,
+                index_dim=index_proj.shape[-1],
+                refresh_interval=refresh_interval,
+                kernel_tile_size=kernel_tile_size,
+                initial_state=state[..., : index_proj.shape[-1]],
+                use_official=use_official,
+            )
+            route_logits = _boundary_read_logits_batched(
+                q,
+                boundary_states_tensor,
+                route_keys_f,
+                index_proj,
+                gamma,
+                scale,
+                refresh_interval,
+            )
+            with torch.no_grad():
+                dynamic_read_idx = _stable_topk(route_logits, effective_topk)
+            route_logits = _boundary_read_logits_batched(
+                q,
+                boundary_states_tensor,
+                route_keys_f,
+                index_proj,
+                gamma,
+                scale,
+                refresh_interval,
+            )
+            dynamic_read_weight = route_logits.gather(-1, dynamic_read_idx).softmax(dim=-1)
+        else:
+            boundary_states_tensor, dynamic_read_idx, dynamic_read_weight = _build_dynamic_boundary_metadata(
+                state,
+                q,
+                k,
+                v,
+                log_decay,
+                beta,
+                write_idx,
+                route_keys_f,
+                index_proj,
+                gamma,
+                refresh_interval,
+                effective_topk,
+                scale,
+                kernel_tile_size,
+                use_official,
+                use_checkpoint,
+            )
         output, state = _boundary_window(
             initial_boundary_state,
             q,
@@ -1025,7 +1061,11 @@ def _boundary_impl(
             "write_idx": write_idx.detach(),
             "read_idx": dynamic_read_idx.detach(),
             "read_weight": dynamic_read_weight.detach(),
-            "dispatch_path": "write_only_boundary_scan+full_sequence_sparse_read",
+            "dispatch_path": (
+                "index_only_boundary_scan+full_sequence_sparse_read"
+                if index_only_scan
+                else "write_only_boundary_scan+full_sequence_sparse_read"
+            ),
         }
         return output, final_state, metadata
 
@@ -1175,6 +1215,7 @@ def state_moe_boundary_ref(
     output_final_state: bool = False,
     return_metadata: bool = False,
     full_sequence: bool | None = None,
+    index_only_scan: bool = False,
 ):
     """Differentiable reference without activation checkpointing.
 
@@ -1204,6 +1245,7 @@ def state_moe_boundary_ref(
         use_checkpoint=False,
         prefer_official=False,
         full_sequence=full_sequence,
+        index_only_scan=index_only_scan,
     )
 
 
@@ -1228,6 +1270,7 @@ def state_moe_boundary(
     output_final_state: bool = False,
     return_metadata: bool = False,
     full_sequence: bool | None = None,
+    index_only_scan: bool = False,
 ):
     """Boundary-index State MoE with checkpointed backward recomputation.
 
@@ -1256,6 +1299,7 @@ def state_moe_boundary(
         use_checkpoint=True,
         prefer_official=True,
         full_sequence=full_sequence,
+        index_only_scan=index_only_scan,
     )
 
 

@@ -1,0 +1,15 @@
+{
+  "run_id": "refine_b_index_only_full_layer_h20_20261205",
+  "job_id": "refine-b-index-only-full-layer-h20-t4096-20261205-r1",
+  "device": "NVIDIA H20",
+  "dtype": "torch.bfloat16",
+  "shape": "B=1,T=4096,hidden=1024,H=8,dk=64,dv=128,E=16,Kr=2",
+  "route_mode": "index_only_scan",
+  "forward_seconds": 0.8110876232,
+  "backward_seconds": 2.2651133910,
+  "output_finite": true,
+  "grad_finite": true,
+  "peak_allocated_gib": 0.5039973259,
+  "formal_fused_backward": false,
+  "status": "full_layer_prototype_pass_fused_pending"
+}

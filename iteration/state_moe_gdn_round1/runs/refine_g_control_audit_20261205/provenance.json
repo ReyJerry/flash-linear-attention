@@ -1,0 +1,11 @@
+{
+  "current_branch": "research/state_moe_gdn_round1",
+  "current_source_sha": "5db792ff",
+  "source_records": [
+    "runs/gdn_340_250M_formal_16gpu/summary.json",
+    "agent_g/gdn_340m_bf16_config.json",
+    "agent_g/train_manifest.json",
+    "agent_audit/fairness_audit.json"
+  ],
+  "private_checkpoint_or_log_paths": "redacted_and_retained_on_controlled_storage"
+}

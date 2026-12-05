@@ -1,0 +1,8 @@
+{
+  "run_id": "refine_g_control_audit_20261205",
+  "variant": "G_ordinary_gdn",
+  "audit_type": "read_only_historical_control_provenance",
+  "current_source_sha": "5db792ff",
+  "strict_denominator_ready": false,
+  "reason": "historical 250M summary omits explicit dimensions and no current warmed G64 end-to-end benchmark is recorded"
+}

@@ -1,0 +1,39 @@
+{
+  "run_id": "refine_g_control_audit_20261205",
+  "historical_formal_run": {
+    "code_sha": "f45015b7",
+    "gpu_count": 16,
+    "global_batch_tokens": 131072,
+    "steps": 1907,
+    "effective_tokens": 249954304,
+    "train_ce": 3.129,
+    "validation_ce": 3.3982165157794952,
+    "validation_tokens": 32768,
+    "reported_tok_per_s_gpu": 19230,
+    "peak_allocated_gib_per_gpu": 17.5015,
+    "dtype": "bfloat16",
+    "strict_current_g64_denominator": false
+  },
+  "fairness_audit_reconstruction": {
+    "heads": 8,
+    "dk": 64,
+    "dv": 128,
+    "shortconv": true,
+    "context": 4096,
+    "hidden_size": 1024,
+    "layers": 24,
+    "source": "agent_audit/fairness_audit.json",
+    "confidence": "reconstructed_not_formal_run_manifest"
+  },
+  "reference_g64_config": {
+    "path": "agent_g/gdn_340m_bf16_config.json",
+    "head_dim": 64,
+    "expand_v": 2.0,
+    "heads": 8,
+    "shortconv": true,
+    "global_batch_tokens": 131072,
+    "seed": 42,
+    "code_sha": "agent_g/train_manifest.json:9b6a6c2ab388e6922125b6a97f5af29f8976339c"
+  },
+  "conclusion": "G64 is the intended refinement control shape, but current evidence does not bind a warmed G64 benchmark to the historical 250M checkpoint or a same-topology candidate profile. No candidate ratio is inferred."
+}

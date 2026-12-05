@@ -1,0 +1,62 @@
+{
+  "audit": "D P0 selected-state causal audit",
+  "date": "2026-12-05",
+  "target": {
+    "model_id": 2102819,
+    "model_name": "fla4",
+    "org_id": 0,
+    "pod": "mpi-1921216079-launcher",
+    "device": "NVIDIA H20",
+    "torch": "2.9.0+cu128",
+    "triton": "3.5.0"
+  },
+  "source_sha256": {
+    "exact.py": "d02e3293652770dbd8e2df03f079292e94090645cd445694634272cc1bd9beca",
+    "audit_d_p0.py": "21007094cc7a5a5059e772386452cdad85ec54384932a7dd036455c45f3c5917"
+  },
+  "shape": {
+    "B": 1,
+    "T": 16,
+    "H": 1,
+    "K": 64,
+    "V": 32,
+    "E": 3,
+    "R": 4,
+    "read_topk": 1,
+    "dtype": "BF16 inputs with FP32 recurrent state"
+  },
+  "triton_support_predicate": true,
+  "direct_selected_state_path": {
+    "fallback_calls": 0,
+    "actual_kernel_path": true
+  },
+  "public_use_triton_transition": {
+    "calls": 1,
+    "support_records": [{"supported": true}],
+    "pass": true
+  },
+  "rank_minus_one_causality": {
+    "prefix_selected_expert": [[1, 1, 1, 1, 1, 1]],
+    "prefix_selected_rank": [[-1, -1, -1, -1, -1, -1]],
+    "prefix_has_no_write": true,
+    "prefix_output_max_abs_diff": 0.0,
+    "prefix_route_equal": true,
+    "prefix_weight_max_abs_diff": 0.0,
+    "future_output_max_abs_diff": 0.625,
+    "pass": true
+  },
+  "selected_id_forward_backward": {
+    "forward_ids_captured": true,
+    "backward_ids_captured": true,
+    "ids_equal": true,
+    "weights_max_abs_diff": 0.0,
+    "grads_finite": true,
+    "pass": true
+  },
+  "source_observation": {
+    "custom_backward_recomputes_reference_route": true,
+    "selected_ids_saved_in_custom_ctx": false,
+    "status": "RECOMPUTED_NOT_SAVED",
+    "note": "The custom backward stores inputs and recomputes the reference route. For deterministic inputs, forward and backward selected IDs and weights matched exactly in this audit."
+  }
+}

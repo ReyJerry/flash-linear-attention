@@ -1,0 +1,15 @@
+Remote target: NiceData model 2102819, org_id=0
+Remote pod: mpi-1921216079-launcher
+
+set -eu
+AUDIT_DIR=/tmp/refine_d_causal_audit_20261205
+mkdir -p "$AUDIT_DIR"
+printf '%s' '<base64 exact.py snapshot>' | base64 -d > "$AUDIT_DIR/exact.py"
+printf '%s' '<base64 audit script snapshot>' | base64 -d > "$AUDIT_DIR/audit_d_p0.py"
+sha256sum "$AUDIT_DIR/exact.py" "$AUDIT_DIR/audit_d_p0.py"
+python3 "$AUDIT_DIR/audit_d_p0.py" --exact "$AUDIT_DIR/exact.py"
+
+The two base64 payloads were generated from the recorded local SHA-256 files.
+The public source tree was not modified by the audit. The remote files were
+written under /tmp only because the Pod's checked-out workspace was an older
+snapshot without fla/ops/state_moe/exact.py.

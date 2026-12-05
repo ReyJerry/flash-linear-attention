@@ -1,0 +1,3 @@
+NiceData job refine-h20-regression-b-after-checkpoint-fix-20261205-r1
+clone failed before test execution because github.com:443 was unreachable from the pod
+No GPU test result inferred

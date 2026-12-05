@@ -1,0 +1,4 @@
+B softmax_top1 real-shape full-layer H20 smoke passed.
+T4096 hidden1024 H8 dk64 dv128 E16 ShortConv BF16 output and backward finite.
+Forward 0.829 s, backward 1.858 s, peak 0.559 GiB.
+Route-health after training remains pending.

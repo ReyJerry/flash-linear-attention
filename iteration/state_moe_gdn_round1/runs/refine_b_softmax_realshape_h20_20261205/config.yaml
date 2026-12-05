@@ -1,0 +1,8 @@
+run_id: refine_b_softmax_realshape_h20_20261205
+variant: B_boundary_softmax_top1_realshape_layer
+source_sha: 0985e0e5
+hardware: NVIDIA H20
+shape: B1_T4096_hidden1024_H8_dk64_dv128_E16_Kr2
+input_dtype: bfloat16
+shortconv: true
+status: realshape_layer_pass_route_training_pending

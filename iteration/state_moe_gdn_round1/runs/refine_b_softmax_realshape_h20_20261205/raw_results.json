@@ -1,0 +1,14 @@
+{
+  "run_id": "refine_b_softmax_realshape_h20_20261205",
+  "job_id": "refine-b-softmax-realshape-h20-layer-t4096-20261205-r1",
+  "device": "NVIDIA H20",
+  "dtype": "torch.bfloat16",
+  "shape": "B=1,T=4096,hidden=1024,H=8,dk=64,dv=128,E=16,Kr=2",
+  "route_mode": "softmax_top1",
+  "forward_seconds": 0.8285535574,
+  "backward_seconds": 1.8579225242,
+  "output_finite": true,
+  "grad_finite": true,
+  "peak_allocated_gib": 0.5588731766,
+  "status": "realshape_layer_pass_route_training_pending"
+}

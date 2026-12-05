@@ -1,0 +1,64 @@
+{
+  "audit_id": "refine_m_route_audit_20261205",
+  "variant": {
+    "historical_label": "M_shared_mom",
+    "resolved_version": "M2",
+    "definition": "same hidden-state linear router, Write Top-1 plus Read Top-2",
+    "m1_evidence": "none",
+    "m2_evidence": "latest-checkpoint.json state_moe_read_topk=2 and state_moe layer source write Top-1/read Top-2",
+    "label_caveat": "No separately trained M1 checkpoint or M1 run record exists"
+  },
+  "historical_config": {
+    "model_name": "state_moe_mom_340M",
+    "checkpoint": "/mnt/cephfs/akseli/state_moe_round1_training/outputs/mom_340M_250M_formal_16gpu/final-model-ckpt.pth",
+    "checkpoint_size_bytes": 1498804462,
+    "block_size": 4096,
+    "vocab_size": 32000,
+    "n_layer": 24,
+    "n_embd": 1024,
+    "state_moe_num_heads": 8,
+    "state_moe_head_dim": 64,
+    "state_moe_num_experts": 16,
+    "write_topk": 1,
+    "read_topk": 2,
+    "use_short_conv": false,
+    "residual_scale": 0.1,
+    "chunk_size": 64,
+    "global_batch_tokens": 131072,
+    "world_size": 16,
+    "micro_batch_size": 2,
+    "seed": 3407,
+    "warmup_tokens": 50000000,
+    "max_tokens": 249954304,
+    "dtype": "bfloat16",
+    "code_sha_recorded_by_run": "fcf47213",
+    "training_summary_path": "iteration/state_moe_gdn_round1/runs/mom_340_250M_formal_16gpu/summary.json",
+    "validation_ce": 3.4793387055397034,
+    "validation_tokens": 32768
+  },
+  "provenance": {
+    "repository_head": "60b4f7d6e92d5a5c0b880e5102c49b6f5b8e057d",
+    "layer_sha256": "c3cab44fb645db9eafe162e06199a20ea4618cf7e318a226aeb818d2d65ff84c",
+    "op_sha256": "218a959fcaf09c83867c38b9dbb2dc25940754af4ab4b478a27e8262c0139904",
+    "summary_sha256": "fa6ae48c7a801daacd68fb8a0c5eb82df1425373216cbb2ff326e7e868380b35",
+    "exploratory_summary_sha256": "012f4fca7b70bfdd10c51c8df87ab2b217e4c03d5ed05bd93ed8c49c32763ecc",
+    "bringup_summary_sha256": "5fd011c0ea1fb7899c321338227f7bfa823027cfc63638167c78d6f65f3d2f5c",
+    "validation_raw_sha256": "91430db2271b012f4d51579f7d4bfa9f869f8b5128da8be81f243f8754b23ef1",
+    "training_code_sha": "fcf47213",
+    "validation_source": "current_clean_fla_source",
+    "remote_model_id": 2102819,
+    "remote_model_name": "fla4",
+    "remote_org_id": 0,
+    "remote_task_id": 20602842,
+    "remote_checkpoint": "/mnt/cephfs/akseli/state_moe_round1_training/outputs/mom_340M_250M_formal_16gpu/final-model-ckpt.pth",
+    "remote_jobs": [
+      "refine-m-route-audit-20261205-r1",
+      "refine-m-route-embedding-summary-20261205-r1"
+    ]
+  },
+  "constraints": {
+    "public_source_modified": false,
+    "long_training_started": false,
+    "gpu_probe_mode": "checkpoint loaded on CPU in NiceData pod. No forward training loop."
+  }
+}

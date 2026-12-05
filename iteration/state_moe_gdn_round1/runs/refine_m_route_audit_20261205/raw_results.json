@@ -1,0 +1,793 @@
+{
+  "audit_id": "refine_m_route_audit_20261205",
+  "status": "completed_read_only_audit",
+  "branch": "research/state_moe_gdn_round1",
+  "repository_head": "60b4f7d6e92d5a5c0b880e5102c49b6f5b8e057d",
+  "variant_resolution": {
+    "historical_label": "M_shared_mom",
+    "resolved_version": "M2",
+    "definition": "same hidden-state linear router, Write Top-1 plus Read Top-2",
+    "m1_evidence": "none",
+    "m2_evidence": "latest-checkpoint.json state_moe_read_topk=2 and state_moe layer source write Top-1/read Top-2",
+    "label_caveat": "No separately trained M1 checkpoint or M1 run record exists"
+  },
+  "source_audit": {
+    "layer_sha256": "c3cab44fb645db9eafe162e06199a20ea4618cf7e318a226aeb818d2d65ff84c",
+    "op_sha256": "218a959fcaf09c83867c38b9dbb2dc25940754af4ab4b478a27e8262c0139904",
+    "layer_path": "fla/layers/state_moe_mom.py",
+    "op_path": "fla/ops/state_moe/mom.py"
+  },
+  "historical_config": {
+    "model_name": "state_moe_mom_340M",
+    "checkpoint": "/mnt/cephfs/akseli/state_moe_round1_training/outputs/mom_340M_250M_formal_16gpu/final-model-ckpt.pth",
+    "checkpoint_size_bytes": 1498804462,
+    "block_size": 4096,
+    "vocab_size": 32000,
+    "n_layer": 24,
+    "n_embd": 1024,
+    "state_moe_num_heads": 8,
+    "state_moe_head_dim": 64,
+    "state_moe_num_experts": 16,
+    "write_topk": 1,
+    "read_topk": 2,
+    "use_short_conv": false,
+    "residual_scale": 0.1,
+    "chunk_size": 64,
+    "global_batch_tokens": 131072,
+    "world_size": 16,
+    "micro_batch_size": 2,
+    "seed": 3407,
+    "warmup_tokens": 50000000,
+    "max_tokens": 249954304,
+    "dtype": "bfloat16",
+    "code_sha_recorded_by_run": "fcf47213",
+    "training_summary_path": "iteration/state_moe_gdn_round1/runs/mom_340_250M_formal_16gpu/summary.json",
+    "validation_ce": 3.4793387055397034,
+    "validation_tokens": 32768
+  },
+  "operator_contract": {
+    "physical_state_shape_per_batch": "[H,E,dk,dv] = [8,16,64,128]",
+    "physical_state_elements_per_sequence": 1048576,
+    "write_budget_per_sequence_token": 1,
+    "read_budget_per_sequence_token": 2,
+    "compact_event_upper_bound_per_sequence_token": 3,
+    "state_dtype_in_reference": "FP32 state accumulation under BF16 I/O path",
+    "route_metadata": "write_idx [B,T], read_idx [B,T,Kr], read_weight [B,T,Kr]",
+    "event_dispatch": "expert-major stable scalar-key sort, event union of writes and reads",
+    "formal_backward": "official GDN chunkwise backward via use_graph=False"
+  },
+  "router_and_gate_assessment": {
+    "write_router": "hard argmax write_idx has no direct continuous gradient through selected expert index",
+    "read_router": "Top-2 read_weight softmax supplies continuous gradients to selected read logits",
+    "m1_read_gradient_caveat": "M1 read_topk=1 would make read_weight identically 1 and remove this direct router gradient path",
+    "write_gate": "No separate continuous write gate is present in historical M2 layer. beta is projected from hidden state and controls GDN update magnitude, independent of selected router score",
+    "route_tie_break": "torch.argmax/topk behavior is used. No separately recorded tie-break policy in historical run"
+  },
+  "historical_training": {
+    "formal_250m": {
+      "tokens": 249954304,
+      "train_ce": 3.2052,
+      "tok_per_s_gpu": 22330,
+      "peak_allocated_gib_per_gpu": 19.6761,
+      "validation_ce": 3.4793387055397034
+    },
+    "exploratory_250m": {
+      "tokens": 249036800,
+      "train_ce": 3.1364,
+      "tok_per_s_gpu": 14850,
+      "peak_allocated_gib_per_gpu": 10.6459,
+      "global_batch_tokens": 65536
+    },
+    "bringup": {
+      "dtype": "bfloat16",
+      "max_output_abs": 0.00195,
+      "max_state_abs": 0.00719,
+      "max_grad_abs": 0.0064,
+      "read_weight_grad_norm": 12.33,
+      "formal_training_ready": false
+    }
+  },
+  "checkpoint_weight_probe": {
+    "job_id": "refine-m-route-audit-20261205-r1",
+    "state": "succeeded",
+    "task_index": 0,
+    "log_path": "/data/codex-nicedata-jobs/refine-m-route-audit-20261205-r1/task-0000.log",
+    "result": {
+      "checkpoint": "/mnt/cephfs/akseli/state_moe_round1_training/outputs/mom_340M_250M_formal_16gpu/final-model-ckpt.pth",
+      "file_size_bytes": 1498804462,
+      "map_location": "cpu",
+      "router_related_tensors": [
+        {
+          "abs_max": 0.03870876878499985,
+          "dtype": "torch.float32",
+          "mean": 7.608776650158688e-05,
+          "name": "transformer.h.0.attn.router.weight",
+          "row_norm_max": 0.4005359411239624,
+          "row_norm_median": 0.3047630190849304,
+          "row_norm_min": 0.28829753398895264,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.009869992733001709
+        },
+        {
+          "abs_max": 0.062490470707416534,
+          "dtype": "torch.float32",
+          "mean": 7.406713848467916e-05,
+          "name": "transformer.h.1.attn.router.weight",
+          "row_norm_max": 0.719114363193512,
+          "row_norm_median": 0.34894341230392456,
+          "row_norm_min": 0.3214859962463379,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.011946752667427063
+        },
+        {
+          "abs_max": 0.054323598742485046,
+          "dtype": "torch.float32",
+          "mean": -9.660651267040521e-05,
+          "name": "transformer.h.2.attn.router.weight",
+          "row_norm_max": 0.6386328935623169,
+          "row_norm_median": 0.36245012283325195,
+          "row_norm_min": 0.32279112935066223,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.012069519609212875
+        },
+        {
+          "abs_max": 0.06308603286743164,
+          "dtype": "torch.float32",
+          "mean": 0.0001593573106219992,
+          "name": "transformer.h.3.attn.router.weight",
+          "row_norm_max": 0.747509777545929,
+          "row_norm_median": 0.3757805824279785,
+          "row_norm_min": 0.3510606586933136,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.012830708175897598
+        },
+        {
+          "abs_max": 0.0666680634021759,
+          "dtype": "torch.float32",
+          "mean": 8.491345215588808e-05,
+          "name": "transformer.h.4.attn.router.weight",
+          "row_norm_max": 0.8043896555900574,
+          "row_norm_median": 0.3799176514148712,
+          "row_norm_min": 0.36051636934280396,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.013064195401966572
+        },
+        {
+          "abs_max": 0.06730051338672638,
+          "dtype": "torch.float32",
+          "mean": -8.035284554352984e-05,
+          "name": "transformer.h.5.attn.router.weight",
+          "row_norm_max": 0.6668915748596191,
+          "row_norm_median": 0.37478503584861755,
+          "row_norm_min": 0.35572928190231323,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.01273457333445549
+        },
+        {
+          "abs_max": 0.06459742784500122,
+          "dtype": "torch.float32",
+          "mean": 9.53950293478556e-05,
+          "name": "transformer.h.6.attn.router.weight",
+          "row_norm_max": 0.8184198141098022,
+          "row_norm_median": 0.3843010365962982,
+          "row_norm_min": 0.35302892327308655,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.013318088836967945
+        },
+        {
+          "abs_max": 0.0697857141494751,
+          "dtype": "torch.float32",
+          "mean": 4.999762313673273e-05,
+          "name": "transformer.h.7.attn.router.weight",
+          "row_norm_max": 0.8434382677078247,
+          "row_norm_median": 0.39067795872688293,
+          "row_norm_min": 0.3768368363380432,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.014150482602417469
+        },
+        {
+          "abs_max": 0.06665275245904922,
+          "dtype": "torch.float32",
+          "mean": 7.229096809169278e-05,
+          "name": "transformer.h.8.attn.router.weight",
+          "row_norm_max": 0.7784414291381836,
+          "row_norm_median": 0.4100344777107239,
+          "row_norm_min": 0.3728070855140686,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.014118500985205173
+        },
+        {
+          "abs_max": 0.07460928708314896,
+          "dtype": "torch.float32",
+          "mean": 0.00022449300740845501,
+          "name": "transformer.h.9.attn.router.weight",
+          "row_norm_max": 0.9095445871353149,
+          "row_norm_median": 0.4074115455150604,
+          "row_norm_min": 0.37576037645339966,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.014774364419281483
+        },
+        {
+          "abs_max": 0.06497149169445038,
+          "dtype": "torch.float32",
+          "mean": 1.3772811144008301e-05,
+          "name": "transformer.h.10.attn.router.weight",
+          "row_norm_max": 0.8086522817611694,
+          "row_norm_median": 0.40559208393096924,
+          "row_norm_min": 0.3835838735103607,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.014280587434768677
+        },
+        {
+          "abs_max": 0.07112885266542435,
+          "dtype": "torch.float32",
+          "mean": -5.621581294690259e-05,
+          "name": "transformer.h.11.attn.router.weight",
+          "row_norm_max": 0.7824279069900513,
+          "row_norm_median": 0.4133138656616211,
+          "row_norm_min": 0.3864981234073639,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.013916172087192535
+        },
+        {
+          "abs_max": 0.056104086339473724,
+          "dtype": "torch.float32",
+          "mean": -4.149693631916307e-05,
+          "name": "transformer.h.12.attn.router.weight",
+          "row_norm_max": 0.5956593751907349,
+          "row_norm_median": 0.4175732433795929,
+          "row_norm_min": 0.39637085795402527,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.013505431823432446
+        },
+        {
+          "abs_max": 0.07857362180948257,
+          "dtype": "torch.float32",
+          "mean": 5.736928869737312e-06,
+          "name": "transformer.h.13.attn.router.weight",
+          "row_norm_max": 0.8406098484992981,
+          "row_norm_median": 0.42096415162086487,
+          "row_norm_min": 0.3813599944114685,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.014370213262736797
+        },
+        {
+          "abs_max": 0.05903282016515732,
+          "dtype": "torch.float32",
+          "mean": 2.4362805561395362e-05,
+          "name": "transformer.h.14.attn.router.weight",
+          "row_norm_max": 0.5738455057144165,
+          "row_norm_median": 0.4237672686576843,
+          "row_norm_min": 0.4027200937271118,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.013762472197413445
+        },
+        {
+          "abs_max": 0.06407681852579117,
+          "dtype": "torch.float32",
+          "mean": 0.0001659146073507145,
+          "name": "transformer.h.15.attn.router.weight",
+          "row_norm_max": 0.7965291142463684,
+          "row_norm_median": 0.4296068549156189,
+          "row_norm_min": 0.4126864969730377,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.014713307842612267
+        },
+        {
+          "abs_max": 0.06263943016529083,
+          "dtype": "torch.float32",
+          "mean": 0.00019209158199373633,
+          "name": "transformer.h.16.attn.router.weight",
+          "row_norm_max": 0.6174539923667908,
+          "row_norm_median": 0.3938741683959961,
+          "row_norm_min": 0.3730083405971527,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.01310057658702135
+        },
+        {
+          "abs_max": 0.07352238148450851,
+          "dtype": "torch.float32",
+          "mean": 6.920876330696046e-05,
+          "name": "transformer.h.17.attn.router.weight",
+          "row_norm_max": 0.7264479398727417,
+          "row_norm_median": 0.4262463450431824,
+          "row_norm_min": 0.4004186987876892,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.014359907247126102
+        },
+        {
+          "abs_max": 0.06601203978061676,
+          "dtype": "torch.float32",
+          "mean": 0.00010968767310259864,
+          "name": "transformer.h.18.attn.router.weight",
+          "row_norm_max": 0.7301058173179626,
+          "row_norm_median": 0.43376848101615906,
+          "row_norm_min": 0.38417941331863403,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.014484311453998089
+        },
+        {
+          "abs_max": 0.05348356440663338,
+          "dtype": "torch.float32",
+          "mean": 0.000177460111444816,
+          "name": "transformer.h.19.attn.router.weight",
+          "row_norm_max": 0.5760869979858398,
+          "row_norm_median": 0.44242244958877563,
+          "row_norm_min": 0.3979727327823639,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.014087190851569176
+        },
+        {
+          "abs_max": 0.053044114261865616,
+          "dtype": "torch.float32",
+          "mean": 0.0004023417131975293,
+          "name": "transformer.h.20.attn.router.weight",
+          "row_norm_max": 0.6603692173957825,
+          "row_norm_median": 0.4337432086467743,
+          "row_norm_min": 0.41365620493888855,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.014338215813040733
+        },
+        {
+          "abs_max": 0.06538659334182739,
+          "dtype": "torch.float32",
+          "mean": 0.00036400783574208617,
+          "name": "transformer.h.21.attn.router.weight",
+          "row_norm_max": 0.776399552822113,
+          "row_norm_median": 0.4476684629917145,
+          "row_norm_min": 0.4127631187438965,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.015008000656962395
+        },
+        {
+          "abs_max": 0.07634557038545609,
+          "dtype": "torch.float32",
+          "mean": 0.000503645627759397,
+          "name": "transformer.h.22.attn.router.weight",
+          "row_norm_max": 0.7934694290161133,
+          "row_norm_median": 0.436447411775589,
+          "row_norm_min": 0.40013569593429565,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.014947809278964996
+        },
+        {
+          "abs_max": 0.05838567018508911,
+          "dtype": "torch.float32",
+          "mean": 0.00016107066767290235,
+          "name": "transformer.h.23.attn.router.weight",
+          "row_norm_max": 0.7161769270896912,
+          "row_norm_median": 0.42890384793281555,
+          "row_norm_min": 0.3893808424472809,
+          "shape": [
+            16,
+            1024
+          ],
+          "std": 0.014408829621970654
+        }
+      ],
+      "router_tensor_count": 24,
+      "state_dict_container": "model",
+      "state_dict_key_count": 387,
+      "top_level_keys": [
+        "hparams",
+        "iter_num",
+        "model",
+        "optimizer",
+        "step_count"
+      ],
+      "top_level_type": "dict",
+      "torch_version": "2.9.0+cu128"
+    }
+  },
+  "embedding_route_probe": {
+    "job_id": "refine-m-route-embedding-summary-20261205-r1",
+    "state": "succeeded",
+    "task_index": 0,
+    "log_path": "/data/codex-nicedata-jobs/refine-m-route-embedding-summary-20261205-r1/task-0000.log",
+    "result": {
+      "checkpoint": "/mnt/cephfs/akseli/state_moe_round1_training/outputs/mom_340M_250M_formal_16gpu/final-model-ckpt.pth",
+      "embedding_key": "transformer.wte.weight",
+      "probe_rows": 8192,
+      "note": "Embedding-row probe only. It is not a sequence hidden-state route diagnostic.",
+      "layers": [
+        {
+          "layer": 0,
+          "write_p_max": 0.262329,
+          "write_p_min": 0.029663,
+          "write_active": 16,
+          "write_entropy": 2.539065,
+          "read_p_max": 0.176758,
+          "read_active": 16,
+          "read_entropy": 2.656343,
+          "top1_margin_mean": 0.005388
+        },
+        {
+          "layer": 1,
+          "write_p_max": 0.437378,
+          "write_p_min": 0.022461,
+          "write_active": 16,
+          "write_entropy": 2.184759,
+          "read_p_max": 0.242004,
+          "read_active": 16,
+          "read_entropy": 2.595194,
+          "top1_margin_mean": 0.014641
+        },
+        {
+          "layer": 2,
+          "write_p_max": 0.408325,
+          "write_p_min": 0.016235,
+          "write_active": 16,
+          "write_entropy": 2.233883,
+          "read_p_max": 0.234314,
+          "read_active": 16,
+          "read_entropy": 2.597115,
+          "top1_margin_mean": 0.011773
+        },
+        {
+          "layer": 3,
+          "write_p_max": 0.494873,
+          "write_p_min": 0.020264,
+          "write_active": 16,
+          "write_entropy": 2.045011,
+          "read_p_max": 0.269226,
+          "read_active": 16,
+          "read_entropy": 2.555406,
+          "top1_margin_mean": 0.015598
+        },
+        {
+          "layer": 4,
+          "write_p_max": 0.486328,
+          "write_p_min": 0.021973,
+          "write_active": 16,
+          "write_entropy": 2.064492,
+          "read_p_max": 0.267334,
+          "read_active": 16,
+          "read_entropy": 2.550746,
+          "top1_margin_mean": 0.015132
+        },
+        {
+          "layer": 5,
+          "write_p_max": 0.389771,
+          "write_p_min": 0.016235,
+          "write_active": 16,
+          "write_entropy": 2.275237,
+          "read_p_max": 0.224976,
+          "read_active": 16,
+          "read_entropy": 2.604335,
+          "top1_margin_mean": 0.010535
+        },
+        {
+          "layer": 6,
+          "write_p_max": 0.469849,
+          "write_p_min": 0.016113,
+          "write_active": 16,
+          "write_entropy": 2.074212,
+          "read_p_max": 0.256897,
+          "read_active": 16,
+          "read_entropy": 2.538296,
+          "top1_margin_mean": 0.014122
+        },
+        {
+          "layer": 7,
+          "write_p_max": 0.517334,
+          "write_p_min": 0.014404,
+          "write_active": 16,
+          "write_entropy": 1.925987,
+          "read_p_max": 0.27887,
+          "read_active": 16,
+          "read_entropy": 2.504546,
+          "top1_margin_mean": 0.017168
+        },
+        {
+          "layer": 8,
+          "write_p_max": 0.428467,
+          "write_p_min": 0.015503,
+          "write_active": 16,
+          "write_entropy": 2.146552,
+          "read_p_max": 0.243042,
+          "read_active": 16,
+          "read_entropy": 2.542959,
+          "top1_margin_mean": 0.011474
+        },
+        {
+          "layer": 9,
+          "write_p_max": 0.425903,
+          "write_p_min": 0.015991,
+          "write_active": 16,
+          "write_entropy": 2.07778,
+          "read_p_max": 0.2453,
+          "read_active": 16,
+          "read_entropy": 2.500677,
+          "top1_margin_mean": 0.013068
+        },
+        {
+          "layer": 10,
+          "write_p_max": 0.379883,
+          "write_p_min": 0.021729,
+          "write_active": 16,
+          "write_entropy": 2.257148,
+          "read_p_max": 0.219116,
+          "read_active": 16,
+          "read_entropy": 2.592967,
+          "top1_margin_mean": 0.010895
+        },
+        {
+          "layer": 11,
+          "write_p_max": 0.446411,
+          "write_p_min": 0.018555,
+          "write_active": 16,
+          "write_entropy": 2.156915,
+          "read_p_max": 0.243103,
+          "read_active": 16,
+          "read_entropy": 2.592813,
+          "top1_margin_mean": 0.015096
+        },
+        {
+          "layer": 12,
+          "write_p_max": 0.389771,
+          "write_p_min": 0.023315,
+          "write_active": 16,
+          "write_entropy": 2.286677,
+          "read_p_max": 0.224731,
+          "read_active": 16,
+          "read_entropy": 2.616137,
+          "top1_margin_mean": 0.01079
+        },
+        {
+          "layer": 13,
+          "write_p_max": 0.443726,
+          "write_p_min": 0.022339,
+          "write_active": 16,
+          "write_entropy": 2.142324,
+          "read_p_max": 0.253052,
+          "read_active": 16,
+          "read_entropy": 2.538468,
+          "top1_margin_mean": 0.014003
+        },
+        {
+          "layer": 14,
+          "write_p_max": 0.314209,
+          "write_p_min": 0.020508,
+          "write_active": 16,
+          "write_entropy": 2.207757,
+          "read_p_max": 0.206421,
+          "read_active": 16,
+          "read_entropy": 2.558357,
+          "top1_margin_mean": 0.009487
+        },
+        {
+          "layer": 15,
+          "write_p_max": 0.379761,
+          "write_p_min": 0.021362,
+          "write_active": 16,
+          "write_entropy": 2.248881,
+          "read_p_max": 0.226685,
+          "read_active": 16,
+          "read_entropy": 2.571644,
+          "top1_margin_mean": 0.010357
+        },
+        {
+          "layer": 16,
+          "write_p_max": 0.405151,
+          "write_p_min": 0.02771,
+          "write_active": 16,
+          "write_entropy": 2.265825,
+          "read_p_max": 0.236389,
+          "read_active": 16,
+          "read_entropy": 2.602816,
+          "top1_margin_mean": 0.009278
+        },
+        {
+          "layer": 17,
+          "write_p_max": 0.413574,
+          "write_p_min": 0.022217,
+          "write_active": 16,
+          "write_entropy": 2.212654,
+          "read_p_max": 0.246643,
+          "read_active": 16,
+          "read_entropy": 2.550963,
+          "top1_margin_mean": 0.010148
+        },
+        {
+          "layer": 18,
+          "write_p_max": 0.375244,
+          "write_p_min": 0.019775,
+          "write_active": 16,
+          "write_entropy": 2.281214,
+          "read_p_max": 0.215942,
+          "read_active": 16,
+          "read_entropy": 2.615117,
+          "top1_margin_mean": 0.011006
+        },
+        {
+          "layer": 19,
+          "write_p_max": 0.373413,
+          "write_p_min": 0.023071,
+          "write_active": 16,
+          "write_entropy": 2.321694,
+          "read_p_max": 0.218323,
+          "read_active": 16,
+          "read_entropy": 2.620542,
+          "top1_margin_mean": 0.011055
+        },
+        {
+          "layer": 20,
+          "write_p_max": 0.33252,
+          "write_p_min": 0.024902,
+          "write_active": 16,
+          "write_entropy": 2.388343,
+          "read_p_max": 0.206848,
+          "read_active": 16,
+          "read_entropy": 2.632469,
+          "top1_margin_mean": 0.008659
+        },
+        {
+          "layer": 21,
+          "write_p_max": 0.417114,
+          "write_p_min": 0.018921,
+          "write_active": 16,
+          "write_entropy": 2.174997,
+          "read_p_max": 0.245422,
+          "read_active": 16,
+          "read_entropy": 2.556841,
+          "top1_margin_mean": 0.010974
+        },
+        {
+          "layer": 22,
+          "write_p_max": 0.484253,
+          "write_p_min": 0.020264,
+          "write_active": 16,
+          "write_entropy": 2.011832,
+          "read_p_max": 0.280457,
+          "read_active": 16,
+          "read_entropy": 2.483627,
+          "top1_margin_mean": 0.012369
+        },
+        {
+          "layer": 23,
+          "write_p_max": 0.459229,
+          "write_p_min": 0.014771,
+          "write_active": 16,
+          "write_entropy": 2.116474,
+          "read_p_max": 0.266968,
+          "read_active": 16,
+          "read_entropy": 2.53787,
+          "top1_margin_mean": 0.01111
+        }
+      ],
+      "aggregate": {
+        "write_p_max_max": 0.517334,
+        "write_p_max_median": 0.417114,
+        "write_active_min": 16,
+        "write_entropy_min": 1.925987,
+        "read_p_max_max": 0.280457,
+        "read_active_min": 16,
+        "read_entropy_min": 2.483627
+      }
+    }
+  },
+  "local_cpu_attempt": {
+    "command": "python3 -m pytest -q tests/ops/test_state_moe_mom.py",
+    "status": "not_run_to_completion",
+    "error": "local environment has no pytest; direct fla.ops import also fails because triton is not installed",
+    "existing_h20_test_record": "iteration/state_moe_gdn_round1/runs/s_static_gpu_native_h20_bf16_t512/raw_results.json reports 12 passed tests including test_state_moe_mom.py"
+  },
+  "missing_evidence": [
+    "No actual sequence hidden-state route histogram from the formal M checkpoint",
+    "No per-layer write_counts/read_counts/p_max/E_eff from the formal training run",
+    "No separate M1 checkpoint or M1 training record",
+    "No historical continuous write-gate diagnostic for M2"
+  ],
+  "conclusion": {
+    "route_collapse_status": "unresolved_from_sequence_evidence",
+    "embedding_proxy_finding": "all 24 router layers activate all 16 experts on the first 8192 embedding rows; proxy write p_max ranges 0.262329 to 0.517334 and proxy write entropy minimum is 1.925987 nats",
+    "weight_finding": "all 24 router tensors are present with shape [16,1024] and nonzero row norms. This does not establish healthy token routing",
+    "formal_status": "historical M2 evidence exists and is reproducible as a record, but M is not a verified refinement candidate because sequence route diagnostics, aligned current config, and a separate M1 comparison are missing",
+    "current_source_note": "The current uncommitted M source contains the intended continuous selected-write gate and forced write-in-read coupling, but no checkpoint or training result exists for this new source state."
+  },
+  "current_worktree_audit": {
+    "state_moe_mom_sha256_current": "69fab1f3fd45a0ec1dea9341a92547146b8abd40c502c8f0d868a70ae476f07b",
+    "state_moe_mom_sha256_at_audit_start": "c3cab44fb645db9eafe162e06199a20ea4618cf7e318a226aeb818d2d65ff84c",
+    "working_tree_change_detected": "yes",
+    "change_scope": "external uncommitted change observed during this read-only audit",
+    "current_semantics": "coupled M2 block with include_write_in_read=True and use_selected_write_gate=True by default",
+    "current_route_logic_smoke": {
+      "status": "passed_cpu_route_logic_smoke",
+      "seed": 3407,
+      "shape": {
+        "B": 4,
+        "T": 257,
+        "E": 16,
+        "Kr": 2
+      },
+      "write_budget": 1028,
+      "read_budget": 2056,
+      "write_active_experts": 16,
+      "write_p_max": 0.07392995804548264,
+      "read_active_experts": 16,
+      "read_p_max": 0.07295719534158707,
+      "write_in_read_rate": 1.0,
+      "read_weight_sum_max_error": 1.1920928955078125e-07,
+      "write_gate_mean": 0.8426951766014099,
+      "write_gate_grad_norm": 0.013424433767795563,
+      "write_gate_grad_finite": true,
+      "command": "standalone torch reproduction of current uncommitted state_moe_mom.py routing block",
+      "note": "This is not a checkpoint forward."
+    },
+    "other_external_changes_detected": [
+      "fla/ops/state_moe/exact.py",
+      "tests/ops/test_state_moe_exact.py"
+    ],
+    "combined_external_diff_sha256": "53601e60cce0471e9c0df625d23718c8515d135c096d2de03609bc4738d432df",
+    "note": "Historical checkpoint evidence remains tied to the old source SHA recorded in source_audit."
+  }
+}

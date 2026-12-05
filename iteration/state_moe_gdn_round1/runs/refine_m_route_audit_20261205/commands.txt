@@ -1,0 +1,21 @@
+# Read-only M route audit commands
+# Repository
+git status --short --branch
+git rev-parse HEAD
+sha256sum fla/layers/state_moe_mom.py fla/ops/state_moe/mom.py
+
+# Historical records
+cat iteration/state_moe_gdn_round1/runs/mom_340_250M_formal_16gpu/summary.json
+cat iteration/state_moe_gdn_round1/runs/mom_340_250M_16gpu/summary.json
+cat iteration/state_moe_gdn_round1/runs/mom_h20_bf16_bringup/summary.json
+cat iteration/state_moe_gdn_round1/runs/gm_validation_ce_20261205/raw_results.json
+cat iteration/state_moe_gdn_round1/runs/gm_250m_audit/AUDIT.md
+
+# Local test attempt
+python3 -m pytest -q tests/ops/test_state_moe_mom.py
+
+# NiceData read-only checkpoint probes
+# Job refine-m-route-audit-20261205-r1
+# Job refine-m-route-embedding-summary-20261205-r1
+# Both load the historical final-model-ckpt.pth with map_location=cpu and inspect only state_dict/router tensors.
+

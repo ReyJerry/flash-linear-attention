@@ -1,0 +1,52 @@
+{
+  "audit_id": "refine_m_route_audit_20261205",
+  "repository": "ReyJerry/flash-linear-attention",
+  "branch": "research/state_moe_gdn_round1",
+  "repository_head": "60b4f7d6e92d5a5c0b880e5102c49b6f5b8e057d",
+  "source_files": {
+    "fla/layers/state_moe_mom.py": {
+      "sha256": "c3cab44fb645db9eafe162e06199a20ea4618cf7e318a226aeb818d2d65ff84c"
+    },
+    "fla/ops/state_moe/mom.py": {
+      "sha256": "218a959fcaf09c83867c38b9dbb2dc25940754af4ab4b478a27e8262c0139904"
+    }
+  },
+  "historical_records": {
+    "iteration/state_moe_gdn_round1/runs/mom_340_250M_formal_16gpu/summary.json": {
+      "sha256": "fa6ae48c7a801daacd68fb8a0c5eb82df1425373216cbb2ff326e7e868380b35"
+    },
+    "iteration/state_moe_gdn_round1/runs/mom_340_250M_16gpu/summary.json": {
+      "sha256": "012f4fca7b70bfdd10c51c8df87ab2b217e4c03d5ed05bd93ed8c49c32763ecc"
+    },
+    "iteration/state_moe_gdn_round1/runs/mom_h20_bf16_bringup/summary.json": {
+      "sha256": "5fd011c0ea1fb7899c321338227f7bfa823027cfc63638167c78d6f65f3d2f5c"
+    },
+    "iteration/state_moe_gdn_round1/runs/gm_validation_ce_20261205/raw_results.json": {
+      "sha256": "91430db2271b012f4d51579f7d4bfa9f869f8b5128da8be81f243f8754b23ef1"
+    }
+  },
+  "checkpoint": {
+    "model_id": 2102819,
+    "model_name": "fla4",
+    "org_id": 0,
+    "task_id": 20602842,
+    "path": "/mnt/cephfs/akseli/state_moe_round1_training/outputs/mom_340M_250M_formal_16gpu/final-model-ckpt.pth",
+    "size_bytes": 1498804462
+  },
+  "remote_read_only_jobs": [
+    "refine-m-route-audit-20261205-r1",
+    "refine-m-route-embedding-summary-20261205-r1"
+  ],
+  "training_started": false,
+  "public_source_modified": false,
+  "current_worktree_observation": {
+    "state_moe_mom_current_sha256": "69fab1f3fd45a0ec1dea9341a92547146b8abd40c502c8f0d868a70ae476f07b",
+    "state_moe_mom_audit_start_sha256": "c3cab44fb645db9eafe162e06199a20ea4618cf7e318a226aeb818d2d65ff84c",
+    "external_change_detected": true,
+    "combined_external_diff_sha256": "53601e60cce0471e9c0df625d23718c8515d135c096d2de03609bc4738d432df",
+    "other_files_changed": [
+      "fla/ops/state_moe/exact.py",
+      "tests/ops/test_state_moe_exact.py"
+    ]
+  }
+}

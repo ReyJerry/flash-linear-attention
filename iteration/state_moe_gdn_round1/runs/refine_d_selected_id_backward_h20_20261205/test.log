@@ -3,3 +3,4 @@ Triton/reference forward max abs diff 3.0517578125e-05.
 State max abs diff 1.7881393433e-07.
 Output, State, and all input gradients were finite in custom backward.
 Fused Triton backward remains false.
+H20 pytest: 1 passed, 12 deselected, test_exact_d2_saved_route_backward_is_finite.

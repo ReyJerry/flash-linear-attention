@@ -8,3 +8,4 @@ Grad-enabled normalized H20 prototype passed output/grad semantics: q grad None 
 Grad-enabled normalized H20 T4096 passed: forward 0.583 s, reference backward 2.589 s, peak 0.171 GiB, K/V/decay/beta gradients finite, Q grad None by write-only design.
 Official GDN recompute backward T2048 passed: forward 0.434 s, backward 1.970 s, peak 0.045 GiB, output/gradients finite, q gradient available. Fused backward remains pending.
 Official GDN recompute backward normalized T4096 passed: forward 0.498 s, backward 2.356 s, peak 0.090 GiB, output/gradients finite, q gradient available. Fused backward remains pending.
+H20 pytest r2 passed: 2 passed in 3.42s.

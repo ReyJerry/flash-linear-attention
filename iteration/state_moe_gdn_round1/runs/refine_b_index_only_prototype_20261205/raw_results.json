@@ -82,5 +82,14 @@
     "q_grad_available": true,
     "backward_mode": "official GDN chunk recompute per boundary window",
     "formal_fused_backward": false
+  },
+  "pytest_h20_index_only_regression": {
+    "job_id": "refine-b-index-only-pytest-h20-20261205-r2",
+    "passed": 2,
+    "failed": 0,
+    "tests": [
+      "test_index_only_scan_matches_full_boundary_projection",
+      "test_index_only_scan_bf16_real_shape_is_finite_and_differentiable"
+    ]
   }
 }

@@ -1,0 +1,49 @@
+{
+  "run_id": "refine_b_index_only_24layer_ddp_safety_20261206",
+  "variant": "B optimized index-only 24-layer DDP safety stack",
+  "git_code_sha": "75b4a6e9",
+  "device": "8x NVIDIA H20",
+  "precision": "BF16 model/input with FP32 state and accumulation",
+  "shape": "B1_T1024_hidden1024_layers24_H8_dk64_dv128_E16_index4_refresh64",
+  "ddp": {
+    "static_graph": true,
+    "find_unused_parameters": false,
+    "world_size": 8
+  },
+  "steps": 10,
+  "losses": [
+    0.0001,
+    0.0001,
+    0.0001,
+    0.0001,
+    0.0001,
+    0.0001,
+    0.0001,
+    0.0001,
+    0.0001,
+    0.0001
+  ],
+  "step_seconds": [
+    5.5255,
+    2.4546,
+    2.1782,
+    2.2299,
+    1.8941,
+    1.9068,
+    1.9089,
+    1.7972,
+    2.4042,
+    1.797
+  ],
+  "status": "passed_ddp_safety",
+  "illegal_memory": false,
+  "job_id": "refine-b-index-only-24layer-ddp-safety-20261206-r1",
+  "interpretation": "24-layer StateMoEBoundary index-only stack completed 10 optimizer steps. This is a safety and repeated-layer gate, not a full 340M language-model throughput result.",
+  "remaining_gates": [
+    "T4096 stack result",
+    "full language-model harness",
+    "fused backward",
+    "route health",
+    "aligned validation"
+  ]
+}

@@ -1,0 +1,7 @@
+run_id: refine_d_saved_route_backward_replay_20261206
+variant: D_compact_metadata_saved_route_backward_replay
+git_code_sha: 69e51166
+status: passed_h20_reference_backward_fused_pending
+h20_pytest: 13 passed, 1 deselected
+precision: BF16 with standard FP32 accumulation
+fused_triton_backward: pending

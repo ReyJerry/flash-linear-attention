@@ -1,0 +1,10 @@
+run_id: refine_m2_dispatch_dedup_20261206
+variant: M2_compact_dispatch_write_read_collision_deduplication
+git_code_sha: 7c472016
+status: passed_cpu_metadata_partial_h20_pending
+random_seed_count: 12
+shape: B2_T4096_read_topk2
+candidate_count: 24576 -> 16384
+candidate_reduction_fraction: 0.3333333333333333
+cpu_metadata_ms: 2.4 -> 1.5
+h20_kernel_parity: pending

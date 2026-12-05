@@ -1,0 +1,9 @@
+run_id: refine_b_index_only_24layer_ddp_safety_20261206
+variant: B_index_only_24layer_ddp_safety
+device: 8x NVIDIA H20
+context_length: 1024
+layers: 24
+static_graph: true
+find_unused_parameters: false
+dtype: bfloat16
+status: passed_ddp_safety

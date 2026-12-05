@@ -1,0 +1,22 @@
+{
+  "run_id": "refine_d_saved_route_backward_replay_20261206",
+  "variant": "D compact metadata saved-route backward replay",
+  "git_code_sha": "69e51166",
+  "status": "passed_h20_reference_backward_fused_pending",
+  "precision": "BF16 H20 test; no FP64 formal operator",
+  "tests": {
+    "h20_pytest_passed": 13,
+    "h20_pytest_deselected": 1,
+    "cross_chunk_regression": "passed",
+    "finite_gradients": true,
+    "metadata_rebuild_disabled_during_backward": true,
+    "topk_rebuild_disabled_during_backward": true
+  },
+  "algorithm_change": "save and replay compact write layout, selected rank, and selected_has_write from forward",
+  "remaining_gates": [
+    "fused Triton backward",
+    "T4096 full-model smoke",
+    "warmed full-model throughput",
+    "aligned validation"
+  ]
+}

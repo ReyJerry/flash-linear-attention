@@ -1,0 +1,28 @@
+{
+  "run_id": "refine_m2_dispatch_dedup_20261206",
+  "variant": "M2 compact dispatch write-read collision deduplication",
+  "git_code_sha": "7c472016",
+  "status": "passed_cpu_metadata_partial_h20_pending",
+  "precision": "metadata-only CPU parity; formal model contract remains BF16",
+  "tests": {
+    "random_seed_count": 12,
+    "metadata_parity": "passed",
+    "py_compile": "passed",
+    "git_diff_check": "passed"
+  },
+  "benchmark": {
+    "shape": "B2_T4096_read_topk2",
+    "candidate_count_before": 24576,
+    "candidate_count_after": 16384,
+    "candidate_reduction_fraction": 0.3333333333333333,
+    "cpu_metadata_ms_before": 2.4,
+    "cpu_metadata_ms_after": 1.5
+  },
+  "interpretation": "write/read collisions are mapped to the write event before sorting, preserving causal metadata while reducing compact dispatch rows",
+  "remaining_gates": [
+    "H20 kernel parity",
+    "warmed full-model throughput",
+    "sequence-level route diagnostics",
+    "aligned validation"
+  ]
+}

@@ -1,0 +1,6 @@
+run_id: refine_s_write_only_wy_ut_h20_20261206
+variant: S_write_only_WY_UT_causal_sparse_readout
+git_code_sha: df1792c2
+shape: B1_T4096_H8_K64_V128_E16_Kr2
+dtype: bfloat16
+status: passed_h20_no_grad_backward_pending

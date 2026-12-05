@@ -1,0 +1,34 @@
+{
+  "run_id": "refine_s_write_only_wy_ut_h20_20261206",
+  "variant": "S independent static write-only WY/UT causal sparse readout",
+  "git_code_sha": "df1792c2",
+  "device": "NVIDIA H20",
+  "precision": "BF16 inputs with FP32 accumulation",
+  "shape": "B1_T4096_H8_K64_V128_E16_read_topk2",
+  "status": "passed_h20_no_grad_backward_pending",
+  "tests": {
+    "cpu_targeted": "2 passed, 8 deselected",
+    "h20_real_shape": "1 passed",
+    "outputs_finite": true,
+    "final_state_finite": true
+  },
+  "warm_benchmark": {
+    "wall_p50_ms": 68.43,
+    "wall_p90_ms": 68.49,
+    "tokens_per_second": 59900,
+    "peak_allocated_gib": 0.138,
+    "write_events": 4096,
+    "merged_prototype_candidate_rows": 12288
+  },
+  "backward": {
+    "status": "blocked_by_explicit_inference_only_guard",
+    "message": "static_state_moe_write_only is currently inference-only.",
+    "q_grad": false
+  },
+  "remaining_gates": [
+    "differentiable sparse readout backward",
+    "formal BF16 full-model training",
+    "route health",
+    "aligned validation"
+  ]
+}

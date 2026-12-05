@@ -858,11 +858,10 @@ def _boundary_impl(
             kernel_tile_size,
             use_official,
             # The write-only scan supplies differentiable boundary states to
-            # the read-weight router.  Keeping this short metadata graph
-            # visible avoids changing its gradient path through checkpoint
-            # recomputation.  The official full-sequence transition still
-            # uses its own bounded recomputation in backward.
-            False,
+            # the read-weight router.  Checkpointing controls activation
+            # storage and recomputation, while the gradient path remains
+            # enabled for the public training caller.
+            use_checkpoint,
         )
         output, state = _boundary_window(
             initial_boundary_state,

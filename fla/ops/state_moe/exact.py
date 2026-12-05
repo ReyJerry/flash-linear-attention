@@ -193,6 +193,7 @@ if triton is not None:
         event_mask_ptr,
         selected_expert_ptr,
         selected_rank_ptr,
+        selected_has_write_ptr,
         batch,
         experts,
         heads,
@@ -219,6 +220,7 @@ if triton is not None:
         route_offset = (batch_id * length + token) * read_topk + read_slot
         expert = tl.load(selected_expert_ptr + route_offset).to(tl.int64)
         target_rank = tl.load(selected_rank_ptr + route_offset).to(tl.int32)
+        has_write = tl.load(selected_has_write_ptr + route_offset).to(tl.int1)
         key_offsets = tl.arange(0, BLOCK_K)
         value_offsets = value_block * BLOCK_V + tl.arange(0, BLOCK_V)
         key_mask = key_offsets < key_dim
@@ -230,7 +232,7 @@ if triton is not None:
         for event in range(length):
             event_base = (((batch_id * experts + expert) * length + event) * heads + head)
             event_active = tl.load(event_mask_ptr + (batch_id * experts + expert) * length + event)
-            active = event_active & (event <= target_rank)
+            active = event_active & has_write & (event <= target_rank)
             k = tl.load(
                 event_k_ptr + event_base * key_dim + key_offsets,
                 mask=key_mask,
@@ -917,6 +919,7 @@ def _run_transition_first_chunk_triton(
         event_mask,
         selected_expert_for_kernel,
         selected_rank_for_kernel,
+        selected_has_write.contiguous(),
         batch,
         experts,
         heads,

@@ -1,0 +1,29 @@
+Local source inspection
+=======================
+git status --short --branch
+git rev-parse HEAD
+sha256sum fla/ops/state_moe/boundary.py
+rg -n "use_checkpoint|differentiable|index-only|boundary|refresh|checkpoint" fla/ops/state_moe/boundary.py tests/ops/test_state_moe_boundary.py
+python3 -m pytest -q tests/ops/test_state_moe_boundary.py
+
+NiceData target
+===============
+model_id=2102819
+org_id=0
+pod=mpi-1921216079-launcher
+
+Remote audit setup
+==================
+Uploaded current boundary.py to /tmp/refine_b_gradient_audit_20261205/boundary.py
+Uploaded audit_b_gradient.py to /tmp/refine_b_gradient_audit_20261205/audit.py
+PYTHONPATH=/workspace/flash-linear-attention python3 /tmp/refine_b_gradient_audit_20261205/audit.py /tmp/refine_b_gradient_audit_20261205/boundary.py
+
+Background jobs
+===============
+refine-b-gradient-audit-20261205-r1
+refine-b-gradient-audit-20261205-r2
+refine-b-gradient-audit-20261205-r3
+
+The first two attempts failed only in the audit result collector. The third
+attempt completed with exit code 0 and emitted the raw JSON recorded in
+raw_results.json.

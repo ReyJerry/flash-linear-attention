@@ -30,7 +30,7 @@
     "model_name": "fla4",
     "org_id": 0,
     "task_id": 20602842,
-    "path": "/mnt/cephfs/akseli/state_moe_round1_training/outputs/mom_340M_250M_formal_16gpu/final-model-ckpt.pth",
+    "path": "<retained on controlled NiceData storage>",
     "size_bytes": 1498804462
   },
   "remote_read_only_jobs": [

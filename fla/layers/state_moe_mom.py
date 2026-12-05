@@ -19,7 +19,12 @@ from fla.ops.state_moe.mom import chunk_state_moe_mom
 
 
 class StateMoEMoM(nn.Module):
-    """Shared-projection State MoE with hard write Top-1 and soft read Top-K."""
+    """Shared-projection State MoE with coupled write and read routing.
+
+    The refinement M2 variant includes the hard write expert in the read set
+    and uses the selected router probability as a continuous write gate.  The
+    older uncoupled behavior remains available for historical ablations.
+    """
 
     def __init__(
         self,
@@ -34,6 +39,8 @@ class StateMoEMoM(nn.Module):
         norm_eps: float = 1e-5,
         residual_scale: float = 1.0,
         chunk_size: int = 64,
+        include_write_in_read: bool = True,
+        use_selected_write_gate: bool = True,
     ) -> None:
         super().__init__()
         if not 1 <= read_topk <= num_experts:
@@ -52,6 +59,8 @@ class StateMoEMoM(nn.Module):
         self.use_short_conv = use_short_conv
         self.residual_scale = residual_scale
         self.chunk_size = chunk_size
+        self.include_write_in_read = include_write_in_read
+        self.use_selected_write_gate = use_selected_write_gate
 
         self.q_proj = nn.Linear(hidden_size, self.key_dim, bias=False)
         self.k_proj = nn.Linear(hidden_size, self.key_dim, bias=False)
@@ -111,12 +120,21 @@ class StateMoEMoM(nn.Module):
         k = rearrange(k, 'b t (h d) -> b t h d', h=self.num_heads)
         v = rearrange(v, 'b t (h d) -> b t h d', h=self.num_heads)
 
-        router_logits = self.router(hidden_states)
-        read_logits, read_idx = torch.topk(router_logits.float(), self.read_topk, dim=-1)
-        read_weight = torch.softmax(read_logits, dim=-1)
+        router_logits = self.router(hidden_states).float()
         write_idx = router_logits.argmax(dim=-1)
+        write_score = router_logits.gather(-1, write_idx.unsqueeze(-1)).squeeze(-1)
+        write_gate = torch.sigmoid(write_score)
+        read_logits, read_idx = torch.topk(router_logits, self.read_topk, dim=-1)
+        if self.include_write_in_read:
+            write_is_read = (read_idx == write_idx.unsqueeze(-1)).any(dim=-1)
+            read_idx = read_idx.clone()
+            read_idx[..., -1] = torch.where(write_is_read, read_idx[..., -1], write_idx)
+            read_logits = router_logits.gather(-1, read_idx)
+        read_weight = torch.softmax(read_logits, dim=-1)
         g = -self.A_log.float().exp() * F.softplus(self.a_proj(hidden_states).float() + self.dt_bias)
         beta = self.b_proj(hidden_states).float().sigmoid()
+        if self.use_selected_write_gate:
+            beta = beta * write_gate.unsqueeze(-1)
         output, _ = chunk_state_moe_mom(
             q=q,
             k=k,

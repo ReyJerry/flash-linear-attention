@@ -1,0 +1,97 @@
+{
+  "run_id": "refine_b_gradient_audit_20261205",
+  "candidate": "B_boundary",
+  "scope": "P0 gradient audit only",
+  "public_source_modified": false,
+  "long_training_started": false,
+  "source": {
+    "git_commit": "60b4f7d6e92d5a5c0b880e5102c49b6f5b8e057d",
+    "boundary_py_sha256": "8427a4779003abc73981ad986308b2da96a167314ee50053062214386dd576d1",
+    "audit_script_sha256": "84fe734d6eb8948918bdc56a8ab5495044244ce1222a26956a2eb2cfcc692efa"
+  },
+  "target": {
+    "model_id": 2102819,
+    "model_name": "fla4",
+    "org_id": 0,
+    "pod_name": "mpi-1921216079-launcher",
+    "device": "NVIDIA H20",
+    "device_count": 8,
+    "torch": "2.9.0+cu128",
+    "triton": "3.5.0",
+    "python": "3.11.14"
+  },
+  "shape": {
+    "B": 1,
+    "T": 10,
+    "H": 2,
+    "dk": 4,
+    "dv": 6,
+    "E": 4,
+    "R": 2,
+    "Kr": 2,
+    "refresh_interval": 3,
+    "write_route": "fixed [0,1,2,3,0,1,2,3,0,1]"
+  },
+  "attempts": [
+    {
+      "job_id": "refine-b-gradient-audit-20261205-r1",
+      "state": "failed",
+      "exit_code": 1,
+      "reason": "audit collector treated None gradient as a tensor"
+    },
+    {
+      "job_id": "refine-b-gradient-audit-20261205-r2",
+      "state": "failed",
+      "exit_code": 1,
+      "reason": "audit collector indexed a None cross-window gradient"
+    },
+    {
+      "job_id": "refine-b-gradient-audit-20261205-r3",
+      "state": "succeeded",
+      "exit_code": 0
+    }
+  ],
+  "fp32_private_checkpoint_equivalence": {
+    "max_abs": 0.0,
+    "max_rel": 0.0,
+    "loss_abs": 0.0,
+    "read_idx_equal": true,
+    "grad_none_off": [1, 2, 3, 4],
+    "grad_none_on": [],
+    "missing_gradient_mismatch": [1, 2, 3, 4]
+  },
+  "fp32_private_cross_window_gradients_off": {
+    "q_tokens_0_2": 0.30089715123176575,
+    "k_tokens_0_2": null,
+    "v_tokens_0_2": null
+  },
+  "fp32_private_cross_window_gradients_on": {
+    "q_tokens_0_2": 0.30089715123176575,
+    "k_tokens_0_2": 4.320154190063477,
+    "v_tokens_0_2": 5.79842472076416
+  },
+  "bf16_private_checkpoint_equivalence": {
+    "max_abs": 0.0,
+    "max_rel": 0.0,
+    "loss_abs": 0.0,
+    "read_idx_equal": true,
+    "grad_none_off": [1, 2, 3, 4],
+    "grad_none_on": [],
+    "missing_gradient_mismatch": [1, 2, 3, 4]
+  },
+  "fp32_private_vs_independent_write_scan": {
+    "checkpoint_max_abs": 0.0,
+    "checkpoint_max_rel": 0.0
+  },
+  "public_dynamic_path_checkpoint_instrumentation": {
+    "checkpoint_calls": 0,
+    "output_finite": true,
+    "gradient_finite": true,
+    "finite_is_not_correctness": true
+  },
+  "local_existing_pytest": {
+    "command": "python3 -m pytest -q tests/ops/test_state_moe_boundary.py",
+    "exit_code": 1,
+    "result": "blocked: local Python has no pytest module"
+  }
+}

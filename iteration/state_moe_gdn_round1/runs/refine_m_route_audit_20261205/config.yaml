@@ -1,0 +1,7 @@
+run_id: refine_m_route_audit_20261205
+variant: M2_refinement_probe
+probe: first_8192_embedding_rows
+route_definition: write_top1_read_top2_same_router
+source_job_ids: [refine-m-route-audit-20261205-r1, refine-m-route-embedding-probe-20261205-r1, refine-m-route-embedding-summary-20261205-r1]
+dtype: bfloat16
+formal_training: false

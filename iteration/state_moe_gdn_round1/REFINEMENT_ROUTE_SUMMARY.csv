@@ -1,0 +1,3 @@
+model,source,layers,tokens,p_max_max,p_max_median,e_eff_min,e_eff_median,active_experts_min,layers_p_max_ge_0_90,layers_e_eff_lt_2
+S,iteration/state_moe_gdn_round1/runs/s_static_aligned_route_diagnostics_20261205/raw_results.json,24,,0.999420166015625,0.79449462890625,1.0059677825167828,1.9745310973667314,8,9,12
+B,iteration/state_moe_gdn_round1/runs/b_boundary_aligned_route_diagnostics_20261205/raw_results.json,24,,1.0,0.5856781005859375,1.0,3.0581994280765348,1,6,7

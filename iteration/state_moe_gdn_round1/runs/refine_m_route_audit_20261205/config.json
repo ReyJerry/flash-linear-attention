@@ -10,7 +10,7 @@
   },
   "historical_config": {
     "model_name": "state_moe_mom_340M",
-    "checkpoint": "/mnt/cephfs/akseli/state_moe_round1_training/outputs/mom_340M_250M_formal_16gpu/final-model-ckpt.pth",
+    "checkpoint": "<retained on controlled NiceData storage>",
     "checkpoint_size_bytes": 1498804462,
     "block_size": 4096,
     "vocab_size": 32000,
@@ -50,7 +50,7 @@
     "remote_model_name": "fla4",
     "remote_org_id": 0,
     "remote_task_id": 20602842,
-    "remote_checkpoint": "/mnt/cephfs/akseli/state_moe_round1_training/outputs/mom_340M_250M_formal_16gpu/final-model-ckpt.pth",
+    "remote_checkpoint": "<retained on controlled NiceData storage>",
     "remote_jobs": [
       "refine-m-route-audit-20261205-r1",
       "refine-m-route-embedding-summary-20261205-r1"

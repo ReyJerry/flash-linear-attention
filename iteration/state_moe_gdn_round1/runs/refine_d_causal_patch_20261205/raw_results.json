@@ -1,0 +1,16 @@
+{
+  "run_id": "refine_d_causal_patch_20261205",
+  "variant": "D2_rank_minus_one_mask_patch",
+  "source_file": "fla/ops/state_moe/exact.py",
+  "change": "selected-state Triton readout now receives selected_has_write and disables all event updates when selected_rank=-1",
+  "formal_dtype": "bfloat16_io_fp32_accumulation",
+  "fp64_formal_path": false,
+  "local_py_compile": "passed",
+  "local_pytest": "not_available_pytest_command_missing",
+  "h20_actual_triton_regression": "passed_in_refine_d_causal_audit_20261205",
+  "status": "causal_pass_backward_partial",
+  "h20_prefix_output_max_abs_diff": 0.0,
+  "h20_future_output_max_abs_diff": 0.625,
+  "h20_triton_fallback_calls": 0,
+  "h20_forward_backward_selected_ids": "equal_but_recomputed_not_saved"
+}

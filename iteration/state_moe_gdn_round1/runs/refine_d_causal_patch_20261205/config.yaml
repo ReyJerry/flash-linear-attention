@@ -1,0 +1,7 @@
+run_id: refine_d_causal_patch_20261205
+variant: D2_rank_minus_one_mask_patch
+shape_target: B1_T4_H1_dk64_dv8_E2_r4_Kr1
+dtype: bfloat16
+accumulation: float32
+formal_fp64: false
+h20_regression: pending

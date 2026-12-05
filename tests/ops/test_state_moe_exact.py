@@ -214,6 +214,50 @@ def test_exact_d2_triton_transition_matches_bf16_reference():
     assert torch.allclose(candidate_state, reference_state, rtol=2e-5, atol=2e-5)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='D2 transition kernel requires H20/CUDA')
+def test_exact_d2_triton_rank_minus_one_does_not_read_future_write():
+    torch.manual_seed(20261205)
+    batch, length, heads, key_dim, value_dim, experts, index_dim = 1, 4, 1, 64, 8, 2, 4
+    dtype = torch.bfloat16
+    q = torch.zeros(batch, length, heads, key_dim, device='cuda', dtype=dtype)
+    k = torch.zeros_like(q)
+    q[:, 0, 0, 0] = -1
+    q[:, 1:, 0, 0] = 1
+    k[:, :2, 0, 0] = 1
+    k[:, 2:, 0, 0] = -1
+    v = torch.zeros(batch, length, heads, value_dim, device='cuda', dtype=dtype)
+    v[:, 2:, 0, 0] = 32
+    log_decay = torch.full((batch, length, heads), -0.05, device='cuda', dtype=dtype)
+    beta = torch.full((batch, length, heads), 0.5, device='cuda', dtype=dtype)
+    address = torch.zeros(experts, key_dim, device='cuda', dtype=dtype)
+    address[0, 0] = 1
+    address[1, 0] = -1
+    index_proj = torch.zeros(key_dim, index_dim, device='cuda', dtype=dtype)
+    index_proj[:index_dim, :index_dim] = torch.eye(index_dim, device='cuda', dtype=dtype)
+    gamma = torch.zeros(heads, device='cuda', dtype=dtype)
+
+    _, _, baseline_metadata = exact_projected_state_routing(
+        q, k, v, log_decay, beta, address, index_proj, gamma,
+        read_topk=1, index_dim=index_dim, chunk_size=length,
+        use_checkpoint=False, return_metadata=True, _use_triton_transition=False,
+    )
+    changed_v = v.clone()
+    changed_v[:, 2:, 0, 0] = -32
+    baseline, _, _ = exact_projected_state_routing(
+        q, k, v, log_decay, beta, address, index_proj, gamma,
+        read_topk=1, index_dim=index_dim, chunk_size=length,
+        use_checkpoint=False, _use_triton_transition=True,
+    )
+    changed, _, _ = exact_projected_state_routing(
+        q, k, changed_v, log_decay, beta, address, index_proj, gamma,
+        read_topk=1, index_dim=index_dim, chunk_size=length,
+        use_checkpoint=False, _use_triton_transition=True,
+    )
+    assert baseline_metadata is not None
+    assert baseline_metadata.read_to_write_rank[0, 0, 0].item() == -1
+    assert torch.allclose(changed[:, :1], baseline[:, :1], rtol=2e-2, atol=2e-2)
+
+
 def test_exact_transition_first_is_causal_across_chunk_boundaries():
     inputs = _inputs(requires_grad=False)
     baseline, baseline_state, _ = exact_projected_state_routing(

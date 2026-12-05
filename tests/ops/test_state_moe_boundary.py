@@ -159,6 +159,27 @@ def test_dynamic_routes_batch_read_metadata_after_write_scan(monkeypatch):
     assert fast_meta["dispatch_path"] == "write_only_boundary_scan+full_sequence_sparse_read"
 
 
+def test_public_dynamic_path_forwards_checkpoint_setting(monkeypatch):
+    inputs = _inputs(batch=1, length=8, heads=1, key_dim=4, value_dim=5, experts=3)
+    observed = []
+    original = boundary_ops._build_dynamic_boundary_metadata
+
+    def counted_metadata(*args, **kwargs):
+        observed.append(args[-1])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(boundary_ops, "_build_dynamic_boundary_metadata", counted_metadata)
+    state_moe_boundary(
+        *inputs[:6],
+        index_proj=inputs[6],
+        gamma=inputs[7],
+        refresh_interval=3,
+        kernel_tile_size=2,
+        read_topk=2,
+    )
+    assert observed == [True]
+
+
 def test_compact_write_events_preserve_batch_expert_causality():
     write_idx = torch.tensor([[1, 0, 1, 2], [2, 2, 0, 1]], dtype=torch.int64)
     event_tokens, event_is_write, streams, cu_seqlens = _build_compact_write_events(write_idx, num_experts=3)

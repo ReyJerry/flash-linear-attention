@@ -19,7 +19,7 @@
   },
   "historical_config": {
     "model_name": "state_moe_mom_340M",
-    "checkpoint": "/mnt/cephfs/akseli/state_moe_round1_training/outputs/mom_340M_250M_formal_16gpu/final-model-ckpt.pth",
+    "checkpoint": "<retained on controlled NiceData storage>",
     "checkpoint_size_bytes": 1498804462,
     "block_size": 4096,
     "vocab_size": 32000,
@@ -91,9 +91,9 @@
     "job_id": "refine-m-route-audit-20261205-r1",
     "state": "succeeded",
     "task_index": 0,
-    "log_path": "/data/codex-nicedata-jobs/refine-m-route-audit-20261205-r1/task-0000.log",
+    "log_path": "<retained on controlled NiceData storage>",
     "result": {
-      "checkpoint": "/mnt/cephfs/akseli/state_moe_round1_training/outputs/mom_340M_250M_formal_16gpu/final-model-ckpt.pth",
+      "checkpoint": "<retained on controlled NiceData storage>",
       "file_size_bytes": 1498804462,
       "map_location": "cpu",
       "router_related_tensors": [
@@ -452,9 +452,9 @@
     "job_id": "refine-m-route-embedding-summary-20261205-r1",
     "state": "succeeded",
     "task_index": 0,
-    "log_path": "/data/codex-nicedata-jobs/refine-m-route-embedding-summary-20261205-r1/task-0000.log",
+    "log_path": "<retained on controlled NiceData storage>",
     "result": {
-      "checkpoint": "/mnt/cephfs/akseli/state_moe_round1_training/outputs/mom_340M_250M_formal_16gpu/final-model-ckpt.pth",
+      "checkpoint": "<retained on controlled NiceData storage>",
       "embedding_key": "transformer.wte.weight",
       "probe_rows": 8192,
       "note": "Embedding-row probe only. It is not a sequence hidden-state route diagnostic.",

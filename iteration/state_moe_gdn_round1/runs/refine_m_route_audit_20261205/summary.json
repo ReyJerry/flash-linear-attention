@@ -1,0 +1,5 @@
+{
+  "status": "partial",
+  "reason": "healthy route probe captured, full refinement diagnostics and aligned H20 benchmark remain pending",
+  "raw_path": "runs/refine_m_route_audit_20261205/raw_results.json"
+}

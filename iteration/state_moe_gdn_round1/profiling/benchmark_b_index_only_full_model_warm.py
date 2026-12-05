@@ -137,11 +137,30 @@ class BoundaryIndexOnlyForCausalLM(nn.Module):
         self.norm = RMSNorm(hidden_size, eps=1e-6)
         self.lm_head = nn.Linear(hidden_size, vocab_size, bias=False)
 
-    def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        labels: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         hidden_states = self.embeddings(input_ids)
         for layer in self.layers:
             hidden_states = layer(hidden_states)
-        return self.norm(hidden_states)
+        hidden_states = self.norm(hidden_states)
+        if labels is None:
+            return hidden_states
+        logits = self.lm_head(hidden_states)
+        shift_labels = torch.cat(
+            (
+                labels[..., 1:],
+                torch.full_like(labels[..., :1], -100),
+            ),
+            dim=-1,
+        )
+        criterion = FusedCrossEntropyLoss(inplace_backward=True, reduction="mean")
+        return criterion(
+            logits.reshape(-1, logits.shape[-1]),
+            shift_labels.reshape(-1),
+        )
 
 
 def initialize_distributed() -> tuple[int, int, int, bool]:
@@ -250,7 +269,6 @@ def source_metadata(runtime_source_root: Path, args: argparse.Namespace) -> dict
 def run_optimizer_step(
     model: nn.Module,
     optimizer: AdamW,
-    criterion: nn.Module,
     batches: list[torch.Tensor],
     first_batch: int,
     grad_accumulation_steps: int,
@@ -266,19 +284,7 @@ def run_optimizer_step(
         )
         with sync_context:
             input_ids = batches[first_batch + micro_idx]
-            hidden_states = model(input_ids)
-            shift_labels = torch.cat(
-                (
-                    input_ids[..., 1:],
-                    torch.full_like(input_ids[..., :1], criterion.ignore_index),
-                ),
-                dim=1,
-            )
-            logits = model.module.lm_head(hidden_states) if distributed else model.lm_head(hidden_states)
-            loss = criterion(
-                logits.reshape(shift_labels.numel(), -1),
-                shift_labels.reshape(-1),
-            )
+            loss = model(input_ids, labels=input_ids)
             loss = loss / grad_accumulation_steps
             if not torch.isfinite(loss):
                 raise FloatingPointError(f"non-finite loss: {loss.detach().item()}")
@@ -454,8 +460,6 @@ def main() -> None:
             weight_decay=0.1,
             fused=True,
         )
-        criterion = FusedCrossEntropyLoss(inplace_backward=True, reduction="mean")
-
         torch.cuda.reset_peak_memory_stats(device)
         if distributed:
             dist.barrier()
@@ -471,7 +475,6 @@ def main() -> None:
             run_optimizer_step(
                 model,
                 optimizer,
-                criterion,
                 batches,
                 batch_cursor,
                 args.grad_accumulation_steps,
@@ -488,7 +491,6 @@ def main() -> None:
                 run_optimizer_step(
                     model,
                     optimizer,
-                    criterion,
                     batches,
                     batch_cursor,
                     args.grad_accumulation_steps,
@@ -507,7 +509,6 @@ def main() -> None:
                 run_optimizer_step(
                     model,
                     optimizer,
-                    criterion,
                     batches,
                     batch_cursor,
                     args.grad_accumulation_steps,

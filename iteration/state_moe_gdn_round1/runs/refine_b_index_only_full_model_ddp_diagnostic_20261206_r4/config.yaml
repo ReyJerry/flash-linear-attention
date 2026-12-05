@@ -1,0 +1,10 @@
+run_id: refine_b_index_only_full_model_ddp_diagnostic_20261206_r4
+job_id: refine-b-index-only-full-model-ddp-diagnostic-20261206-r4
+variant: B_boundary_index_only_full_model_ddp_reducer_diagnosis
+parameters: 374687936
+context_length: 4096
+global_batch_tokens: 131072
+world_size: 8
+ddp_find_unused_parameters: true
+ddp_static_graph: false
+status: safety_only_pass_find_unused_parameters

@@ -1,0 +1,13 @@
+{
+  "run_id": "refine_b_index_only_fineweb_smoke_8gpu_20261205",
+  "job_id": "refine-b-index-only-fineweb-smoke-8gpu-20261205-r1",
+  "variant": "B_boundary_index_only_softmax_top1",
+  "world_size": 8,
+  "shape": "B1_per_rank_T4096_hidden1024_layers24_H8_dk64_dv128",
+  "global_batch_tokens": 131072,
+  "steps_completed": 0,
+  "status": "failed_illegal_memory",
+  "failure": "CUDA illegal memory access in later _build_compact_events after index-only prototype execution in full DDP model",
+  "formal_training_started": false,
+  "interpretation": "index_only_scan prototype is not safe for full-model training and remains disabled for formal paths"
+}

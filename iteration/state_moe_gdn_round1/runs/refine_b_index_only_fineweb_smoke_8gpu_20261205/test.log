@@ -1,0 +1,3 @@
+Index-only full-model FineWeb smoke failed before optimizer step with CUDA illegal memory access.
+The reported stack reached _build_compact_events after the prototype scan.
+No loss or throughput result is accepted from this run. Prototype remains excluded from formal training until memory safety is fixed.

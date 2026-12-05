@@ -1,0 +1,10 @@
+run_id: refine_b_index_only_fineweb_smoke_8gpu_20261205
+variant: B_boundary_index_only_softmax_top1
+source_sha: 9e4e81fd
+hardware: 8x NVIDIA H20
+model: hidden1024_layers24_H8_dk64_dv128
+context: 4096
+global_batch_tokens: 131072
+precision: bf16
+formal_training: false
+status: failed_illegal_memory

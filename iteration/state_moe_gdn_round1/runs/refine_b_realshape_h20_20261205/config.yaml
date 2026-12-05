@@ -1,0 +1,8 @@
+run_id: refine_b_realshape_h20_20261205
+variant: B_boundary_public_dynamic_operator
+source_sha: 1a8a870e
+hardware: NVIDIA H20
+shape: B1_T4096_H8_dk64_dv128_E16_R4_Kr2_refresh64_tile64
+input_contract: qk_l2_normalized_bf16, v_bf16, decay[-0.08,0], beta[0,0.25], normalized route keys
+transition: official_gdn_chunkwise_wy_ut
+status: real_shape_operator_pass_full_layer_and_route_health_pending

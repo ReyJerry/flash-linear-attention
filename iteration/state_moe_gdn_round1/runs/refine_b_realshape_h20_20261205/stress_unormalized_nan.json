@@ -1,0 +1,12 @@
+{
+  "run_id": "refine-b-realshape-h20-fwdbwd-20261205-r1",
+  "shape": "B1_T4096_H8_dk64_dv128_E16_R4_Kr2_refresh64_tile64",
+  "input_contract": "unnormalized random q/k, unconstrained random beta",
+  "forward_seconds": 20.6808178425,
+  "backward_seconds": 40.7985589504,
+  "peak_allocated_gib": 1.3768820765,
+  "output_finite": false,
+  "final_state_finite": false,
+  "grad_finite": false,
+  "interpretation": "stress failure outside the production Q/K normalization and beta contract, retained as raw evidence"
+}

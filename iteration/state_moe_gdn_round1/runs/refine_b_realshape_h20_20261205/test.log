@@ -1,0 +1,4 @@
+Real-shape normalized BF16 public dynamic B operator passed on H20.
+Forward 0.954447 s, backward 2.003404 s, peak allocated 1.376298 GiB.
+Output, final state, and all gradients were finite.
+This is an operator-level result. Full 340M end-to-end throughput and route health remain open.

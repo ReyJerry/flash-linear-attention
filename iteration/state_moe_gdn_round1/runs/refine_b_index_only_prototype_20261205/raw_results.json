@@ -69,5 +69,18 @@
     "q_grad_available": true,
     "backward_mode": "official GDN chunk recompute per boundary window",
     "formal_fused_backward": false
+  },
+  "autograd_official_recompute_h20_realshape": {
+    "job_id": "refine-b-index-only-official-realshape-h20-20261205-r1",
+    "shape": "B1_T4096_H8_dk64_dv128_E16_R4",
+    "forward_seconds": 0.4976093397,
+    "backward_seconds": 2.3562139794,
+    "peak_allocated_gib": 0.0901875496,
+    "output_requires_grad": true,
+    "output_finite": true,
+    "all_grads_finite": true,
+    "q_grad_available": true,
+    "backward_mode": "official GDN chunk recompute per boundary window",
+    "formal_fused_backward": false
   }
 }

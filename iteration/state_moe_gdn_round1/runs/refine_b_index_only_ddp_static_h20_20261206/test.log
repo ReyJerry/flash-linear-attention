@@ -1,0 +1,3 @@
+8-process DDP 24-layer real-shape index-only two-step smoke passed with static_graph=True and find_unused_parameters=False.
+Loss 10.5765 -> 10.2694. No illegal memory observed.
+This is a safety result, not a formal performance or 250M result.

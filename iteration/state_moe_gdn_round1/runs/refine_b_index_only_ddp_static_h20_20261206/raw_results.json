@@ -1,0 +1,12 @@
+{
+  "run_id": "refine_b_index_only_ddp_static_h20_20261206",
+  "job_id": "refine-b-index-only-ddp-static-h20-20261206-r1",
+  "device": "8x NVIDIA H20",
+  "shape": "B1_T4096_hidden1024_layers24_H8_dk64_dv128_E16",
+  "steps": 2,
+  "find_unused_parameters": false,
+  "static_graph": true,
+  "losses": [10.5765390396,10.2693948746],
+  "status": "ddp_safety_pass_performance_probe_pending",
+  "interpretation": "static_graph avoids illegal-memory failure without find_unused reducer traversal in the tested two-step path"
+}

@@ -1,0 +1,28 @@
+run_id: refine_b_index_only_full_model_warm_20261206
+job_id: refine-b-index-only-full-model-warm-20261206-r1
+variant: B_boundary_index_only_full_model_warm
+controller_branch: research/state_moe_gdn_round1
+controller_sha_at_launch: 797e57526c3bc39ca61f2ffca5a1b18db1bc5c55
+benchmark_script_sha256_at_launch: 9571c132c6757e69117fa01b4c8598d284b9e6fb1172a53acfc6381c8181ab40
+source_root: /workspace/flash-linear-attention
+hardware: 8x NVIDIA H20
+model: hidden1024_layers24_heads8_head_dim64_value_head_dim128_params374687936
+state_moe: index_only_scan=true write_gate_mode=softmax_top1 experts=16 read_topk=2 index_dim=4 refresh_interval=64
+context_length: 4096
+precision: bf16
+fineweb_root: /mnt/cephfs/akseli/fineweb-edu/sample/100BT
+parquet: 000_00000.parquet
+tokenizer: /mnt/cephfs/akseli/tokenizer/TinyLlama_v1.1
+micro_batch_size_per_rank: 1
+gradient_accumulation_steps: 4
+global_batch_tokens: 131072
+warmup_steps_excluded: 3
+steady_state_steps: 7
+seed: 42
+ddp_find_unused_parameters: false
+ddp_static_graph: true
+status: BLOCKED_DDP_REDUCER_INTERNAL_ASSERT
+failure: "PyTorch reducer.cpp:1634 expect_autograd_hooks_ during first backward"
+formal_training_started: false
+accepted_throughput: false
+remote_log: /data/codex-nicedata-jobs/refine-b-index-only-full-model-warm-20261206-r1/task-0000.log

@@ -304,6 +304,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--measure-steps", type=int, default=7)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--run-id", default=RUN_ID)
+    parser.add_argument(
+        "--diagnostic-ddp",
+        action="store_true",
+        help="run exactly two optimizer steps with find_unused_parameters=True and no static graph",
+    )
     parser.add_argument("--controller-sha", required=True)
     parser.add_argument("--controller-branch", default="research/state_moe_gdn_round1")
     parser.add_argument("--script-sha256", required=True)
@@ -315,10 +321,23 @@ def write_record(path: Path, record: dict[str, Any]) -> None:
     path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def failure_record(args: argparse.Namespace, error: BaseException, rank: int | None = None) -> dict[str, Any]:
+def failure_record(
+    args: argparse.Namespace,
+    error: BaseException,
+    *,
+    rank: int | None = None,
+    world_size: int | None = None,
+    local_rank: int | None = None,
+    parameter_count: int | None = None,
+) -> dict[str, Any]:
+    global_batch_tokens = (
+        world_size * args.batch_size_per_rank * args.seq_len * args.grad_accumulation_steps
+        if world_size is not None
+        else None
+    )
     return {
         "schema_version": 1,
-        "run_id": RUN_ID,
+        "run_id": args.run_id,
         "variant": "B_boundary_index_only_full_model_warm",
         "status": "failed_full_model_benchmark",
         "failure": {
@@ -328,7 +347,16 @@ def failure_record(args: argparse.Namespace, error: BaseException, rank: int | N
             "traceback": traceback.format_exc(limit=40),
         },
         "hardware": torch.cuda.get_device_name(torch.cuda.current_device()) if torch.cuda.is_available() else None,
+        "topology": {
+            "world_size": world_size,
+            "local_rank": local_rank,
+            "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
+            "distributed_backend": "nccl" if world_size and world_size > 1 else None,
+            "ddp_find_unused_parameters": True if args.diagnostic_ddp and world_size and world_size > 1 else False if world_size and world_size > 1 else None,
+            "ddp_static_graph": False if args.diagnostic_ddp and world_size and world_size > 1 else True if world_size and world_size > 1 else None,
+        },
         "model": {
+            "parameters": parameter_count,
             "hidden_size": 1024,
             "num_hidden_layers": 24,
             "num_heads": 8,
@@ -343,7 +371,8 @@ def failure_record(args: argparse.Namespace, error: BaseException, rank: int | N
             "context_length": args.seq_len,
             "micro_batch_size_per_rank": args.batch_size_per_rank,
             "gradient_accumulation_steps": args.grad_accumulation_steps,
-            "global_batch_tokens": None,
+            "global_batch_tokens": global_batch_tokens,
+            "benchmark_mode": "bounded_ddp_reducer_diagnosis" if args.diagnostic_ddp else "full_model_warm",
             "dtype": "bfloat16",
             "dataset": "FineWeb-Edu sample 100BT",
             "parquet": args.parquet,
@@ -353,6 +382,7 @@ def failure_record(args: argparse.Namespace, error: BaseException, rank: int | N
             "steady_state_p50_seconds": None,
             "steady_state_p90_seconds": None,
             "steady_state_global_tokens_per_second": None,
+            "accepted_throughput_result": False,
         },
         "provenance": {
             "controller_git_sha": args.controller_sha,
@@ -365,16 +395,25 @@ def failure_record(args: argparse.Namespace, error: BaseException, rank: int | N
 
 def main() -> None:
     args = parse_args()
+    if args.diagnostic_ddp:
+        args.warmup_steps = 0
+        args.measure_steps = 1
     if args.seq_len != 4096:
         raise ValueError("the B refinement benchmark is fixed at seq_len=4096")
     if args.batch_size_per_rank != 1:
         raise ValueError("the B refinement benchmark is fixed at batch_size_per_rank=1")
     if args.grad_accumulation_steps != 4:
         raise ValueError("the B refinement benchmark is fixed at grad_accumulation_steps=4")
-    if args.warmup_steps < 1 or args.measure_steps < 2:
+    if args.diagnostic_ddp:
+        if args.warmup_steps != 0 or args.measure_steps != 1:
+            raise ValueError("diagnostic mode must run exactly two optimizer steps")
+    elif args.warmup_steps < 1 or args.measure_steps < 2:
         raise ValueError("use at least one warmup step and two steady-state samples")
 
     rank: int | None = None
+    world_size: int | None = None
+    local_rank: int | None = None
+    parameter_count: int | None = None
     distributed = False
     try:
         rank, world_size, local_rank, distributed = initialize_distributed()
@@ -398,13 +437,15 @@ def main() -> None:
 
         model = BoundaryIndexOnlyForCausalLM().to(device=device, dtype=torch.bfloat16)
         parameter_count = sum(parameter.numel() for parameter in model.parameters())
+        find_unused_parameters = bool(args.diagnostic_ddp)
+        static_graph = not args.diagnostic_ddp
         if distributed:
             model = DistributedDataParallel(
                 model,
                 device_ids=[local_rank],
                 output_device=local_rank,
-                find_unused_parameters=False,
-                static_graph=True,
+                find_unused_parameters=find_unused_parameters,
+                static_graph=static_graph,
             )
         optimizer = AdamW(
             model.parameters(),
@@ -485,17 +526,23 @@ def main() -> None:
 
         record: dict[str, Any] = {
             "schema_version": 1,
-            "run_id": RUN_ID,
+            "run_id": args.run_id,
             "variant": "B_boundary_index_only_full_model_warm",
-            "status": "passed" if rank == 0 else "worker",
+            "status": (
+                "safety_only_pass_find_unused_parameters"
+                if args.diagnostic_ddp and rank == 0
+                else "passed"
+                if rank == 0
+                else "worker"
+            ),
             "hardware": torch.cuda.get_device_name(device),
             "topology": {
                 "world_size": world_size,
                 "local_rank": local_rank,
                 "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
                 "distributed_backend": "nccl" if distributed else None,
-                "ddp_find_unused_parameters": False if distributed else None,
-                "ddp_static_graph": True if distributed else None,
+                "ddp_find_unused_parameters": find_unused_parameters if distributed else None,
+                "ddp_static_graph": static_graph if distributed else None,
             },
             "model": {
                 "parameters": parameter_count,
@@ -528,6 +575,8 @@ def main() -> None:
                 "micro_batch_size_per_rank": args.batch_size_per_rank,
                 "gradient_accumulation_steps": args.grad_accumulation_steps,
                 "global_batch_tokens": world_size * args.batch_size_per_rank * args.seq_len * args.grad_accumulation_steps,
+                "benchmark_mode": "bounded_ddp_reducer_diagnosis" if args.diagnostic_ddp else "full_model_warm",
+                "formal_training": not args.diagnostic_ddp,
                 "optimizer": "AdamW(fused=True)",
                 "lr": 3e-4,
                 "betas": [0.9, 0.95],
@@ -557,6 +606,12 @@ def main() -> None:
                     else []
                 ),
                 "warmup_step_seconds": warmup_times if rank == 0 else [],
+                "accepted_throughput_result": not args.diagnostic_ddp,
+                "interpretation": (
+                    "two optimizer steps only, find_unused_parameters=True overhead included, safety evidence only"
+                    if args.diagnostic_ddp
+                    else "cold/JIT excluded from steady-state"
+                ),
             },
             "loss": {
                 "finite": all(torch.isfinite(torch.tensor(value)) for value in loss_values),
@@ -579,7 +634,17 @@ def main() -> None:
             dist.destroy_process_group()
     except BaseException as error:
         if rank in (None, 0):
-            write_record(args.output, failure_record(args, error, rank=rank))
+            write_record(
+                args.output,
+                failure_record(
+                    args,
+                    error,
+                    rank=rank,
+                    world_size=world_size,
+                    local_rank=local_rank,
+                    parameter_count=parameter_count,
+                ),
+            )
         raise
 
 

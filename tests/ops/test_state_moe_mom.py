@@ -98,6 +98,29 @@ def test_m2_dispatch_removes_known_write_read_candidates(monkeypatch):
     assert int((read_idx == write_idx.unsqueeze(-1)).sum()) == 3
 
 
+def test_compact_metadata_uses_local_token_offsets_for_multiple_batches():
+    write_idx = torch.tensor(
+        [[0, 1, 2, 3], [0, 1, 2, 3]],
+        dtype=torch.int32,
+    )
+    read_idx = torch.stack(
+        [write_idx, (write_idx + 1).remainder(4)],
+        dim=-1,
+    )
+    generic = _build_compact_events(write_idx, read_idx, num_experts=4)
+    compact = _build_compact_events(
+        write_idx,
+        read_idx,
+        num_experts=4,
+        deduplicate_write_reads=True,
+    )
+
+    for generic_value, compact_value in zip(generic, compact, strict=True):
+        torch.testing.assert_close(generic_value, compact_value)
+    assert generic[3].tolist() == [0, 2, 4, 6, 8, 10, 12, 14, 16]
+    assert generic[0].tolist() == [0, 3, 0, 1, 1, 2, 2, 3, 4, 7, 4, 5, 5, 6, 6, 7]
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA is required for the chunkwise implementation.')
 def test_state_moe_mom_bf16_matches_reference():
     torch.manual_seed(11)

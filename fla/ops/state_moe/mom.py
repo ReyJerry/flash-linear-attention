@@ -153,6 +153,7 @@ def _build_compact_events(
         # candidate list and are still handled by the stable event merge.
         token_ids = torch.arange(total_tokens, device=device, dtype=torch.long)
         batch_ids = token_ids // T
+        local_tokens = token_ids.remainder(T)
         write_experts = write_idx.reshape(-1).long()
         read_experts = read_idx.reshape(-1).long()
         read_tokens = token_ids[:, None].expand(-1, Kr).reshape(-1)
@@ -160,9 +161,9 @@ def _build_compact_events(
         duplicate_read = read_experts == write_experts[:, None].expand(-1, Kr).reshape(-1)
 
         write_streams = batch_ids * num_experts + write_experts
-        write_base_keys = write_streams * T + token_ids
+        write_base_keys = write_streams * T + local_tokens
         read_streams = read_batches * num_experts + read_experts
-        read_base_keys = read_streams * T + read_tokens
+        read_base_keys = read_streams * T + read_tokens.remainder(T)
         write_keys = write_base_keys * (Kr + 1)
         read_priorities = torch.arange(1, Kr + 1, device=device, dtype=torch.long).repeat(total_tokens)
         read_keys = read_base_keys * (Kr + 1) + read_priorities
@@ -183,12 +184,13 @@ def _build_compact_events(
     else:
         token_ids = torch.arange(total_tokens, device=device, dtype=torch.long)
         batch_ids = token_ids // T
+        local_tokens = token_ids.remainder(T)
         write_streams = batch_ids * num_experts + write_idx.reshape(-1).long()
-        write_base_keys = write_streams * T + token_ids
+        write_base_keys = write_streams * T + local_tokens
         read_tokens = token_ids[:, None].expand(-1, Kr).reshape(-1)
         read_batches = batch_ids[:, None].expand(-1, Kr).reshape(-1)
         read_streams = read_batches * num_experts + read_idx.reshape(-1).long()
-        read_base_keys = read_streams * T + read_tokens
+        read_base_keys = read_streams * T + read_tokens.remainder(T)
         write_keys = write_base_keys * (Kr + 1)
         read_priorities = torch.arange(1, Kr + 1, device=device, dtype=torch.long)
         read_keys = read_base_keys * (Kr + 1) + read_priorities.repeat(total_tokens)

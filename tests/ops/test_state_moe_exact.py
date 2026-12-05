@@ -258,6 +258,43 @@ def test_exact_d2_triton_rank_minus_one_does_not_read_future_write():
     assert torch.allclose(changed[:, :1], baseline[:, :1], rtol=2e-2, atol=2e-2)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='D2 transition kernel requires H20/CUDA')
+def test_exact_d2_saved_route_backward_is_finite():
+    torch.manual_seed(20261205)
+    batch, length, heads, key_dim, value_dim, experts, index_dim = 1, 64, 1, 64, 32, 3, 4
+    dtype = torch.bfloat16
+    q = torch.randn(batch, length, heads, key_dim, device='cuda', dtype=dtype, requires_grad=True)
+    k = torch.randn_like(q, requires_grad=True)
+    v = torch.randn(batch, length, heads, value_dim, device='cuda', dtype=dtype, requires_grad=True)
+    log_decay = torch.full((batch, length, heads), -0.05, device='cuda', dtype=dtype, requires_grad=True)
+    beta = torch.full((batch, length, heads), 0.2, device='cuda', dtype=dtype, requires_grad=True)
+    address = torch.randn(experts, key_dim, device='cuda', dtype=dtype, requires_grad=True)
+    index_proj = torch.randn(key_dim, index_dim, device='cuda', dtype=dtype, requires_grad=True)
+    gamma = torch.full((heads,), 0.1, device='cuda', dtype=dtype, requires_grad=True)
+
+    output, final_state, _ = exact_projected_state_routing(
+        q,
+        k,
+        v,
+        log_decay,
+        beta,
+        address,
+        index_proj,
+        gamma,
+        read_topk=2,
+        index_dim=index_dim,
+        chunk_size=64,
+        use_checkpoint=False,
+        _use_triton_transition=True,
+    )
+    (output.float().square().mean() + 0.1 * final_state.float().square().mean()).backward()
+    assert torch.isfinite(output.float()).all()
+    assert torch.isfinite(final_state).all()
+    for tensor in (q, k, v, log_decay, beta, address, index_proj, gamma):
+        assert tensor.grad is not None
+        assert torch.isfinite(tensor.grad.float()).all()
+
+
 def test_exact_transition_first_is_causal_across_chunk_boundaries():
     inputs = _inputs(requires_grad=False)
     baseline, baseline_state, _ = exact_projected_state_routing(

@@ -1,0 +1,3 @@
+G64 374.46M-parameter full-model H20 warm control passed.
+First sample 2.584s includes compilation/autotuning. Five stable samples have P50 0.112165s, P90 0.112347s, 36,517.76 tok/s, and 4.503 GiB peak allocation.
+This is a compute denominator control with random tokens, not formal FineWeb training.

@@ -1,0 +1,17 @@
+{
+  "run_id": "refine_g64_full_model_warm_h20_20261205",
+  "job_id": "refine-g64-full-model-warm-samples-h20-20261205-r1",
+  "device": "NVIDIA H20",
+  "params": 374460800,
+  "shape": "B=1,T=4096,hidden=1024,layers=24,H=8,dk=64,dv=128",
+  "dtype": "bfloat16 model",
+  "samples_seconds": [2.5840793028,0.1154805645,0.1121646017,0.1127969921,0.1119733974,0.1123466417,0.1120330244],
+  "stable_seconds": [0.1121646017,0.1127969921,0.1119733974,0.1123466417,0.1120330244],
+  "stable_p50_seconds": 0.1121646017,
+  "stable_p90_seconds": 0.1123466417,
+  "stable_p50_tokens_per_second": 36517.75996,
+  "stable_tokens_per_second": [36517.75996,36313.02506,36580.11719,36458.58868,36560.64826],
+  "peak_allocated_gib": 4.5034899712,
+  "loss_finite": true,
+  "scope": "full-model compute control with random tokens, not FineWeb/global-batch formal training"
+}

@@ -1,0 +1,9 @@
+run_id: refine_g64_full_model_warm_h20_20261205
+variant: G64_full_model_compute_control
+source_sha: 4a7db2ce
+hardware: NVIDIA H20
+shape: B1_T4096_hidden1024_layers24_H8_dk64_dv128
+params: 374460800
+input: random token smoke, not FineWeb
+precision: bf16
+status: warmed_compute_control_not_formal_training

@@ -1,0 +1,14 @@
+run_id: refine_s_softmax_fineweb_smoke_8gpu_20261205
+variant: S_static_softmax_top1
+source_sha: 0985e0e5
+hardware: 8x NVIDIA H20
+model: hidden1024_layers24_H8_dk64_dv128_params374509568
+context: 4096
+global_batch_tokens: 131072
+micro_batch_per_gpu: 1
+grad_accumulation: 4
+precision: bf16
+dataset: FineWeb-Edu 000_00000.parquet
+tokenizer: TinyLlama_v1.1
+formal_250m: false
+status: real_fineweb_smoke_pass

@@ -40,10 +40,12 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
 from fla.ops.common.chunk_delta_h import chunk_gated_delta_rule_fwd_h
-from fla.ops.common.gate import chunk_gate_cumsum_fwd
-from fla.ops.gated_delta_rule.chunk_fwd_intra import chunk_gated_delta_rule_fwd_intra
+try:
+    from fla.ops.gated_delta_rule.chunk_fwd_intra import chunk_gated_delta_rule_fwd_intra
+except ModuleNotFoundError:  # pragma: no cover - compatibility with older FLA checkouts
+    from fla.ops.gated_delta_rule.chunk_fwd import chunk_gated_delta_rule_fwd_intra
 from fla.ops.utils.constant import RCP_LN2
-from fla.ops.utils.index import prepare_chunk_indices
+from fla.ops.utils import chunk_local_cumsum, prepare_chunk_indices
 
 
 def _validate_inputs(
@@ -432,7 +434,7 @@ def static_state_moe_write_only(
         initial_state=initial_state,
         chunk_size=chunk_size,
     )
-    if chunk_size not in (16, 32, 64):
+    if q.is_cuda and chunk_size not in (16, 32, 64):
         raise ValueError('write-only WY/UT requires chunk_size 16, 32, or 64.')
     if scale is None:
         scale = q.shape[-1] ** -0.5
@@ -456,7 +458,7 @@ def static_state_moe_write_only(
 
     if q.is_cuda:
         chunk_indices = prepare_chunk_indices(cu_seqlens, chunk_size)
-        event_g_cumsum = chunk_gate_cumsum_fwd(
+        event_g_cumsum = chunk_local_cumsum(
             g=event_g,
             chunk_size=chunk_size,
             scale=RCP_LN2,

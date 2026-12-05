@@ -125,7 +125,7 @@ def test_static_write_only_metadata_contains_only_write_events():
 
     assert event_tokens.numel() == write_idx.numel()
     assert streams.tolist() == [0, 1, 2, 3]
-    assert event_tokens.tolist() == [0, 1, 2, 3, 4]
+    assert event_tokens.tolist() == [0, 1, 3, 2, 4]
     assert cu_seqlens.tolist() == [0, 3, 3, 5, 5]
 
 

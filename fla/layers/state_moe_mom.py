@@ -96,6 +96,7 @@ class StateMoEMoM(nn.Module):
         attention_mask: torch.Tensor | None = None,
         past_key_values=None,
         use_cache: bool = False,
+        output_attentions: bool = False,
         **kwargs,
     ):
         if hidden_states.ndim != 3:
@@ -154,7 +155,7 @@ class StateMoEMoM(nn.Module):
         else:
             output = self.o_norm(output)
         output = self.o_proj(rearrange(output, 'b t h d -> b t (h d)')) * self.residual_scale
-        return output, None, None
+        return output, None, past_key_values
 
 
 __all__ = ['StateMoEMoM']

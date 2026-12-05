@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "run_id": "refine_b_index_only_full_model_warm_20261206_r5",
+  "job_id": "refine-b-index-only-full-model-warm-20261206-r5",
+  "variant": "B_boundary_index_only_full_model_warm",
+  "status": "passed_short_warmed_full_model",
+  "formal_training_started": false,
+  "hardware": "8x NVIDIA H20",
+  "model": {
+    "parameters": 374687936,
+    "hidden_size": 1024,
+    "num_hidden_layers": 24,
+    "num_heads": 8,
+    "head_dim": 64,
+    "value_head_dim": 128,
+    "dtype": "bfloat16",
+    "index_only_scan": true,
+    "write_gate_mode": "softmax_top1",
+    "num_experts": 16,
+    "read_topk": 2,
+    "index_dim": 4,
+    "refresh_interval": 64,
+    "kernel_tile_size": 64
+  },
+  "data": {
+    "dataset": "FineWeb-Edu sample 100BT",
+    "parquet": "000_00000.parquet",
+    "tokenizer": "TinyLlama_v1.1",
+    "pretokenized_sequences_per_rank": 44,
+    "pretokenized_tokens_per_rank": 180224
+  },
+  "training_contract": {
+    "context_length": 4096,
+    "micro_batch_size_per_rank": 1,
+    "gradient_accumulation_steps": 4,
+    "global_batch_tokens": 131072,
+    "optimizer": "AdamW(fused=True)",
+    "lr": 0.0003,
+    "betas": [
+      0.9,
+      0.95
+    ],
+    "weight_decay": 0.1,
+    "formal_training": true,
+    "long_training": false
+  },
+  "topology": {
+    "world_size": 8,
+    "distributed_backend": "nccl",
+    "ddp_find_unused_parameters": false,
+    "ddp_static_graph": false
+  },
+  "loss": {
+    "all_steps": [
+      10.55308723449707,
+      9.977827072143555,
+      9.41491413116455,
+      9.472687721252441,
+      8.966256141662598,
+      8.762027740478516,
+      8.015362739562988,
+      7.940901756286621,
+      7.7249860763549805,
+      7.626346588134766,
+      7.420881748199463
+    ],
+    "finite": true,
+    "cold_step": 10.55308723449707,
+    "last_step": 7.420881748199463
+  },
+  "timing": {
+    "cold_step_seconds": 21.9409127086401,
+    "warmup_steps_excluded": 3,
+    "steady_state_steps": 7,
+    "steady_state_step_seconds": [
+      20.241087161004543,
+      21.63155096769333,
+      23.166234575212002,
+      23.861540034413338,
+      23.64793772250414,
+      24.735698707401752,
+      22.74157278239727
+    ],
+    "steady_state_p50_seconds": 23.166234575212002,
+    "steady_state_p90_seconds": 24.211203503608704,
+    "steady_state_global_tokens_per_second": 5657.8897003938555,
+    "steady_state_global_tokens_per_second_samples": [
+      6475.54150413999,
+      6059.297375197725,
+      5657.8897003938555,
+      5493.023493494834,
+      5542.639765803665,
+      5298.900247389367,
+      5763.541565667528
+    ],
+    "accepted_throughput_result": true,
+    "interpretation": "cold/JIT excluded from steady-state; short benchmark only"
+  },
+  "memory": {
+    "peak_allocated_gib_max_rank": 12.121092796325684,
+    "peak_reserved_gib_max_rank": 12.376953125
+  },
+  "comparison": {
+    "g64_warm_global_tokens_per_second": 258801.684147036,
+    "ratio_vs_g64": 0.021855,
+    "ratio_scope": "same 8x H20, 4K, global batch, BF16 warmed full-model schema",
+    "acceptance_target_ratio": 0.9
+  },
+  "provenance": {
+    "controller_git_sha": "2a3c5cc4",
+    "controller_git_branch": "research/state_moe_gdn_round1",
+    "benchmark_script_sha256_remote": "bf46e2c79dbe5c6351e94a39903b8bad7fa2b4de6d0302ff91b2cab25ceaac64",
+    "runtime_source_root": "/workspace/flash-linear-attention"
+  },
+  "remaining_gates": [
+    "algorithmic efficiency optimization toward >=0.90 G64",
+    "fused production backward",
+    "route health",
+    "aligned validation"
+  ]
+}

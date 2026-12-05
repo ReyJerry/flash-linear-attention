@@ -1,0 +1,14 @@
+{
+  "run_id": "refine_b_full_layer_h20_20261205",
+  "job_id": "refine-b-full-layer-h20-t4096-20261205-r1",
+  "device": "NVIDIA H20",
+  "dtype": "torch.bfloat16",
+  "shape": "B=1,T=4096,hidden=1024,H=8,dk=64,dv=128,E=16,Kr=2",
+  "shortconv": true,
+  "forward_seconds": 0.8376325443,
+  "backward_seconds": 1.8520039544,
+  "output_finite": true,
+  "grad_finite": true,
+  "peak_allocated_gib": 0.5585985184,
+  "status": "full_layer_finite_e2e_training_pending"
+}

@@ -1,0 +1,4 @@
+B full Boundary layer T4096 BF16 H20 smoke passed.
+Projection, ShortConv, route, official transition, output gate/norm, and backward were finite.
+Forward 0.838 s, backward 1.852 s, peak 0.559 GiB.
+Full 340M e2e throughput and route-health training remain pending.

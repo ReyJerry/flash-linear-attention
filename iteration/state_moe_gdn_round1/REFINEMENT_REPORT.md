@@ -55,10 +55,10 @@ The B smoke memory discrepancy is retained instead of choosing one value silentl
 
 ## Remaining acceptance work
 
-1. Re-run the new B public-path gradient regression on H20 and verify checkpoint on/off equivalence after the caller fix.
-2. Replace B's repeated full-dv refresh scan with the shared low-dimensional transition path after the gradient gate passes.
-3. Run a real sequence-level M route diagnostic with the aligned M2 code and verify M1/M2 labels, ShortConv, residual scale, and backbone initialization under the common protocol.
-4. Run the shared S/B `softmax_top1` calibration on H20, inspect beta and route distributions, and recheck M under the same route guardrail. The calibration is not accepted until the H20 runtime path is measured.
+1. Complete B full-layer/e2e T4096 profiling and replace the repeated full-dv refresh scan with the shared low-dimensional transition path.
+2. Run a real sequence-level M route diagnostic with the aligned M2 code and verify M1/M2 labels, ShortConv, residual scale, and backbone initialization under the common protocol.
+3. Run the shared S/B `softmax_top1` calibration through the full mixer, inspect beta and route distributions, and recheck M under the same route guardrail.
+4. Complete D fused compact backward and T4096 production profiling.
 5. Establish a warmed G64 control and same-topology end-to-end profiles at T512, 2048, 4096, and 8192. Use only these measurements for throughput ratios.
 6. Only after the mathematical, route, production-path, and performance gates pass, run aligned 340M BF16 training to 250M tokens. No candidate is currently accepted for that new main matrix.
 

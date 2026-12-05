@@ -989,6 +989,144 @@ def _run_transition_first_chunk_triton(
     return result
 
 
+def _scatter_compact_event_gradient(
+    event_gradient: torch.Tensor,
+    event_tokens: torch.Tensor,
+    event_mask: torch.Tensor,
+    batch: int,
+    length: int,
+) -> torch.Tensor:
+    """Scatter an expert-major event gradient back to the original time axis."""
+
+    tail_shape = event_gradient.shape[3:]
+    if event_gradient.ndim == 3:
+        tail_shape = ()
+        mask = event_mask
+    else:
+        mask = event_mask[(...,) + (None,) * (event_gradient.ndim - 3)]
+    values = event_gradient * mask
+    batch_index = torch.arange(batch, device=event_tokens.device, dtype=torch.long)[:, None, None]
+    batch_index = batch_index.expand_as(event_tokens)
+    flat_index = (batch_index * length + event_tokens.to(torch.long)).reshape(-1)
+    output = torch.zeros((batch * length, *tail_shape), device=event_gradient.device, dtype=event_gradient.dtype)
+    output.index_add_(0, flat_index, values.reshape(-1, *tail_shape))
+    return output.reshape(batch, length, *tail_shape)
+
+
+def _official_compact_final_state_backward(
+    state: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_decay: torch.Tensor,
+    beta: torch.Tensor,
+    write_gate: torch.Tensor,
+    grad_final_state: torch.Tensor,
+    compact_write_layout: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Run the official GDN chunk backward for D's compact write transition.
+
+    This helper covers only the final-state adjoint.  It intentionally omits
+    the sparse readout and dynamic routing adjoints, which remain in the
+    reference graph.  Compact expert rows are flattened into independent GDN
+    sequences, and invalid padded rows are masked after the official backward.
+    """
+
+    from fla.ops.common.chunk_delta_h import chunk_gated_delta_rule_fwd_h
+    from fla.ops.gated_delta_rule.chunk_bwd import chunk_gated_delta_rule_bwd
+    from fla.ops.gated_delta_rule.chunk_fwd_intra import chunk_gated_delta_rule_fwd_intra
+
+    batch, length, heads, key_dim = k.shape
+    experts = state.shape[2]
+    value_dim = v.shape[-1]
+    event_tokens, event_mask, _ = compact_write_layout
+    event_k = _gather_compact_events(k, event_tokens).float().contiguous()
+    event_v = _gather_compact_events(v, event_tokens).float().contiguous()
+    event_decay = _gather_compact_events(log_decay, event_tokens).float().contiguous()
+    event_beta = _gather_compact_events(beta, event_tokens).float().contiguous()
+    event_gate = _gather_compact_events(write_gate.unsqueeze(-1), event_tokens).squeeze(-1).float().contiguous()
+
+    active = event_mask[..., None]
+    event_k = event_k.masked_fill(~active[..., None], 0.0)
+    event_v = event_v.masked_fill(~active[..., None], 0.0)
+    event_decay = event_decay.masked_fill(~active, 0.0)
+    event_beta = event_beta.masked_fill(~active, 0.0)
+    event_gate = event_gate.masked_fill(~event_mask, 0.0)
+
+    flat_batch = batch * experts
+    compact_k = event_k.reshape(flat_batch, length, heads, key_dim)
+    compact_v = event_v.reshape(flat_batch, length, heads, value_dim)
+    compact_decay = event_decay.reshape(flat_batch, length, heads)
+    compact_beta = event_beta.reshape(flat_batch, length, heads)
+    compact_gate = event_gate.reshape(flat_batch, length)
+    compact_mask = event_mask.reshape(flat_batch, length)
+    cumulative_decay = compact_decay.cumsum(dim=1)
+    effective_beta = compact_beta * compact_gate[..., None]
+    initial_state = state.permute(0, 2, 1, 3, 4).reshape(flat_batch, heads, key_dim, value_dim).contiguous()
+    dht = grad_final_state.permute(0, 2, 1, 3, 4).reshape(flat_batch, heads, key_dim, value_dim).float().contiguous()
+
+    # The official GDN kernels use the same gated-delta transition as D's
+    # compact write stream.  A zero query/output adjoint isolates the final
+    # state path while retaining the exact WY/UT inter- and intra-chunk bwd.
+    w, u, A = chunk_gated_delta_rule_fwd_intra(
+        k=compact_k,
+        v=compact_v,
+        g=cumulative_decay,
+        beta=effective_beta,
+        chunk_size=64,
+    )
+    h, v_new, _ = chunk_gated_delta_rule_fwd_h(
+        k=compact_k,
+        w=w,
+        u=u,
+        g=cumulative_decay,
+        initial_state=initial_state,
+        output_final_state=False,
+        chunk_size=64,
+    )
+    zero_q = torch.zeros_like(compact_k)
+    zero_output_gradient = torch.zeros_like(compact_v)
+    _, dcompact_k, dcompact_v, dcompact_beta, dcompact_decay, dcompact_state, _, _ = chunk_gated_delta_rule_bwd(
+        q=zero_q,
+        k=compact_k,
+        v=compact_v,
+        g=cumulative_decay,
+        beta=effective_beta,
+        A=A,
+        scale=1.0,
+        initial_state=initial_state,
+        do=zero_output_gradient,
+        dht=dht,
+        chunk_size=64,
+        w=w,
+        v_new=v_new,
+        h=h,
+    )
+
+    # GDN returns the adjoint of cumulative log decay.  D's input stores the
+    # per-event increment, so apply the reverse cumulative sum before scatter.
+    dcompact_decay = torch.flip(
+        torch.cumsum(torch.flip(dcompact_decay, dims=(1,)), dim=1),
+        dims=(1,),
+    )
+    d_beta_eff = dcompact_beta
+    dcompact_beta = d_beta_eff * compact_gate
+    dcompact_gate = (d_beta_eff * compact_beta).sum(dim=2)
+    dcompact_k = dcompact_k.reshape(batch, experts, length, heads, key_dim)
+    dcompact_v = dcompact_v.reshape(batch, experts, length, heads, value_dim)
+    dcompact_decay = dcompact_decay.reshape(batch, experts, length, heads)
+    dcompact_beta = dcompact_beta.reshape(batch, experts, length, heads)
+    dcompact_gate = dcompact_gate.reshape(batch, experts, length)
+    dstate = dcompact_state.reshape(batch, experts, heads, key_dim, value_dim).permute(0, 2, 1, 3, 4).contiguous()
+    return (
+        dstate,
+        _scatter_compact_event_gradient(dcompact_k, event_tokens, event_mask, batch, length),
+        _scatter_compact_event_gradient(dcompact_v, event_tokens, event_mask, batch, length),
+        _scatter_compact_event_gradient(dcompact_decay, event_tokens, event_mask, batch, length),
+        _scatter_compact_event_gradient(dcompact_beta, event_tokens, event_mask, batch, length),
+        _scatter_compact_event_gradient(dcompact_gate, event_tokens, event_mask, batch, length),
+    )
+
+
 class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
     """Use Triton for forward and the validated reference graph for backward.
 
@@ -1077,6 +1215,34 @@ class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
                 differentiable.append(position)
         if not differentiable:
             return (None,) * 15
+        if (
+            grad_output is None
+            and grad_final_state is not None
+            and _triton_transition_supported(
+                recomputed[0],
+                recomputed[1],
+                ctx.index_dim,
+                recomputed[1].shape[1],
+            )
+        ):
+            dstate, dk, dv, dlog_decay, dbeta, dwrite_gate = _official_compact_final_state_backward(
+                recomputed[0],
+                recomputed[2],
+                recomputed[3],
+                recomputed[4],
+                recomputed[5],
+                recomputed[7],
+                grad_final_state,
+                ctx.compact_write_layout,
+            )
+            result = [None] * 15
+            result[0] = dstate.to(recomputed[0]) if recomputed[0].requires_grad else None
+            result[2] = dk.to(recomputed[2]) if recomputed[2].requires_grad else None
+            result[3] = dv.to(recomputed[3]) if recomputed[3].requires_grad else None
+            result[4] = dlog_decay.to(recomputed[4]) if recomputed[4].requires_grad else None
+            result[5] = dbeta.to(recomputed[5]) if recomputed[5].requires_grad else None
+            result[7] = dwrite_gate.to(recomputed[7]) if recomputed[7].requires_grad else None
+            return tuple(result)
         with torch.enable_grad():
             reference_output, reference_state = _run_transition_first_chunk(
                 *recomputed,

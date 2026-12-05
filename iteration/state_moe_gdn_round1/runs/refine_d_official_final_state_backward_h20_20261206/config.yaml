@@ -1,0 +1,6 @@
+run_id: refine_d_official_final_state_backward_h20_20261206
+variant: D_official_GDN_final_state_backward_partial
+source_file_sha256: 651856554f6c8c25f7f08cc9451dbf171f32890a9be72a8ed73130dffd74eda3
+job_id: refine-d-official-final-state-backward-h20-20261206-r1
+pytest: 1 passed, 14 deselected in 1.46s
+scope: final-state adjoint only; sparse readout backward pending

@@ -296,6 +296,53 @@ def test_exact_d2_saved_route_backward_is_finite():
         assert torch.isfinite(tensor.grad.float()).all()
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='official GDN backward requires CUDA')
+def test_exact_d2_official_final_state_backward_matches_reference():
+    torch.manual_seed(20261206)
+    batch, length, heads, key_dim, value_dim, experts, index_dim = 1, 64, 1, 64, 32, 3, 4
+    dtype = torch.bfloat16
+
+    def make_inputs():
+        q = torch.randn(batch, length, heads, key_dim, device='cuda', dtype=dtype, requires_grad=True)
+        k = torch.randn_like(q, requires_grad=True)
+        v = torch.randn(batch, length, heads, value_dim, device='cuda', dtype=dtype, requires_grad=True)
+        log_decay = torch.full((batch, length, heads), -0.05, device='cuda', dtype=dtype, requires_grad=True)
+        beta = torch.full((batch, length, heads), 0.2, device='cuda', dtype=dtype, requires_grad=True)
+        address = torch.randn(experts, key_dim, device='cuda', dtype=dtype, requires_grad=True)
+        index_proj = torch.randn(key_dim, index_dim, device='cuda', dtype=dtype, requires_grad=True)
+        gamma = torch.full((heads,), 0.1, device='cuda', dtype=dtype, requires_grad=True)
+        return q, k, v, log_decay, beta, address, index_proj, gamma
+
+    candidate_inputs = make_inputs()
+    reference_inputs = tuple(t.detach().clone().requires_grad_() for t in candidate_inputs)
+    _, candidate_state, _ = exact_projected_state_routing(
+        *candidate_inputs,
+        read_topk=2,
+        index_dim=index_dim,
+        chunk_size=64,
+        use_checkpoint=False,
+        _use_triton_transition=True,
+    )
+    _, reference_state, _ = exact_projected_state_routing(
+        *reference_inputs,
+        read_topk=2,
+        index_dim=index_dim,
+        chunk_size=64,
+        use_checkpoint=False,
+        _use_triton_transition=False,
+    )
+    (candidate_state.float().square().mean()).backward()
+    (reference_state.float().square().mean()).backward()
+    assert torch.allclose(candidate_state, reference_state, rtol=2e-2, atol=2e-2)
+    for candidate, reference in zip(candidate_inputs, reference_inputs):
+        if reference.grad is None:
+            assert candidate.grad is None or torch.count_nonzero(candidate.grad).item() == 0
+            continue
+        assert candidate.grad is not None
+        assert torch.isfinite(candidate.grad.float()).all()
+        assert torch.allclose(candidate.grad.float(), reference.grad.float(), rtol=8e-2, atol=2e-2)
+
+
 def test_exact_d2_backward_replays_saved_compact_route(monkeypatch):
     """The formal Triton-forward wrapper must replay forward route metadata.
 

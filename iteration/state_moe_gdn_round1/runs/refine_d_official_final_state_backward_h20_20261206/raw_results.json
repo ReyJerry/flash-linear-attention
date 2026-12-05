@@ -1,0 +1,24 @@
+{
+  "run_id": "refine_d_official_final_state_backward_h20_20261206",
+  "variant": "D official GDN final-state adjoint for compact transition",
+  "git_code_sha": "pending-next-commit",
+  "source_file_sha256": "651856554f6c8c25f7f08cc9451dbf171f32890a9be72a8ed73130dffd74eda3",
+  "device": "NVIDIA H20",
+  "precision": "BF16 inputs with FP32 accumulation",
+  "status": "passed_partial_final_state_only",
+  "job_id": "refine-d-official-final-state-backward-h20-20261206-r1",
+  "pytest": "1 passed, 14 deselected in 1.46s",
+  "scope": "official GDN WY/UT backward for compact final-state adjoint only; formal sparse readout/output adjoint remains reference",
+  "comparison": "candidate/reference final-state outputs and gradients finite and within test tolerances",
+  "remaining_gates": [
+    "sparse readout adjoint",
+    "dynamic routing adjoint",
+    "T4096 production profile",
+    "full-model throughput"
+  ],
+  "full_backward_regression": "14 passed, 1 deselected",
+  "subagent_test_jobs": [
+    "d_exact_official_final_state_bwd_20261206_r3_mxaxgicq",
+    "d_exact_backward_regression_20261206_mxaxi8b5"
+  ]
+}

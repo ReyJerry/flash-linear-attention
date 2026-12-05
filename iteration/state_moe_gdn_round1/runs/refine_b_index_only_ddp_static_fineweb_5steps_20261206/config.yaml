@@ -1,0 +1,13 @@
+run_id: refine_b_index_only_ddp_static_fineweb_5steps_20261206
+variant: B_boundary_index_only_static_graph_fineweb_smoke
+source_sha: 9e4e81fd
+hardware: 8x NVIDIA H20
+model: hidden1024_layers24_H8_dk64_dv128_E16
+context: 4096
+global_batch_tokens: 131072
+steps: 5
+find_unused_parameters: false
+static_graph: true
+precision: bf16
+formal_250m: false
+status: passed_safety_smoke_performance_partial

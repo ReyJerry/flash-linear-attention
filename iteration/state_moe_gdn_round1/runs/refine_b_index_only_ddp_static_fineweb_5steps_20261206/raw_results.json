@@ -1,0 +1,17 @@
+{
+  "run_id": "refine_b_index_only_ddp_static_fineweb_5steps_20261206",
+  "job_id": "refine-b-index-only-ddp-static-fineweb-5steps-20261206-r1",
+  "variant": "B_boundary_index_only_static_graph",
+  "device": "8x NVIDIA H20",
+  "params": 374687936,
+  "dataset": "FineWeb-Edu 000_00000.parquet",
+  "global_batch_tokens": 131072,
+  "steps": 5,
+  "losses": [10.5847854614,10.2595748901,9.6029701233,9.3272066116,8.4032154083],
+  "seconds": [21.55887454,18.74296254,19.26246478,19.07573020,19.12146994],
+  "tokens_per_s": [6079.7237,6993.1314,6804.5290,6871.1393,6854.7031],
+  "peak_allocated_gib_per_gpu": 11.6041340828,
+  "find_unused_parameters": false,
+  "static_graph": true,
+  "status": "passed_safety_smoke_performance_partial"
+}

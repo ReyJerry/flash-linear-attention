@@ -19,26 +19,26 @@ The five required guidance files were read in full and their SHA-256 values are 
 ## Candidate status
 
 - G: historical 250M control. A current warmed G64 denominator and the required 1,048,576-token held-out evaluation are pending.
-- M: historical checkpoint is M2, with Write Top-1 / Read Top-2 and no selected write gate. A new coupled M2 implementation is present in the working tree. Route proxy evidence is healthy, while sequence-level route diagnostics and aligned H20 profile are pending.
+- M: historical checkpoint is M2, with Write Top-1 / Read Top-2 and no selected write gate. A new coupled M2 implementation is committed and has a small H20 layer smoke. Route proxy evidence is healthy, while sequence-level route diagnostics and aligned H20 profile are pending.
 - S: historical aligned 250M evidence exists, but 12/24 layers have `E_eff < 2` and 9/24 have `p_max >= .90`. S is reopened and not selected.
 - B: B3 index-only checkpoints pass operator memory/throughput stress through T8192. The H20 P0 audit found missing public-path cross-window gradients because the caller forced `use_checkpoint=False`. The caller and no-grad reference branch are fixed. The isolated CUDA-only H20 comparison now passes exactly. Full pytest still has environment-related failures, while route concentration and the true low-dimensional scan remain unresolved.
-- D: D2 transition-forward H20 evidence exists. The selected-state rank=-1 causal regression now passes on H20 after the mask patch. The custom backward still recomputes route IDs and the actual fused/compact backward gate remains pending.
+- D: D2 transition-forward H20 evidence exists. The selected-state rank=-1 causal regression now passes on H20 after the mask patch. The custom backward now fixes saved selected IDs and the actual fused/compact backward gate remains pending.
 
 ## Latest refinements
 
 - Added `analysis/aggregate_route_diagnostics.py` and `REFINEMENT_ROUTE_SUMMARY.csv`.
 - Added `REFINEMENT_ACCEPTANCE.csv` with blank fields where strict evidence is absent.
 - Added M2 coupled write/read routing and selected write gate with historical behavior flags.
-- Added D selected-state `rank=-1` mask and an actual Triton-path regression test.
-- Added a reversible S/B `softmax_top1` write-gate calibration. Its H20 core formula probe passed, while full S/B layer integration and route-health validation are pending.
+- Added D selected-state `rank=-1` mask, saved selected IDs, and actual Triton-path regression tests.
+- Added a reversible S/B `softmax_top1` write-gate calibration. H20 core and route-only layer probes passed, while full mixer route-health validation is pending.
 - Added raw evidence directories for M route audit and D causal patch.
 
 ## Next gates
 
-1. H20 B public-path cross-refresh differentiable index gradient and checkpoint equivalence after the caller fix.
-2. Aligned M2 sequence-level route diagnostics and H20 warmed profile.
-3. D fixed-route backward ID snapshot and compact backward gate.
-4. Shared route calibration, followed by S/B/M route rechecks.
+1. B full-layer/e2e profile and true low-dimensional scan after the real-shape operator pass.
+2. Aligned M2 sequence-level route diagnostics and warmed profile.
+3. D fused compact backward and T4096 production profile.
+4. Route calibration training probe, followed by S/B/M route rechecks.
 5. Strict same-topology G64 and candidate end-to-end profiles.
 6. New aligned 250M runs only after all applicable gates pass.
 

@@ -13,8 +13,8 @@ This is an active refinement checkpoint. The historical `ROUND1_REPORT.md` remai
 | G | Historical 250M control | N/A | Official GDN historical path | 249,954,304 tokens, Validation CE 3.398217 on 32,768 tokens | `PARTIAL` |
 | M | Historical M2, Write Top-1 / Read Top-2 | Probe healthy, sequence-level full record missing | Historical official GDN delegation, new coupled M2 patch not trained | 249,954,304 tokens, Validation CE 3.479339 on 32,768 tokens | `PARTIAL` |
 | S | Aligned backbone, BF16 50-step smoke and historical 250M | `collapse_suspected` | Official GDN transition and backward with merged-event prototype | 249,954,304 tokens, Validation CE 3.546224 on 32,768 tokens | `PARTIAL` |
-| B | Aligned BF16 50-step smoke, B3 T8192 operator profile | `collapse_suspected` | Index gradient gate and fused scan remain open | 6,553,600 smoke tokens only, Validation CE 6.673019 on 32,768 tokens | `BLOCKED/PARTIAL` |
-| D | D2 transition-first Triton forward | Not measured | Fused Triton backward is false. Rank=-1 causal regression now passes on H20 | No formal training | `BLOCKED/PARTIAL` |
+| B | Aligned BF16 50-step smoke, B3 T8192 and real T4096 operator profiles | `collapse_suspected` | Isolated gradient gate passes, fused scan and full layer gate remain open | 6,553,600 smoke tokens only, Validation CE 6.673019 on 32,768 tokens | `BLOCKED/PARTIAL` |
+| D | D2 transition-first Triton forward | H20 T64 forward pass | Saved-ID reference backward passes, fused Triton backward is false | No formal training | `BLOCKED/PARTIAL` |
 
 The required fixed held-out validation size is at least 1,048,576 scored tokens. The current 32,768-token values are retained as historical observations and are not strict refinement acceptance results. A current warmed G64 end-to-end denominator at the same topology is also missing, so candidate throughput ratios are blank in `REFINEMENT_ACCEPTANCE.csv`.
 

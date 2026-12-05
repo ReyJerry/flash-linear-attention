@@ -1,0 +1,3 @@
+8-process DDP 24-layer real-shape FineWeb index-only safety workaround passed for 2 steps with find_unused_parameters=True.
+Loss 10.5765 -> 10.2696.
+The flag adds reducer traversal overhead and is not accepted as a production performance solution.

@@ -1,0 +1,9 @@
+run_id: refine_b_index_only_ddp_unused_h20_20261206
+variant: B_boundary_index_only_ddp_unused_parameter_safety
+source_sha: 9e4e81fd
+hardware: 8x NVIDIA H20
+shape: B1_T4096_hidden1024_layers24_H8_dk64_dv128_E16
+steps: 2
+find_unused_parameters: true
+formal_training: false
+status: safety_workaround_pass_performance_overhead_pending

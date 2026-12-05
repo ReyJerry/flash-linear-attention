@@ -44,6 +44,13 @@ The diagnostics use effective capacity rather than active-count alone. Read-weig
 
 Formal computation remains BF16 I/O with FP32 accumulation, decay/gate arithmetic, and optimizer precision where required. FP64 recurrent state and FP64 backward are excluded from refinement results.
 
+## Latest refinement evidence
+
+- M2 compact dispatch now removes duplicate Write/Read candidates before sorting. CPU metadata parity passed for 12 random seeds, with `B=2,T=4096,K_r=2` candidates reduced from 24,576 to 16,384. The H20 kernel parity and sequence-level route record remain open.
+- S write-only WY/UT with causal sparse readout passed the H20 real-shape no-grad gate at T4096 with P50 68.43 ms, P90 68.49 ms, about 59.9k tokens/s, and 0.138 GiB allocated. The backward path raises its explicit inference-only guard and remains excluded from formal training.
+- D now uses the official GDN chunk backward for the compact final-state adjoint when the upstream gradient contains only final-state loss. The H20 final-state comparison passed 1 test with 14 deselected, and the broader saved-route backward regression passed 14 tests with 1 deselected. Sparse readout and output adjoints still use the reference path.
+- B's optimized index-only scan passed a 24-layer static-graph DDP stack for five T4096 steps on eight H20 GPUs without illegal memory. The stack used 6.67 seconds per step after warmup and 6.926 GiB peak allocation. It excludes embedding, MLP, fused CE, and FineWeb loader cost, so it remains a safety and layer-compute record.
+
 ## Historical performance and quality evidence
 
 | Variant | Tokens | Train CE | Validation CE | Validation tokens | Peak allocated GiB/GPU | Reported tok/s/GPU | Comparison scope |

@@ -1,0 +1,9 @@
+run_id: refine_m2_realshape_h20_20261205
+variant: M2_coupled_realshape_layer
+source_sha: dad9751e
+hardware: NVIDIA H20
+shape: B1_T4096_hidden1024_H8_dk64_dv128_E16_Kr2
+input_dtype: bfloat16
+shortconv: true
+transition: official_gdn_chunkwise
+status: realshape_layer_pass_aligned_e2e_pending

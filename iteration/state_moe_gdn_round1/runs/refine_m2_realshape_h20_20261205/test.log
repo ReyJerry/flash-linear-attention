@@ -1,0 +1,4 @@
+M2 coupled real-shape H20 layer smoke passed.
+BF16 T4096 H8 dk64 dv128 E16 ShortConv output and gradients were finite.
+Forward 17.402 s, backward 29.607 s, peak 0.524 GiB, write-in-read fraction 1.0.
+This is a single-layer profile, not 340M e2e evidence.

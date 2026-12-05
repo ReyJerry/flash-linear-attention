@@ -1,0 +1,4 @@
+M2 coupled Write Top-1 / Read Top-2 H20 layer smoke passed.
+Output, BF16 backward, and router gradients were finite.
+Write-in-read fraction was 1.0.
+This is a small layer smoke, not aligned 340M training evidence.

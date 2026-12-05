@@ -1,0 +1,15 @@
+{
+  "run_id": "refine_m2_h20_layer_smoke_20261205",
+  "job_id": "refine-m2-h20-layer-smoke-20261205-r1",
+  "device": "NVIDIA H20",
+  "dtype": "torch.bfloat16",
+  "shape": "B=1,T=512,hidden=128,H=2,dk=4,dv=8,E=4,Kr=2",
+  "output_finite": true,
+  "grad_finite": true,
+  "router_grad_finite": true,
+  "write_in_read_fraction": 1.0,
+  "write_gate_min": 0.3932685256,
+  "write_gate_max": 0.8539127111,
+  "peak_allocated_gib": 0.3134412766,
+  "status": "layer_smoke_pass_aligned_training_pending"
+}

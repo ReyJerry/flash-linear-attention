@@ -1,0 +1,8 @@
+run_id: refine_m2_h20_layer_smoke_20261205
+variant: M2_coupled_write_read_gate
+source_sha: dad9751e
+hardware: NVIDIA H20
+shape: B1_T512_hidden128_H2_dk4_dv8_E4_Kr2
+input_dtype: bfloat16
+transition: official_gdn_chunkwise
+status: layer_smoke_pass_aligned_training_pending

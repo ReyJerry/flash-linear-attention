@@ -47,10 +47,10 @@ Formal computation remains BF16 I/O with FP32 accumulation, decay/gate arithmeti
 | G | 249,954,304 | 3.1290 | 3.398217 | 32,768 | 17.5015 | 19,230 | Historical 16-GPU control |
 | M | 249,954,304 | 3.2052 | 3.479339 | 32,768 | 19.6761 | 22,330 | Historical 16-GPU M2 |
 | S | 249,954,304 | 3.1952 | 3.546224 | 32,768 | 12.06 | 7,810 | Historical aligned 8-GPU run |
-| B | 6,553,600 | 6.6378 | 6.673019 | 32,768 | 20.05 | 1,060 | 50-step aligned smoke |
+| B | 6,553,600 | 6.6378 | 6.673019 | 32,768 | 20.05 reported run value; summary also records 18.6758 | 1,060 | 50-step aligned smoke |
 | D | — | — | — | — | 1.335 operator profile | 685 operator profile | Triton-forward/reference-backward at T512 |
 
-These rates are not used as a strict candidate-to-G64 ratio because topology and harness settings differ. The full raw records and source SHA references are preserved under the run directories listed in `REFINEMENT_ACCEPTANCE.csv`.
+The B smoke memory discrepancy is retained instead of choosing one value silently. The run-level report records 20.05 GiB while its summary records 18.6758 GiB under a different allocator definition. These rates are not used as a strict candidate-to-G64 ratio because topology and harness settings differ. The full raw records and source SHA references are preserved under the run directories listed in `REFINEMENT_ACCEPTANCE.csv`.
 
 ## Remaining acceptance work
 

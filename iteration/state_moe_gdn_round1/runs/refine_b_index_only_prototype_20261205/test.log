@@ -1,0 +1,4 @@
+CPU max boundary-index error 0.0.
+H20 BF16 T2048 dk64 dv128 output and gradients finite.
+Forward 12.373 s, backward 37.798 s, peak 0.280 GiB.
+Prototype is not formal training path.

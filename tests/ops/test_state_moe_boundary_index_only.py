@@ -1,0 +1,89 @@
+# Copyright (c) 2026, State MoE GDN Round 1 contributors
+
+import pytest
+import torch
+
+from fla.ops.state_moe.boundary import state_moe_boundary_ref
+from fla.ops.state_moe.boundary_index_only import boundary_index_only_scan
+
+
+def _inputs(device: torch.device, dtype: torch.dtype):
+    torch.manual_seed(41)
+    batch, length, heads, key_dim, value_dim, experts, index_dim = 1, 11, 2, 6, 9, 4, 3
+    q = torch.randn(batch, length, heads, key_dim, device=device, dtype=dtype)
+    k = torch.randn_like(q)
+    v = torch.randn(batch, length, heads, value_dim, device=device, dtype=dtype)
+    log_decay = -0.1 * torch.rand(batch, length, heads, device=device, dtype=torch.float32)
+    beta = torch.sigmoid(torch.randn(batch, length, heads, device=device, dtype=torch.float32))
+    write_idx = torch.tensor([[0, 1, 0, 2, 3, 1, 2, 0, 3, 1, 2]], device=device)
+    route_keys = torch.randn(experts, key_dim, device=device, dtype=torch.float32)
+    index_proj = torch.randn(key_dim, index_dim, device=device, dtype=torch.float32)
+    gamma = torch.full((batch, length, heads), 0.25, device=device, dtype=torch.float32)
+    return q, k, v, log_decay, beta, write_idx, route_keys, index_proj, gamma
+
+
+def test_index_only_scan_matches_full_boundary_projection():
+    device = torch.device("cpu")
+    q, k, v, decay, beta, write_idx, route_keys, index_proj, gamma = _inputs(device, torch.float32)
+    _, _, metadata = state_moe_boundary_ref(
+        q,
+        k,
+        v,
+        decay,
+        beta,
+        route_keys,
+        index_proj=index_proj,
+        gamma=gamma,
+        write_idx=write_idx,
+        refresh_interval=4,
+        kernel_tile_size=3,
+        read_topk=2,
+        return_metadata=True,
+        full_sequence=False,
+    )
+    index_state = boundary_index_only_scan(
+        q,
+        k,
+        v,
+        decay,
+        beta,
+        write_idx,
+        num_experts=4,
+        index_dim=3,
+        refresh_interval=4,
+        kernel_tile_size=3,
+        use_official=False,
+    )
+    expected = metadata["boundary_checkpoints"][..., :3]
+    torch.testing.assert_close(index_state, expected, atol=2e-5, rtol=2e-5)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required for the BF16 index-only gate")
+def test_index_only_scan_bf16_real_shape_is_finite_and_differentiable():
+    device = torch.device("cuda")
+    batch, length, heads, key_dim, value_dim, experts, index_dim = 1, 2048, 8, 64, 128, 16, 4
+    q = torch.randn(batch, length, heads, key_dim, device=device, dtype=torch.bfloat16, requires_grad=True)
+    k = torch.randn_like(q, requires_grad=True)
+    v = torch.randn(batch, length, heads, value_dim, device=device, dtype=torch.bfloat16, requires_grad=True)
+    decay = (-0.08 * torch.rand(batch, length, heads, device=device, dtype=torch.float32)).requires_grad_()
+    beta = (0.25 * torch.rand(batch, length, heads, device=device, dtype=torch.float32)).requires_grad_()
+    write_idx = torch.randint(experts, (batch, length), device=device)
+    boundary = boundary_index_only_scan(
+        q,
+        k,
+        v,
+        decay,
+        beta,
+        write_idx,
+        num_experts=experts,
+        index_dim=index_dim,
+        refresh_interval=64,
+        kernel_tile_size=64,
+        use_official=True,
+    )
+    boundary.float().square().mean().backward()
+    assert boundary.dtype == torch.float32
+    assert torch.isfinite(boundary).all()
+    for tensor in (q, k, v, decay, beta):
+        assert tensor.grad is not None
+        assert torch.isfinite(tensor.grad.float()).all()

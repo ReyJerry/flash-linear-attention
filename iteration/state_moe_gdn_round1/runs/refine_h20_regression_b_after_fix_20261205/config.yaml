@@ -1,0 +1,7 @@
+run_id: refine_h20_regression_b_after_fix_20261205
+variant: B_boundary_public_checkpoint_gradient_regression
+source_sha: 8dab52f4
+requested_command: python3 -m pytest -q tests/ops/test_state_moe_boundary.py tests/ops/test_state_moe_exact.py
+nice_data_job_id: refine-h20-regression-b-after-checkpoint-fix-20261205-r1
+hardware_target: NVIDIA H20
+status: blocked_before_test

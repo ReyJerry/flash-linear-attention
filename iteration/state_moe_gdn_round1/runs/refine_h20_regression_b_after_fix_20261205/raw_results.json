@@ -1,0 +1,11 @@
+{
+  "run_id": "refine_h20_regression_b_after_fix_20261205",
+  "nice_data_job_id": "refine-h20-regression-b-after-checkpoint-fix-20261205-r1",
+  "source_sha": "8dab52f4",
+  "status": "blocked_before_test",
+  "exit_code": 128,
+  "failure": "NiceData pod could not reach github.com:443 while cloning the pushed research branch",
+  "tests_executed": false,
+  "previous_pre_fix_h20_audit": "runs/refine_b_gradient_audit_20261205/raw_results.json",
+  "local_python_compile_after_fix": "passed"
+}

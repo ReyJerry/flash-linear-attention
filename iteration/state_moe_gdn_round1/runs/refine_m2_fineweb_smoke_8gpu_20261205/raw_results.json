@@ -1,0 +1,23 @@
+{
+  "run_id": "refine_m2_fineweb_smoke_8gpu_20261205",
+  "job_id": "refine-m2-fineweb-smoke-8gpu-20261205-r1",
+  "variant": "M2_coupled",
+  "device": "8x NVIDIA H20",
+  "params": 374854016,
+  "dataset": "FineWeb-Edu 000_00000.parquet",
+  "tokenizer": "TinyLlama_v1.1",
+  "shape": "B1_per_rank_T4096_H8_dk64_dv128_layers24",
+  "dtype": "bfloat16",
+  "global_batch_tokens": 131072,
+  "steps": 20,
+  "tokens": 2621440,
+  "first_ce": 42.2850418091,
+  "last_ce": 29.8871307373,
+  "warmup_excluded_steps": 5,
+  "warm_tokens_per_s": [158996.2185,157385.9181,158941.6575,158581.38699,158638.0655,158608.0031,158237.6709,159343.9155,156335.7711,159491.4915,159530.2052,159698.9366,159574.9297,160045.5267,155412.2997],
+  "peak_allocated_gib_per_gpu": 8.6689906120,
+  "g64_smoke_warm_reference_tok_per_s": 251000,
+  "approx_warm_ratio": 0.63,
+  "loss_finite": true,
+  "status": "real_fineweb_smoke_pass_performance_partial_formal_250m_pending"
+}

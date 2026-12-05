@@ -1,0 +1,5 @@
+M2 coupled real FineWeb-Edu 8-GPU full-model smoke passed.
+20 optimizer steps, 2,621,440 tokens, global batch 131072.
+Train CE 42.2850 -> 29.8871.
+Warm throughput 155.4k-160.0k tok/s, peak 8.669 GiB/GPU.
+Approximate ratio to G64 FineWeb smoke is 0.63. Formal 250M pending.

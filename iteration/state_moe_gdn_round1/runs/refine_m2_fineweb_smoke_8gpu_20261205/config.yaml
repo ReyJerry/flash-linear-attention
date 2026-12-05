@@ -1,0 +1,13 @@
+run_id: refine_m2_fineweb_smoke_8gpu_20261205
+variant: M2_coupled
+source_sha: dad9751e
+hardware: 8x NVIDIA H20
+model: hidden1024_layers24_H8_dk64_dv128_params374854016
+context: 4096
+global_batch_tokens: 131072
+grad_accumulation: 4
+precision: bf16
+dataset: FineWeb-Edu 000_00000.parquet
+tokenizer: TinyLlama_v1.1
+formal_250m: false
+status: real_fineweb_smoke_pass_performance_partial

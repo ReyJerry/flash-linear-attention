@@ -20,9 +20,21 @@
   },
   "interpretation": "write/read collisions are mapped to the write event before sorting, preserving causal metadata while reducing compact dispatch rows",
   "remaining_gates": [
-    "H20 kernel parity",
-    "warmed full-model throughput",
     "sequence-level route diagnostics",
+    "warmed full-model throughput",
     "aligned validation"
-  ]
+  ],
+  "h20_validation": {
+    "job_id": "refine-m2-dispatch-h20-parity-20261206-r1",
+    "status": "passed",
+    "pytest": "8 passed in 96.38s",
+    "tests": [
+      "metadata parity",
+      "M2 collision dedup",
+      "multi-batch local-token offsets",
+      "BF16 forward parity",
+      "BF16 gradient parity",
+      "T4096 real tile causality"
+    ]
+  }
 }

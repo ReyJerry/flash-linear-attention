@@ -8,3 +8,5 @@ candidate_count: 24576 -> 16384
 candidate_reduction_fraction: 0.3333333333333333
 cpu_metadata_ms: 2.4 -> 1.5
 h20_kernel_parity: pending
+h20_job_id: refine-m2-dispatch-h20-parity-20261206-r1
+h20_pytest: 8 passed in 96.38s

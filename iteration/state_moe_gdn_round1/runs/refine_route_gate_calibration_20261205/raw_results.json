@@ -31,5 +31,25 @@
     "peak_allocated_gib": 0.0001606941,
     "full_layer_path": "not measured",
     "job_id": "foreground-task-20602842"
-  }
+  },
+  "h20_layer_route_probe": {
+    "job_scope": "NiceData foreground route-only S/B layer integration probe with inline current source",
+    "device": "NVIDIA H20",
+    "shape": "B=2,T=257,H=2,dk=4,E=4",
+    "static_gate_dtype": "torch.float32",
+    "static_gate_min": 0.5113541484,
+    "static_gate_max": 0.6787984371,
+    "static_index_stable": true,
+    "static_route_key_grad_finite": true,
+    "static_route_key_grad_nonzero_fraction": 1.0,
+    "boundary_gate_min": 0.5073064566,
+    "boundary_gate_max": 0.7496292591,
+    "boundary_gate_finite": true,
+    "boundary_index_stable": true,
+    "boundary_route_key_grad_finite": true,
+    "peak_allocated_gib": 0.0626678467,
+    "full_mixer_path": "not measured",
+    "job_id": "foreground-task-20602842-corrected"
+  },
+  "initial_probe_note": "An initial comparison used boundary logits for the static index check. It was corrected by recomputing static logits from static.write_route_keys. Corrected static_index_stable=true."
 }

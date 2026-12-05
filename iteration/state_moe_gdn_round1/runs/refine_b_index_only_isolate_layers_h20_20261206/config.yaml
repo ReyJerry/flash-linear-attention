@@ -1,0 +1,7 @@
+run_id: refine_b_index_only_isolate_layers_h20_20261206
+variant: B_boundary_index_only_single_process_isolation
+source_sha: 9e4e81fd
+hardware: NVIDIA H20
+layers: [1,4,8,24]
+shape: B1_T4096_hidden1024_H8_dk64_dv128_E16
+status: single_process_pass_ddp_safety_pending

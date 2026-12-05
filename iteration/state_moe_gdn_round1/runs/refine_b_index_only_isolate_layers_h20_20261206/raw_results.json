@@ -1,0 +1,14 @@
+{
+  "run_id": "refine_b_index_only_isolate_layers_h20_20261206",
+  "job_id": "refine-b-index-only-isolate-layers-h20-20261206-r1",
+  "device": "NVIDIA H20",
+  "shape": "B1_T4096_hidden1024_H8_dk64_dv128_E16",
+  "results": [
+    {"layers":1,"seconds":3.0784462839,"peak_gib":0.9712791443,"loss_finite":true},
+    {"layers":4,"seconds":0.7723415866,"peak_gib":1.9704599380,"loss_finite":true},
+    {"layers":8,"seconds":1.5164229199,"peak_gib":3.3068380356,"loss_finite":true},
+    {"layers":24,"seconds":4.7554407269,"peak_gib":8.6541852951,"loss_finite":true}
+  ],
+  "interpretation": "single-process full stack passes; prior 8-process DDP FineWeb attempt hit illegal memory before step 1",
+  "status": "single_process_pass_ddp_safety_pending"
+}

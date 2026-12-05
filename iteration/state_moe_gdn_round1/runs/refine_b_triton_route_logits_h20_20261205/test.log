@@ -1,3 +1,4 @@
 H20 diagnostic route kernel produced finite forward output but non-finite/missing backward gradients.
 It is excluded from formal training and disabled under grad-enabled execution.
 The differentiable segmented route path remains the formal path.
+No-grad numerical comparison against segmented PyTorch score passed at max abs 1.53e-4, max rel 9.29e-4.

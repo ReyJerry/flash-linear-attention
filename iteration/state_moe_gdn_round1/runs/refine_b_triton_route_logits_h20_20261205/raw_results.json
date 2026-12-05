@@ -9,8 +9,16 @@
   "backward_seconds": 1.8379298151,
   "output_finite": true,
   "grad_finite": false,
-  "peak_allocated_gib": 0.4746942520,
+  "peak_allocated_gib": 0.474694252,
   "failure": "direct Triton output store has no autograd connection for route inputs",
   "decision": "disabled whenever torch.is_grad_enabled() is true; retained only as an inference diagnostic path",
-  "status": "rejected_for_formal_training"
+  "status": "rejected_for_formal_training",
+  "no_grad_numerical_check": {
+    "device": "NVIDIA H20",
+    "shape": "B1_T128_H2_dk64_E4_R4",
+    "max_abs": 0.000152587890625,
+    "max_rel": 0.0009290504,
+    "finite": true,
+    "scope": "inference diagnostic only"
+  }
 }

@@ -7,7 +7,7 @@
   "source": {
     "git_commit": "60b4f7d6e92d5a5c0b880e5102c49b6f5b8e057d",
     "boundary_py_sha256": "8427a4779003abc73981ad986308b2da96a167314ee50053062214386dd576d1",
-    "audit_script_sha256": "84fe734d6eb8948918bdc56a8ab5495044244ce1222a26956a2eb2cfcc692efa"
+    "audit_script_sha256": "9e9a245c8833d287b701152156fd21d7330dcd79c3a53d1b787620af7cec7a8b"
   },
   "target": {
     "model_id": 2102819,
@@ -46,7 +46,18 @@
       "reason": "audit collector indexed a None cross-window gradient"
     },
     {
+      "job_id": "refine-b-gradient-audit-20261205-r4",
+      "state": "failed",
+      "exit_code": 1,
+      "reason": "index-only off-path loss had no grad_fn before collector guard was added"
+    },
+    {
       "job_id": "refine-b-gradient-audit-20261205-r3",
+      "state": "succeeded",
+      "exit_code": 0
+    },
+    {
+      "job_id": "refine-b-gradient-audit-20261205-r5",
       "state": "succeeded",
       "exit_code": 0
     }
@@ -82,6 +93,20 @@
   "fp32_private_vs_independent_write_scan": {
     "checkpoint_max_abs": 0.0,
     "checkpoint_max_rel": 0.0
+  },
+  "fp32_state_only_checkpoint_on_vs_independent_backward": {
+    "max_abs": 0.0,
+    "max_rel": 0.0,
+    "private_grad_none": [0],
+    "independent_grad_none": [0],
+    "private_loss_requires_grad": true
+  },
+  "fp32_state_only_checkpoint_off_vs_independent_backward": {
+    "max_abs": 0.0,
+    "max_rel": 0.0,
+    "private_grad_none": [0, 1, 2, 3, 4],
+    "independent_grad_none": [0],
+    "private_loss_requires_grad": false
   },
   "public_dynamic_path_checkpoint_instrumentation": {
     "checkpoint_calls": 0,

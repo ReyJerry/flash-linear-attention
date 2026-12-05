@@ -23,6 +23,8 @@ Background jobs
 refine-b-gradient-audit-20261205-r1
 refine-b-gradient-audit-20261205-r2
 refine-b-gradient-audit-20261205-r3
+refine-b-gradient-audit-20261205-r4
+refine-b-gradient-audit-20261205-r5
 
 The first two attempts failed only in the audit result collector. The third
 attempt completed with exit code 0 and emitted the raw JSON recorded in

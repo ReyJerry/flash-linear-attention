@@ -9,7 +9,8 @@
 3. checkpoint on/off 的梯度集合不等价。`use_checkpoint=False` 的 `grad_none=[1,2,3,4]`，对应输入顺序中的 `k,v,log_decay,beta`。`use_checkpoint=True` 这四项均有梯度。
 4. 跨 refresh window 前缀 token 的 `k`、`v` 梯度在 off 路径为 `None`，在 on 路径的范数分别为 `4.320154190063477` 和 `5.79842472076416`。这不是 finite gradient 通过。
 5. 公开 `state_moe_boundary` 的动态 batched path 被 monkeypatch 统计到 `checkpoint_calls=0`。源码调用 `_build_dynamic_boundary_metadata` 时把 `use_checkpoint` 硬编码为 `False`，因此 public dynamic path 没有使用该 helper 的 checkpoint 分支。
-6. 本地已有 `tests/ops/test_state_moe_boundary.py`，但本地 Python 环境没有 pytest，命令以 exit code 1 阻塞。现有测试也主要检查 finite gradient 和 forward/reference close，没有覆盖本审计要求的跨 refresh index-only 梯度集合等价。
+6. 独立逐 token write scan 的 index-only backward 与 checkpoint-on path 的 `max_abs=0`、`max_rel=0`，而 checkpoint-off 的 loss `requires_grad=False`，对应梯度全部缺失。这个对照支持 on path 的梯度结构，不能把 off path 视为等价实现。
+7. 本地已有 `tests/ops/test_state_moe_boundary.py`，但本地 Python 环境没有 pytest，命令以 exit code 1 阻塞。现有测试也主要检查 finite gradient 和 forward/reference close，没有覆盖本审计要求的跨 refresh index-only 梯度集合等价。
 
 ## 源码证据
 

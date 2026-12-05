@@ -1,6 +1,6 @@
 run_id: refine_b_full_layer_h20_20261205
 variant: B_boundary_full_layer_realshape
-source_sha: 1a8a870e
+source_sha: 9b4a6b67
 hardware: NVIDIA H20
 shape: B1_T4096_hidden1024_H8_dk64_dv128_E16_Kr2
 input_dtype: bfloat16

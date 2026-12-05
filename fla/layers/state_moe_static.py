@@ -19,7 +19,7 @@ import torch.nn.functional as F
 
 from fla.layers.state_moe_backbone import StateMoEBackbone
 from fla.ops.state_moe.mom import chunk_state_moe_mom
-from fla.ops.state_moe.static_chunk import static_state_moe_chunk
+from fla.ops.state_moe.static_chunk import static_state_moe_chunk, static_state_moe_write_only
 
 
 class StateMoEStatic(StateMoEBackbone):
@@ -41,6 +41,7 @@ class StateMoEStatic(StateMoEBackbone):
         chunk_size: int = 64,
         checkpoint_chunks: bool = True,
         write_gate_mode: str = 'selected_sigmoid',
+        write_only_readout: bool = False,
         **kwargs,
     ) -> None:
         if kwargs:
@@ -69,6 +70,7 @@ class StateMoEStatic(StateMoEBackbone):
         self.chunk_size = chunk_size
         self.checkpoint_chunks = checkpoint_chunks
         self.write_gate_mode = write_gate_mode
+        self.write_only_readout = write_only_readout
 
         # These tables are deliberately independent.  A gradient reaches the
         # write table through the selected continuous write gate, and reaches
@@ -114,7 +116,20 @@ class StateMoEStatic(StateMoEBackbone):
         q, k, v = self.project_qkv(hidden_states)
         write_idx, read_idx, write_gate, read_weight = self._route(q, k)
         decay, beta = self.compute_decay_beta(hidden_states, write_gate=write_gate)
-        if self.chunk_size in (16, 32, 64):
+        if self.write_only_readout:
+            output, _ = static_state_moe_write_only(
+                q=q,
+                k=k,
+                v=v,
+                g=decay,
+                beta=beta,
+                write_idx=write_idx,
+                read_idx=read_idx,
+                read_weight=read_weight,
+                num_experts=self.num_experts,
+                chunk_size=self.chunk_size,
+            )
+        elif self.chunk_size in (16, 32, 64):
             # Use the official GDN chunkwise transition for the formal S path.
             output, _ = chunk_state_moe_mom(
                 q=q,

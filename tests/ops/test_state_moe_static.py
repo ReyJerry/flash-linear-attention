@@ -5,7 +5,11 @@ import torch
 
 from fla.layers.state_moe_static import StateMoEStatic
 from fla.ops.state_moe import state_moe_recurrent_ref
-from fla.ops.state_moe.static_chunk import static_state_moe_chunk
+from fla.ops.state_moe.static_chunk import (
+    _build_static_write_stream,
+    static_state_moe_chunk,
+    static_state_moe_write_only,
+)
 
 
 def _inputs(
@@ -115,6 +119,73 @@ def test_static_chunk_checkpoint_backward_matches_eager_backward():
             torch.testing.assert_close(eager.grad, checkpointed.grad, rtol=2e-2, atol=2e-2)
 
 
+def test_static_write_only_metadata_contains_only_write_events():
+    write_idx = torch.tensor([[0, 0, 2, 0, 2]], dtype=torch.int32)
+    event_tokens, streams, cu_seqlens = _build_static_write_stream(write_idx, num_experts=4)
+
+    assert event_tokens.numel() == write_idx.numel()
+    assert streams.tolist() == [0, 1, 2, 3]
+    assert event_tokens.tolist() == [0, 1, 2, 3, 4]
+    assert cu_seqlens.tolist() == [0, 3, 3, 5, 5]
+
+
+def test_static_write_only_sparse_readout_matches_chunk_reference():
+    inputs = _inputs(length=13, heads=2, key_dim=16, value_dim=24, experts=4, dtype=torch.float32)
+    with torch.no_grad():
+        actual, actual_final = static_state_moe_write_only(
+            *inputs,
+            num_experts=4,
+            output_final_state=True,
+            chunk_size=4,
+        )
+        expected, expected_final = static_state_moe_chunk(
+            *inputs,
+            num_experts=4,
+            output_final_state=True,
+            chunk_size=4,
+            checkpoint_chunks=False,
+        )
+    torch.testing.assert_close(actual, expected, rtol=0.0, atol=2e-5)
+    torch.testing.assert_close(actual_final, expected_final, rtol=0.0, atol=2e-5)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA is required for the BF16 write-only path.')
+def test_static_write_only_bf16_real_tile_shape_is_finite_and_causal():
+    torch.manual_seed(31)
+    device = torch.device('cuda')
+    batch, length, heads, key_dim, value_dim, experts, topk = 1, 4096, 8, 64, 128, 16, 2
+    q = torch.nn.functional.normalize(
+        torch.randn(batch, length, heads, key_dim, device=device, dtype=torch.bfloat16), dim=-1
+    )
+    k = torch.nn.functional.normalize(
+        torch.randn_like(q), dim=-1
+    )
+    v = torch.randn(batch, length, heads, value_dim, device=device, dtype=torch.bfloat16)
+    decay = -0.08 * torch.rand(batch, length, heads, device=device, dtype=torch.float32)
+    beta = 0.25 * torch.rand(batch, length, heads, device=device, dtype=torch.float32)
+    write_idx = torch.arange(length, device=device, dtype=torch.int32).reshape(1, length).remainder(experts)
+    read_idx = torch.stack([(write_idx + offset + 1).remainder(experts) for offset in range(topk)], dim=-1)
+    read_weight = torch.full((batch, length, topk), 1.0 / topk, device=device, dtype=torch.float32)
+
+    with torch.inference_mode():
+        output, final_state = static_state_moe_write_only(
+            q, k, v, decay, beta, write_idx, read_idx, read_weight,
+            num_experts=experts, output_final_state=True, chunk_size=64,
+        )
+        changed = q.clone()
+        changed[:, length // 2:] += 0.5
+        changed_output, _ = static_state_moe_write_only(
+            changed, k, v, decay, beta, write_idx, read_idx, read_weight,
+            num_experts=experts, chunk_size=64,
+        )
+
+    assert output.shape == (batch, length, heads, value_dim)
+    assert final_state.shape == (batch, heads, experts, key_dim, value_dim)
+    assert torch.isfinite(output.float()).all()
+    assert torch.isfinite(final_state.float()).all()
+    torch.testing.assert_close(output[:, : length // 2].float(), changed_output[:, : length // 2].float(), atol=1e-2, rtol=1e-2)
+
+
 def test_static_layer_has_matching_projection_widths_and_router_gradients():
     if not torch.cuda.is_available():
         pytest.skip('CUDA is required for the Triton layer normalization path.')
@@ -140,6 +211,26 @@ def test_static_layer_has_matching_projection_widths_and_router_gradients():
     assert layer.read_route_keys.grad is not None
     assert torch.isfinite(layer.write_route_keys.grad.float()).all()
     assert torch.isfinite(layer.read_route_keys.grad.float()).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA is required for the write-only layer path.')
+def test_static_layer_write_only_inference_flag():
+    layer = StateMoEStatic(
+        hidden_size=96,
+        head_dim=16,
+        num_heads=2,
+        num_experts=4,
+        read_topk=2,
+        use_gate=False,
+        use_short_conv=False,
+        chunk_size=16,
+        write_only_readout=True,
+    ).cuda().to(dtype=torch.bfloat16)
+    hidden_states = torch.randn(1, 33, 96, device='cuda', dtype=torch.bfloat16)
+    with torch.inference_mode():
+        output, _, _ = layer(hidden_states)
+    assert output.shape == hidden_states.shape
+    assert torch.isfinite(output.float()).all()
 
 
 @pytest.mark.parametrize('dtype', [torch.float32, torch.bfloat16])

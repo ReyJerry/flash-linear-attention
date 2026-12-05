@@ -90,6 +90,70 @@ def _boundary_write_keys_kernel(
     tl.store(candidate_keys + token_id, stream * sequence_length + local_token, mask=valid)
 
 
+@triton.jit
+def _boundary_route_logits_kernel(
+    q_ptr,
+    boundary_state_ptr,
+    route_keys_ptr,
+    index_proj_ptr,
+    gamma_ptr,
+    output_ptr,
+    length,
+    boundary_count,
+    refresh_interval,
+    experts,
+    key_dim,
+    index_dim,
+    route_scale,
+    BLOCK_K: tl.constexpr,
+    BLOCK_R: tl.constexpr,
+    NUM_HEADS: tl.constexpr,
+):
+    """Compute one head-shared boundary route logit per token/expert."""
+    pid = tl.program_id(0).to(tl.int64)
+    expert = pid % experts
+    token_id = pid // experts
+    batch_id = token_id // length
+    token = token_id - batch_id * length
+    boundary_id = token // refresh_interval
+    key_offsets = tl.arange(0, BLOCK_K)
+    rank_offsets = tl.arange(0, BLOCK_R)
+    key_mask = key_offsets < key_dim
+    rank_mask = rank_offsets < index_dim
+
+    base_score = tl.zeros((), dtype=tl.float32)
+    dynamic_score = tl.zeros((), dtype=tl.float32)
+    for head in range(NUM_HEADS):
+        q_base = (((batch_id * length + token) * NUM_HEADS + head) * key_dim)
+        q_value = tl.load(q_ptr + q_base + key_offsets, mask=key_mask, other=0.0).to(tl.float32)
+        route_value = tl.load(
+            route_keys_ptr + expert * key_dim + key_offsets,
+            mask=key_mask,
+            other=0.0,
+        ).to(tl.float32)
+        base_score += tl.sum(q_value * route_value) * route_scale
+
+        proj = tl.load(
+            index_proj_ptr + key_offsets[:, None] * index_dim + rank_offsets[None, :],
+            mask=key_mask[:, None] & rank_mask[None, :],
+            other=0.0,
+        ).to(tl.float32)
+        query_index = tl.sum(q_value[:, None] * proj, axis=0)
+        state_base = (((((batch_id * boundary_count + boundary_id) * NUM_HEADS + head) * experts + expert) * key_dim) * index_dim)
+        state_index = tl.load(
+            boundary_state_ptr + state_base + key_offsets[:, None] * index_dim + rank_offsets[None, :],
+            mask=key_mask[:, None] & rank_mask[None, :],
+            other=0.0,
+        ).to(tl.float32)
+        state_query = tl.sum(q_value[:, None] * state_index, axis=0)
+        dynamic_score += tl.sum(query_index * state_query) * tl.load(
+            gamma_ptr + (batch_id * length + token) * NUM_HEADS + head,
+        ).to(tl.float32)
+
+    output_offset = (batch_id * length + token) * experts + expert
+    tl.store(output_ptr + output_offset, (base_score + dynamic_score) / NUM_HEADS)
+
+
 def _validate_inputs(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -608,6 +672,56 @@ def _boundary_read_logits_batched(
     ``refresh_interval`` instead of the full sequence length.
     """
     batch, length, heads, _ = q.shape
+    key_dim = q.shape[-1]
+    index_dim = index_proj.shape[-1]
+    if (
+        q.is_cuda
+        and boundary_states.is_cuda
+        and not torch.is_grad_enabled()
+        and key_dim <= 128
+        and index_dim <= 32
+        and index_dim > 0
+    ):
+        # This diagnostic kernel writes route logits directly and therefore
+        # does not provide autograd adjoints for q, route_keys, index_proj, or
+        # gamma.  Keep it out of every training path until a backward kernel
+        # is implemented.  The differentiable segmented PyTorch path below
+        # remains the formal route implementation.
+        block_k = 1 << (key_dim - 1).bit_length()
+        block_r = 1 << (index_dim - 1).bit_length()
+        state_index = boundary_states[..., :index_dim].float().contiguous()
+        route_keys_f = route_keys.float().contiguous()
+        index_proj_f = index_proj.float().contiguous()
+        gamma_f = _broadcast_gamma(gamma, batch, length, heads).expand(batch, length, heads).contiguous()
+        route_logits = torch.empty(
+            batch,
+            length,
+            route_keys.shape[0],
+            device=q.device,
+            dtype=torch.float32,
+        )
+        _boundary_route_logits_kernel[(batch * length * route_keys.shape[0],)](
+            q.contiguous(),
+            state_index,
+            route_keys_f,
+            index_proj_f,
+            gamma_f,
+            route_logits,
+            length,
+            state_index.shape[1],
+            refresh_interval,
+            route_keys.shape[0],
+            key_dim,
+            index_dim,
+            route_scale,
+            BLOCK_K=block_k,
+            BLOCK_R=block_r,
+            NUM_HEADS=heads,
+            num_warps=4,
+            num_stages=2,
+        )
+        return route_logits
+
     qf = q.float()
     route_keys_f = route_keys.float()
     index_proj_f = index_proj.float()

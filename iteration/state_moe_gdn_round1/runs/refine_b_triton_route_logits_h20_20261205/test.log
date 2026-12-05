@@ -1,0 +1,3 @@
+H20 diagnostic route kernel produced finite forward output but non-finite/missing backward gradients.
+It is excluded from formal training and disabled under grad-enabled execution.
+The differentiable segmented route path remains the formal path.

@@ -1,0 +1,16 @@
+{
+  "run_id": "refine_b_triton_route_logits_h20_20261205",
+  "job_id": "refine-b-triton-route-logits-h20-t4096-20261205-r1",
+  "device": "NVIDIA H20",
+  "shape": "B=1,T=4096,H=8,dk=64,dv=128,E=16,R=4,Kr=2",
+  "route_kernel": "triton_boundary_route_logits",
+  "forward_seconds": 0.9675652534,
+  "metadata_seconds": 0.8178785145,
+  "backward_seconds": 1.8379298151,
+  "output_finite": true,
+  "grad_finite": false,
+  "peak_allocated_gib": 0.4746942520,
+  "failure": "direct Triton output store has no autograd connection for route inputs",
+  "decision": "disabled whenever torch.is_grad_enabled() is true; retained only as an inference diagnostic path",
+  "status": "rejected_for_formal_training"
+}

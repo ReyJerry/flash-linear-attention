@@ -1,0 +1,6 @@
+run_id: refine_b_triton_route_logits_h20_20261205
+variant: B_boundary_triton_route_logits_experiment
+source_sha: pending_commit
+hardware: NVIDIA H20
+shape: B1_T4096_H8_dk64_dv128_E16_R4_Kr2
+status: rejected_for_formal_training

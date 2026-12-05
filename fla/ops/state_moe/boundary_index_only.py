@@ -311,7 +311,7 @@ class _IndexOnlyScanCheckpoint(torch.autograd.Function):
                 refresh_interval=ctx.refresh_interval,
                 kernel_tile_size=ctx.kernel_tile_size,
                 state=recomputed[6],
-                use_official=False,
+                use_official=True,
             )
             targets = [recomputed[position] for position in differentiable]
             gradients = torch.autograd.grad(

@@ -30,7 +30,7 @@ The five required guidance files were read in full and their SHA-256 values are 
 - Added `REFINEMENT_ACCEPTANCE.csv` with blank fields where strict evidence is absent.
 - Added M2 coupled write/read routing and selected write gate with historical behavior flags.
 - Added D selected-state `rank=-1` mask, saved selected IDs, and actual Triton-path regression tests.
-- Added a reversible S/B `softmax_top1` write-gate calibration. H20 core and route-only layer probes passed, while full mixer route-health validation is pending.
+- Added a reversible S/B `softmax_top1` write-gate calibration. H20 core, route-only, and S real-shape full-mixer probes passed, while trained route-health validation is pending.
 - Added raw evidence directories for G control provenance, M route audit, D causal patch, and current H20 regressions.
 
 ## Next gates

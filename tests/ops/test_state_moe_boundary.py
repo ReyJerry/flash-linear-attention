@@ -180,6 +180,24 @@ def test_public_dynamic_path_forwards_checkpoint_setting(monkeypatch):
     assert observed == [True]
 
 
+def test_dynamic_reference_path_keeps_boundary_state_gradients():
+    base = _inputs(batch=1, length=8, heads=1, key_dim=4, value_dim=5, experts=3)
+    tensors = [tensor.detach().clone().requires_grad_() for tensor in base]
+    output, final = state_moe_boundary_ref(
+        *tensors[:6],
+        index_proj=tensors[6],
+        gamma=tensors[7],
+        refresh_interval=3,
+        kernel_tile_size=2,
+        read_topk=2,
+        output_final_state=True,
+    )
+    (output.square().float().mean() + 0.1 * final.square().float().mean()).backward()
+    for tensor in tensors[1:5]:
+        assert tensor.grad is not None
+        assert torch.isfinite(tensor.grad).all()
+
+
 def test_compact_write_events_preserve_batch_expert_causality():
     write_idx = torch.tensor([[1, 0, 1, 2], [2, 2, 0, 1]], dtype=torch.int64)
     event_tokens, event_is_write, streams, cu_seqlens = _build_compact_write_events(write_idx, num_experts=3)

@@ -695,16 +695,19 @@ def _build_dynamic_boundary_metadata(
                 preserve_rng_state=False,
             )
         else:
-            with torch.no_grad():
-                state = write_step(
-                    state,
-                    q_window,
-                    k_window,
-                    v_window,
-                    log_decay_window,
-                    beta_window,
-                    write_window,
-                )
+            # Checkpointing controls activation storage and recomputation.
+            # It must not disable the differentiable boundary-state path when
+            # the caller deliberately requests a non-checkpointed reference.
+            # Inference callers use an outer no_grad context instead.
+            state = write_step(
+                state,
+                q_window,
+                k_window,
+                v_window,
+                log_decay_window,
+                beta_window,
+                write_window,
+            )
     boundary_states_tensor = torch.stack(boundary_states, dim=1)
     with torch.no_grad():
         route_logits = _boundary_read_logits_batched(

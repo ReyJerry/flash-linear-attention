@@ -1,0 +1,22 @@
+run_id: refine_g64_fineweb_warm_entry_20261206
+variant: G64_ordinary_gdn_full_model_warm
+controller_branch: research/state_moe_gdn_round1
+controller_sha: 69e511668a9ad1e0e949bfb79e900a18ae67ebd3
+runtime_source_commit: 18d941a0dc5093926911c99780ca95b20a5eb550
+runtime_source_root: /workspace/fla
+hardware: 8x NVIDIA H20
+model: hidden1024_layers24_heads8_head_dim64_value_head_dim128_params374460800
+context_length: 4096
+precision: bf16
+fineweb_root: /mnt/cephfs/akseli/fineweb-edu/sample/100BT
+parquet: 000_00000.parquet
+tokenizer: /mnt/cephfs/akseli/tokenizer/TinyLlama_v1.1
+micro_batch_size_per_rank: 1
+gradient_accumulation_steps: 4
+global_batch_tokens: 131072
+warmup_steps_excluded: 3
+steady_state_steps: 7
+seed: 42
+optimizer: AdamW_fused
+status: passed_warmed_full_model_fineweb
+note: runtime source has the causal_conv1d import-path-only difference recorded in raw_results.json

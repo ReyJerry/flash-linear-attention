@@ -1,0 +1,129 @@
+{
+  "data": {
+    "dataset": "FineWeb-Edu sample 100BT",
+    "parquet": "/mnt/cephfs/akseli/fineweb-edu/sample/100BT/000_00000.parquet",
+    "parquet_mtime_ns": 1784723443629710800,
+    "parquet_row_start": 0,
+    "parquet_rows_total": 726000,
+    "parquet_rows_used": 168,
+    "parquet_size_bytes": 2153444469,
+    "pretokenized_sequences_per_rank": 44,
+    "pretokenized_tokens_per_rank": 180224,
+    "root": "/mnt/cephfs/akseli/fineweb-edu/sample/100BT",
+    "tokenizer_config_sha256": "f514e7c3008881b6ba7e6a0cdb44c71ce47dc335920dac143ae7bc788197e53a",
+    "tokenizer_name": "TinyLlama_v1.1",
+    "tokenizer_root": "/mnt/cephfs/akseli/tokenizer/TinyLlama_v1.1",
+    "tokenizer_vocab_size": 32000
+  },
+  "hardware": "NVIDIA H20",
+  "loss": {
+    "cold_step": 10.575831413269043,
+    "finite": true,
+    "last_step": 7.669933795928955
+  },
+  "memory": {
+    "peak_allocated_gib_max_rank": 8.057623386383057,
+    "peak_reserved_gib_max_rank": 8.259765625
+  },
+  "model": {
+    "dtype": "bfloat16",
+    "head_dim": 64,
+    "hidden_size": 1024,
+    "num_heads": 8,
+    "num_hidden_layers": 24,
+    "parameters": 374460800,
+    "value_head_dim": 128
+  },
+  "provenance": {
+    "controller_git_branch": null,
+    "controller_git_dirty": false,
+    "controller_git_sha": null,
+    "runtime_selected_file_sha256": {
+      "benchmarks/benchmark_training_throughput.py": "852aefd817201a9fa5d5884fbbad0e3454e104a880cebad79c95e5564b7fa3b5",
+      "fla/layers/gated_deltanet.py": "8a0a24592e59f36b67db9530ba719683892d7d8bf2c4987afc000ae144443e39",
+      "fla/models/gated_deltanet/configuration_gated_deltanet.py": "15eb21d00428860928c73405f61e01d2b14bf20dc434e0aee64a350de9de678c",
+      "fla/models/gated_deltanet/modeling_gated_deltanet.py": "7eff4d794fb056fc7d98ef57bce843b66e094907564398a4ff65e124cb68311e"
+    },
+    "runtime_source_commit_file": "18d941a0dc5093926911c99780ca95b20a5eb550",
+    "runtime_source_note": "The H20 image exposes /workspace/fla without a .git directory. The GatedDeltaNet layer differs from the controller tree only by the causal_conv1d import path in the checked source snapshot.",
+    "runtime_source_root": "/workspace/fla"
+  },
+  "run_id": "refine_g64_fineweb_warm_entry_20261206",
+  "schema_version": 1,
+  "status": "passed",
+  "timing": {
+    "cold_step_includes_first_use_jit_or_autotune": true,
+    "cold_step_seconds": 117.27561577409506,
+    "steady_state_global_tokens_per_second": 258801.684147036,
+    "steady_state_global_tokens_per_second_samples": [
+      259317.17087097676,
+      258282.24748539375,
+      257752.83666752608,
+      258826.03777728518,
+      253636.8510668581,
+      258801.684147036,
+      259182.56792926913
+    ],
+    "steady_state_p50_seconds": 0.5064572915434837,
+    "steady_state_p90_seconds": 0.5118190333247185,
+    "steady_state_step_seconds": [
+      0.5054505243897438,
+      0.5074758380651474,
+      0.5085181668400764,
+      0.5064096376299858,
+      0.5167703330516815,
+      0.5064572915434837,
+      0.5057130232453346
+    ],
+    "steady_state_steps": 7,
+    "warmup_step_seconds": [
+      0.6483582109212875,
+      0.5033034086227417,
+      0.505492202937603
+    ],
+    "warmup_steps_excluded_from_steady_state": 3
+  },
+  "topology": {
+    "cuda_visible_devices": null,
+    "ddp_find_unused_parameters": false,
+    "distributed_backend": "nccl",
+    "local_rank": 0,
+    "world_size": 8
+  },
+  "training_contract": {
+    "betas": [
+      0.9,
+      0.95
+    ],
+    "context_length": 4096,
+    "global_batch_tokens": 131072,
+    "gradient_accumulation_steps": 4,
+    "lr": 0.0003,
+    "micro_batch_size_per_rank": 1,
+    "optimizer": "AdamW(fused=True)",
+    "seed": 42,
+    "weight_decay": 0.1
+  },
+  "variant": "G64_ordinary_gdn_full_model_warm",
+  "execution": {
+    "job_id": "refine-g64-fineweb-warm-entry-20261206-r2",
+    "model_id": 2102819,
+    "org_id": 0,
+    "task_id": 20602842,
+    "app_name": "mpi-1921216079",
+    "pod_name": "mpi-1921216079-launcher",
+    "container": "mpi-launcher",
+    "remote_log_path": "/data/codex-nicedata-jobs/refine-g64-fineweb-warm-entry-20261206-r2/task-0000.log",
+    "remote_output_path": "/tmp/refine_g64_fineweb_warm_entry_20261206_r2.json",
+    "benchmark_script_sha256_local_and_remote": "e17be016b5da09c04ffa7429030473c6958e8018fd29a4b878a6c9dd3edd53e4",
+    "local_controller_git_sha": "69e511668a9ad1e0e949bfb79e900a18ae67ebd3",
+    "local_controller_git_branch": "research/state_moe_gdn_round1",
+    "local_controller_dirty_files": [
+      "fla/ops/state_moe/boundary_index_only.py",
+      "fla/ops/state_moe/static_chunk.py",
+      "tests/ops/test_state_moe_boundary_index_only.py"
+    ],
+    "completed_at_utc": "2026-12-05T20:55:34Z"
+  }
+}
+

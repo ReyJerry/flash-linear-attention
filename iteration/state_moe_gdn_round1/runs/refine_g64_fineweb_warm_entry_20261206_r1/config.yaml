@@ -1,0 +1,6 @@
+run_id: refine_g64_fineweb_warm_entry_20261206_r1
+variant: G64_ordinary_gdn_full_model_warm
+status: failed_before_model_initialization
+failure: uploaded_script_used_local_path_parents_on_remote_tmp_path
+job_id: refine-g64-fineweb-warm-entry-20261206-r1
+log_path: /data/codex-nicedata-jobs/refine-g64-fineweb-warm-entry-20261206-r1/task-0000.log

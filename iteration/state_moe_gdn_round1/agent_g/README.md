@@ -32,3 +32,9 @@ python iteration/state_moe_gdn_round1/agent_g/train_manifest.py \
 ```
 
 The manifest records the model dimensions, BF16 precision contract, seed, resolved `FINEWEB_EDU_ROOT`, token budgets, and the exact Git SHA. A generated manifest is an experiment artifact and should be kept with the benchmark or training metrics for that run.
+
+## Warmed full-model FineWeb benchmark
+
+Use `profiling/benchmark_g64_full_model_warm.py` for the current G64 end-to-end denominator. The benchmark fixes the 8-H20 topology, 4096 context, BF16 model, one sequence per rank, four microbatches per optimizer step, and global batch 131,072. It pretokenizes a deterministic slice of `000_00000.parquet` before timing.
+
+The first optimizer step is stored as the cold/JIT observation. Three warmup steps are excluded. Seven steady-state optimizer-step samples produce P50 and P90. Peak allocated and reserved memory are reduced across ranks with a maximum. The complete r2 raw record is under `runs/refine_g64_fineweb_warm_entry_20261206/`. The first r1 parser failure is retained under the corresponding `_r1` directory.

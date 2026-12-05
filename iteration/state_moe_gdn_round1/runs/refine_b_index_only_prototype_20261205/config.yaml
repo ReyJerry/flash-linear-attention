@@ -1,6 +1,6 @@
 run_id: refine_b_index_only_prototype_20261205
 variant: B_boundary_index_only_write_scan_prototype
-source_sha: 8c60fcd2
+source_sha: 3fccdb75
 hardware: NVIDIA H20
 cpu_shape: B1_T11_H2_dk6_dv9_E4_R3_refresh4
 h20_shape: B1_T2048_H8_dk64_dv128_E16_R4_refresh64

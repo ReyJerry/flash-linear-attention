@@ -1,6 +1,6 @@
 run_id: refine_d_selected_id_backward_h20_20261205
 variant: D2_triton_saved_selected_ids_reference_backward
-source_sha: pending_commit
+source_sha: 32a2c881
 hardware: NVIDIA H20
 shape: B1_T64_H2_dk64_dv32_E4_R4_Kr2
 input_dtype: bfloat16

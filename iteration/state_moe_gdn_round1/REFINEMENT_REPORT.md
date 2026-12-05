@@ -35,6 +35,7 @@ The diagnostics use effective capacity rather than active-count alone. Read-weig
 ## Code changes in this checkpoint
 
 - M now has an explicit Refinement M2 behavior. It can force the Write Top-1 expert into the Read Top-2 set and multiply the base beta by the selected write score sigmoid. Historical uncoupled behavior remains selectable through constructor flags. CPU logic audit evidence reports write-in-read rate 1.0 and finite nonzero gate gradient. No aligned M2 training checkpoint exists yet.
+- S/B now expose an explicit `softmax_top1` write-gate calibration. It keeps hard Top-1 selection, gives the selected continuous gate a full-E softmax gradient path, and keeps the historical sigmoid mode as default. It has syntax evidence only and is not yet a route-health or H20 performance pass.
 - D's selected-state Triton kernel now receives `selected_has_write`. A selected route with `rank=-1` disables all compact event updates and reads the boundary state. The regression test invokes the actual `_use_triton_transition=True` path. H20 execution passed with zero Triton fallback calls, prefix output difference 0.0, future output difference 0.625, equal selected IDs/weights, and finite gradients. The backward still recomputes route IDs rather than saving them.
 - B's existing B3 index-only checkpoints are retained. The P0 differentiable cross-refresh index-gradient audit is running separately and the B3 implementation remains outside the final low-dimensional scan gate.
 
@@ -57,7 +58,7 @@ The B smoke memory discrepancy is retained instead of choosing one value silentl
 1. Re-run the new B public-path gradient regression on H20 and verify checkpoint on/off equivalence after the caller fix.
 2. Replace B's repeated full-dv refresh scan with the shared low-dimensional transition path after the gradient gate passes.
 3. Run a real sequence-level M route diagnostic with the aligned M2 code and verify M1/M2 labels, ShortConv, residual scale, and backbone initialization under the common protocol.
-4. Repair S, B, and M write concentration with one shared, explicitly recorded routing calibration. Recheck M under the same route guardrail.
+4. Run the shared S/B `softmax_top1` calibration on H20, inspect beta and route distributions, and recheck M under the same route guardrail. The calibration is not accepted until the H20 runtime path is measured.
 5. Establish a warmed G64 control and same-topology end-to-end profiles at T512, 2048, 4096, and 8192. Use only these measurements for throughput ratios.
 6. Only after the mathematical, route, production-path, and performance gates pass, run aligned 340M BF16 training to 250M tokens. No candidate is currently accepted for that new main matrix.
 

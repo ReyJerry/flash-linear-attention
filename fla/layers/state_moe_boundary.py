@@ -40,6 +40,7 @@ class StateMoEBoundary(StateMoEBackbone):
         conv_size: int = 4,
         norm_eps: float = 1e-5,
         residual_scale: float = 1.0,
+        write_gate_mode: str = 'selected_sigmoid',
         **kwargs,
     ) -> None:
         if kwargs:
@@ -50,6 +51,7 @@ class StateMoEBoundary(StateMoEBackbone):
             raise ValueError("index_dim must be between 1 and head_dim.")
         if refresh_interval < 1 or kernel_tile_size < 1:
             raise ValueError("refresh_interval and kernel_tile_size must be positive.")
+        write_gate_mode = StateMoEBackbone.validate_write_gate_mode(write_gate_mode)
 
         super().__init__(
             hidden_size=hidden_size,
@@ -67,6 +69,7 @@ class StateMoEBoundary(StateMoEBackbone):
         self.index_dim = index_dim
         self.refresh_interval = refresh_interval
         self.kernel_tile_size = kernel_tile_size
+        self.write_gate_mode = write_gate_mode
         self.route_keys = nn.Parameter(torch.empty(num_experts, head_dim))
         self.index_proj = nn.Parameter(torch.empty(head_dim, index_dim))
         self.gamma_proj = nn.Linear(hidden_size, num_heads, bias=True)
@@ -89,8 +92,11 @@ class StateMoEBoundary(StateMoEBackbone):
         route_keys = F.normalize(self.route_keys.float(), p=2, dim=-1)
         write_logits = torch.einsum('bthk,ek->bthe', k.float(), route_keys).mean(dim=2)
         write_idx = write_logits.argmax(dim=-1)
-        write_selected = write_logits.gather(-1, write_idx.unsqueeze(-1)).squeeze(-1)
-        write_gate = torch.sigmoid(write_selected)
+        write_gate = self.compute_write_gate(
+            write_logits,
+            write_idx,
+            mode=self.write_gate_mode,
+        )
         log_decay, beta = self.compute_decay_beta(hidden_states, write_gate=write_gate)
         gamma = F.softplus(self.gamma_proj(hidden_states).float())
 

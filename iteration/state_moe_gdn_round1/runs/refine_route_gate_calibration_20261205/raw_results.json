@@ -1,0 +1,19 @@
+{
+  "run_id": "refine_route_gate_calibration_20261205",
+  "status": "implemented_pending_h20",
+  "source_scope": [
+    "fla/layers/state_moe_backbone.py",
+    "fla/layers/state_moe_static.py",
+    "fla/layers/state_moe_boundary.py",
+    "tests/ops/test_state_moe_route_gate.py"
+  ],
+  "default_mode_preserved": true,
+  "new_mode": "softmax_top1",
+  "hard_selection": "router_logits.argmax unchanged",
+  "expected_gradient_path": "all expert logits receive continuous gradient through full softmax probability",
+  "local_py_compile": "passed",
+  "local_runtime_test": "blocked by missing einops dependency, pytest unavailable",
+  "h20_runtime_test": "not_run",
+  "formal_training": "not_started",
+  "acceptance": "not a route-health pass and not a performance pass"
+}

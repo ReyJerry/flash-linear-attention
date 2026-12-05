@@ -1,0 +1,9 @@
+run_id: refine_route_gate_calibration_20261205
+variant: shared_softmax_gated_top1_route
+models: [S, B]
+mode: softmax_top1
+hard_write_index: unchanged_argmax
+continuous_gate: x_over_1_plus_x_where_x_is_E_times_selected_softmax_probability
+formal_dtype: bfloat16_io_fp32_gate
+h20_validation: pending
+long_training: false

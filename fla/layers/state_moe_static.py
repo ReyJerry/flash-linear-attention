@@ -40,6 +40,7 @@ class StateMoEStatic(StateMoEBackbone):
         residual_scale: float = 1.0,
         chunk_size: int = 64,
         checkpoint_chunks: bool = True,
+        write_gate_mode: str = 'selected_sigmoid',
         **kwargs,
     ) -> None:
         if kwargs:
@@ -50,6 +51,7 @@ class StateMoEStatic(StateMoEBackbone):
             raise ValueError('read_topk must be between 1 and num_experts.')
         if chunk_size < 1:
             raise ValueError('chunk_size must be positive.')
+        write_gate_mode = StateMoEBackbone.validate_write_gate_mode(write_gate_mode)
 
         super().__init__(
             hidden_size=hidden_size,
@@ -66,6 +68,7 @@ class StateMoEStatic(StateMoEBackbone):
         self.read_topk = read_topk
         self.chunk_size = chunk_size
         self.checkpoint_chunks = checkpoint_chunks
+        self.write_gate_mode = write_gate_mode
 
         # These tables are deliberately independent.  A gradient reaches the
         # write table through the selected continuous write gate, and reaches
@@ -91,9 +94,12 @@ class StateMoEStatic(StateMoEBackbone):
         # Keeping them compact reduces the metadata bandwidth passed to the
         # dispatch kernel without changing the hard Top-1/Top-2 contract.
         write_idx = write_logits.argmax(dim=-1)
-        write_selected = write_logits.gather(-1, write_idx.unsqueeze(-1)).squeeze(-1)
         write_idx = write_idx.to(dtype=torch.int32)
-        write_gate = torch.sigmoid(write_selected)
+        write_gate = self.compute_write_gate(
+            write_logits,
+            write_idx,
+            mode=self.write_gate_mode,
+        )
         read_logits, read_idx = read_logits.topk(self.read_topk, dim=-1)
         read_idx = read_idx.to(dtype=torch.int32)
         read_weight = read_logits.softmax(dim=-1)

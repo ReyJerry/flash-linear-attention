@@ -71,4 +71,4 @@ The SHA-256 snapshot is in `docs/REFINEMENT_GUIDANCE_SHA256SUMS.txt`. It records
 
 ## Acceptance interpretation
 
-The current matrix intentionally contains `PARTIAL` and `BLOCKED/PARTIAL` states. A short smoke, a finite forward, a route proxy, or a historical 250M checkpoint does not satisfy the new acceptance contract. The matrix will be updated only when the corresponding raw evidence exists.
+The current matrix includes real FineWeb 8-GPU smoke records for G, S, M2, and B. G is about 251k warm tok/s, S about 0.53 G64, M2 about 0.63 G64, and B about 0.0165 G64. These are early smoke points, not aligned 250M results. The current matrix intentionally contains `PARTIAL` and `BLOCKED/PARTIAL` states. A short smoke, a finite forward, a route proxy, or a historical 250M checkpoint does not satisfy the new acceptance contract. The matrix will be updated only when the corresponding raw evidence exists.

@@ -1,0 +1,11 @@
+{
+  "run_id": "refine_b_index_only_fineweb_single_isolate_20261206",
+  "job_id": "refine-b-index-only-fineweb-single-isolate-20261206-r1",
+  "device": "NVIDIA H20",
+  "shape": "B1_T4096_hidden1024_layers24_H8_dk64_dv128_E16",
+  "dataset": "FineWeb-Edu 000_00000.parquet",
+  "loss_finite": true,
+  "seconds": 7.2458517477,
+  "peak_allocated_gib": 8.6665768623,
+  "interpretation": "single-process real-data path passes; prior failure is isolated to 8-process DDP plus FineWeb combination"
+}

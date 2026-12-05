@@ -1,0 +1,27 @@
+{
+  "run_id": "refine_b_segmented_route_h20_20261205",
+  "job_id": "refine-b-realshape-segmented-route-h20-20261205-r1",
+  "device": "NVIDIA H20",
+  "dtype": "torch.bfloat16",
+  "shape": "B=1,T=4096,H=8,dk=64,dv=128,E=16,R=4,Kr=2,refresh=64,tile=64",
+  "route_path": "segmented_boundary_index_logits",
+  "forward_seconds": 0.7652990818,
+  "backward_seconds": 1.9983625412,
+  "fwd_bwd_tokens_per_second_using_sum": 1483.0,
+  "output_finite": true,
+  "final_state_finite": true,
+  "grad_finite": true,
+  "peak_allocated_gib": 0.6218724251,
+  "comparison_to_previous": {
+    "previous_forward_seconds": 0.9544470310,
+    "previous_backward_seconds": 2.0034039021,
+    "previous_peak_allocated_gib": 1.3762979507,
+    "peak_reduction_ratio": 2.213,
+    "forward_speedup_ratio": 1.247
+  },
+  "g64_operator_control": {
+    "g64_fwdbwd_tok_per_s": 2082824.8247,
+    "operator_only_ratio": 0.000712
+  },
+  "status": "semantic_finite_pass_performance_still_blocked"
+}

@@ -600,19 +600,34 @@ def _boundary_read_logits_batched(
     route_scale: float,
     refresh_interval: int,
 ) -> torch.Tensor:
-    """Compute all token routes from the checkpoint selected by its boundary."""
+    """Compute token routes from boundary checkpoints in bounded segments.
+
+    The previous implementation gathered every token's boundary state before
+    forming the dynamic score.  Segmenting by refresh window keeps the same
+    pre-write boundary semantics while bounding the temporary index tensor by
+    ``refresh_interval`` instead of the full sequence length.
+    """
     batch, length, heads, _ = q.shape
-    boundary_ids = torch.arange(length, device=q.device, dtype=torch.long) // refresh_interval
-    state_index = boundary_states.index_select(1, boundary_ids).float()
-    state_index = state_index[..., : index_proj.shape[-1]]
     qf = q.float()
     route_keys_f = route_keys.float()
     index_proj_f = index_proj.float()
     base = torch.einsum("bthk,ek->bthe", qf, route_keys_f) * route_scale
     index_query = torch.einsum("bthk,kr->bthr", qf, index_proj_f)
-    index_value = torch.einsum("bthk,bthekr->bther", qf, state_index)
-    dynamic = (index_value * index_query.unsqueeze(-2)).sum(dim=-1)
     gamma_f = _broadcast_gamma(gamma, batch, length, heads)
+    dynamic_segments: list[torch.Tensor] = []
+    for start in range(0, length, refresh_interval):
+        end = min(start + refresh_interval, length)
+        state_index = boundary_states[:, start // refresh_interval].float()
+        state_index = state_index[..., : index_proj.shape[-1]]
+        index_value = torch.einsum(
+            "bthk,bhekr->bther",
+            qf[:, start:end],
+            state_index,
+        )
+        dynamic_segments.append(
+            (index_value * index_query[:, start:end].unsqueeze(-2)).sum(dim=-1)
+        )
+    dynamic = torch.cat(dynamic_segments, dim=1)
     return (base + gamma_f.unsqueeze(-1) * dynamic).mean(dim=2)
 
 

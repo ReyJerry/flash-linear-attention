@@ -1,0 +1,7 @@
+run_id: refine_b_segmented_route_h20_20261205
+variant: B_boundary_segmented_boundary_index_logits
+source_sha: pending_commit
+hardware: NVIDIA H20
+shape: B1_T4096_H8_dk64_dv128_E16_R4_Kr2_refresh64_tile64
+change: bounded refresh-segment route score temporary instead of full-sequence index expansion
+status: semantic_finite_pass_performance_still_blocked

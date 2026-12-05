@@ -7,7 +7,10 @@ from fla.layers.state_moe_static import StateMoEStatic
 from fla.ops.state_moe import state_moe_recurrent_ref
 from fla.ops.state_moe.static_chunk import (
     _build_static_write_stream,
+    _compact_static_writes,
+    _static_write_only_reference,
     static_state_moe_chunk,
+    static_state_moe_sparse_readout,
     static_state_moe_write_only,
 )
 
@@ -147,6 +150,103 @@ def test_static_write_only_sparse_readout_matches_chunk_reference():
         )
     torch.testing.assert_close(actual, expected, rtol=0.0, atol=2e-5)
     torch.testing.assert_close(actual_final, expected_final, rtol=0.0, atol=2e-5)
+
+
+def test_static_sparse_readout_autograd_fragment_has_finite_gradients():
+    inputs = _inputs(length=13, heads=2, key_dim=16, value_dim=24, experts=4, dtype=torch.float32)
+    q, k, v, decay, beta, write_idx, read_idx, read_weight = inputs
+    event_tokens, _, cu_seqlens = _build_static_write_stream(write_idx, num_experts=4)
+    _, event_k, event_v, event_g, event_beta = _compact_static_writes(
+        q, k, v, decay, beta, event_tokens
+    )
+    initial_state = torch.zeros(1, 2, 4, 16, 24)
+    with torch.no_grad():
+        chunk_states, event_v_new, event_g_cumsum, _ = _static_write_only_reference(
+            event_k,
+            event_v,
+            event_g,
+            event_beta,
+            initial_state.permute(0, 2, 1, 3, 4).reshape(4, 2, 16, 24),
+            cu_seqlens,
+            chunk_size=4,
+        )
+
+    differentiable = [
+        q.detach().clone().requires_grad_(),
+        event_k.detach().clone().requires_grad_(),
+        event_v_new.detach().clone().requires_grad_(),
+        event_g_cumsum.detach().clone().requires_grad_(),
+        chunk_states.detach().clone().requires_grad_(),
+        initial_state.detach().clone().requires_grad_(),
+        read_weight.detach().clone().requires_grad_(),
+    ]
+    output = static_state_moe_sparse_readout(
+        q=differentiable[0],
+        event_k=differentiable[1],
+        read_idx=read_idx,
+        read_weight=differentiable[-1],
+        event_tokens=event_tokens,
+        cu_seqlens=cu_seqlens,
+        chunk_states=differentiable[4],
+        event_v_new=differentiable[2],
+        event_g_cumsum=differentiable[3],
+        initial_state=differentiable[5],
+        chunk_size=4,
+    )
+    output.float().square().mean().backward()
+    for tensor in differentiable:
+        assert tensor.grad is not None
+        assert torch.isfinite(tensor.grad.float()).all()
+
+
+def test_static_write_only_full_path_remains_inference_only():
+    inputs = _inputs(length=5, heads=1, key_dim=8, value_dim=12, experts=3, dtype=torch.float32)
+    with pytest.raises(RuntimeError, match='inference-only'):
+        static_state_moe_write_only(
+            *inputs,
+            num_experts=3,
+            chunk_size=4,
+        )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA is required for the H20 autograd readout fragment.')
+def test_static_sparse_readout_autograd_fragment_bf16_h20_shape():
+    device = torch.device('cuda')
+    batch, length, heads, key_dim, value_dim, experts, topk = 1, 5, 2, 8, 12, 3, 2
+    q = torch.randn(batch, length, heads, key_dim, device=device, dtype=torch.bfloat16, requires_grad=True)
+    write_idx = torch.tensor([[0, 1, 2, 0, 1]], device=device, dtype=torch.int32)
+    read_idx = torch.stack([(write_idx + offset + 1).remainder(experts) for offset in range(topk)], dim=-1)
+    read_weight = torch.softmax(
+        torch.randn(batch, length, topk, device=device, dtype=torch.float32), dim=-1
+    ).requires_grad_()
+    event_tokens, _, cu_seqlens = _build_static_write_stream(write_idx, num_experts=experts)
+    event_count = event_tokens.numel()
+    chunk_count = int((cu_seqlens[1:] - cu_seqlens[:-1]).clamp_min(0).add(3).div(4).sum().item())
+    event_k = torch.randn(1, event_count, heads, key_dim, device=device, dtype=torch.bfloat16, requires_grad=True)
+    event_v_new = torch.randn(1, event_count, heads, value_dim, device=device, dtype=torch.bfloat16, requires_grad=True)
+    event_g_cumsum = (-0.1 * torch.rand(1, event_count, heads, device=device, dtype=torch.float32)).requires_grad_()
+    chunk_states = torch.randn(1, chunk_count, heads, key_dim, value_dim, device=device, dtype=torch.bfloat16, requires_grad=True)
+    initial_state = torch.randn(batch, heads, experts, key_dim, value_dim, device=device, dtype=torch.float32, requires_grad=True)
+
+    output = static_state_moe_sparse_readout(
+        q=q,
+        event_k=event_k,
+        read_idx=read_idx,
+        read_weight=read_weight,
+        event_tokens=event_tokens,
+        cu_seqlens=cu_seqlens,
+        chunk_states=chunk_states,
+        event_v_new=event_v_new,
+        event_g_cumsum=event_g_cumsum,
+        initial_state=initial_state,
+        chunk_size=4,
+    )
+    output.float().square().mean().backward()
+    assert output.shape == (batch, length, heads, value_dim)
+    assert torch.isfinite(output.float()).all()
+    for tensor in (q, event_k, event_v_new, event_g_cumsum, chunk_states, initial_state, read_weight):
+        assert tensor.grad is not None
+        assert torch.isfinite(tensor.grad.float()).all()
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA is required for the BF16 write-only path.')

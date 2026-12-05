@@ -394,6 +394,47 @@ def _sparse_readout_from_write_chunks(
     return output.to(dtype=q.dtype)
 
 
+def static_state_moe_sparse_readout(
+    q: torch.Tensor,
+    event_k: torch.Tensor,
+    read_idx: torch.Tensor,
+    read_weight: torch.Tensor,
+    event_tokens: torch.Tensor,
+    cu_seqlens: torch.Tensor,
+    chunk_states: torch.Tensor,
+    event_v_new: torch.Tensor,
+    event_g_cumsum: torch.Tensor,
+    initial_state: torch.Tensor,
+    chunk_size: int = 64,
+    scale: float | None = None,
+) -> torch.Tensor:
+    """Differentiable causal sparse readout for fixed compact write metadata.
+
+    This is the smallest autograd slice of the write-only S path.  The hard
+    route IDs, compact event order, and chunk boundaries are fixed metadata.
+    Gradients flow through ``q``, ``event_k``, ``event_v_new``,
+    ``event_g_cumsum``, ``chunk_states``, ``initial_state``, and
+    ``read_weight``.  It deliberately does not claim gradients for the
+    upstream WY/UT construction or for discrete route selection.
+    """
+    if scale is None:
+        scale = q.shape[-1] ** -0.5
+    return _sparse_readout_from_write_chunks(
+        q=q,
+        event_k=event_k,
+        read_idx=read_idx,
+        read_weight=read_weight,
+        event_tokens=event_tokens,
+        cu_seqlens=cu_seqlens,
+        chunk_states=chunk_states,
+        event_v_new=event_v_new,
+        event_g_cumsum=event_g_cumsum,
+        initial_state=initial_state,
+        chunk_size=chunk_size,
+        scale=float(scale),
+    )
+
+
 def static_state_moe_write_only(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -492,7 +533,7 @@ def static_state_moe_write_only(
             event_k, event_v, event_g, event_beta, compact_initial, cu_seqlens, chunk_size
         )
 
-    output = _sparse_readout_from_write_chunks(
+    output = static_state_moe_sparse_readout(
         q=q,
         event_k=event_k,
         read_idx=read_idx,
@@ -554,4 +595,8 @@ def _static_write_only_reference(
     )
 
 
-__all__ = ['static_state_moe_chunk', 'static_state_moe_write_only']
+__all__ = [
+    'static_state_moe_chunk',
+    'static_state_moe_sparse_readout',
+    'static_state_moe_write_only',
+]

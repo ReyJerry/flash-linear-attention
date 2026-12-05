@@ -1,0 +1,3 @@
+The first remote entry check failed in argument parsing before model initialization or GPU work.
+Path(__file__).resolve().parents[3] raised IndexError because the uploaded script lived under /tmp.
+The entry was corrected to use an explicit controller root or the current working directory.

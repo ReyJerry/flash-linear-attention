@@ -1,0 +1,24 @@
+G64 BF16 FineWeb-Edu warmed full-model benchmark passed on the 8-H20 Pod.
+
+Fixed contract
+- 374,460,800 parameters
+- hidden 1024, 24 layers, 8 heads, K=64, V=128
+- context 4096
+- micro batch 1 per rank, gradient accumulation 4
+- global batch 131,072 tokens per optimizer step
+- 3 warmup optimizer steps excluded from steady-state
+- 7 steady-state optimizer-step samples
+
+Timing
+- cold/JIT step 117.275616 s
+- steady-state P50 0.506457 s
+- steady-state P90 0.511819 s
+- steady-state global throughput 258,801.68 tokens/s
+- peak allocated memory 8.0576 GiB per max rank
+- peak reserved memory 8.2598 GiB per max rank
+
+The cold step is reported separately and is excluded from P50/P90. The run consumed 1,441,792 benchmark tokens and stopped after the short benchmark window. No 250M or longer training was started.
+
+Execution job
+- refine-g64-fineweb-warm-entry-20261206-r2
+- /data/codex-nicedata-jobs/refine-g64-fineweb-warm-entry-20261206-r2/task-0000.log

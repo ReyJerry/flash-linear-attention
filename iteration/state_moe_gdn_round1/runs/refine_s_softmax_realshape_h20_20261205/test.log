@@ -1,0 +1,4 @@
+S softmax_top1 real-shape H20 layer smoke passed.
+BF16 T4096 H8 dk64 dv128 E16 ShortConv output and gradients were finite.
+Forward 6.046 s, backward 7.198 s, peak 0.553 GiB.
+Route gate range 0.520-0.607. Route-health training evidence remains pending.

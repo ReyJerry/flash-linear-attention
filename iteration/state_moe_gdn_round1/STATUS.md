@@ -18,7 +18,7 @@ The five required guidance files were read in full and their SHA-256 values are 
 
 ## Candidate status
 
-- G: historical 250M control. The provenance audit confirms the intended G64 shape from separate config/source evidence, while the historical checkpoint is not bound to that manifest. A current warmed G64 denominator and the required 1,048,576-token held-out evaluation are pending.
+- G: historical 250M control plus a new 8-GPU FineWeb G64 smoke at global batch 131072. The provenance audit confirms the intended G64 shape, while aligned 250M and required 1,048,576-token validation remain pending.
 - M: historical checkpoint is M2, with Write Top-1 / Read Top-2 and no selected write gate. A new coupled M2 implementation is committed and has a small H20 layer smoke. Route proxy evidence is healthy, while sequence-level route diagnostics and aligned H20 profile are pending.
 - S: historical aligned 250M evidence exists, but 12/24 layers have `E_eff < 2` and 9/24 have `p_max >= .90`. S is reopened and not selected.
 - B: B3 index-only checkpoints pass operator memory/throughput stress through T8192. The H20 P0 audit found missing public-path cross-window gradients because the caller forced `use_checkpoint=False`. The caller and no-grad reference branch are fixed. The isolated CUDA-only H20 comparison now passes exactly. The normalized T4096 operator is finite but only about 0.000665 of the same-shape G64 operator rate, so the current B path is performance-blocked before training. Full pytest still has environment-related failures, while route concentration and the true low-dimensional scan remain unresolved.

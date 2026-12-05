@@ -1,0 +1,14 @@
+run_id: refine_g64_fineweb_smoke_8gpu_20261205
+variant: G64_ordinary_gdn_fineweb_smoke
+source_sha: 4a7db2ce
+hardware: 8x NVIDIA H20
+model: hidden1024_layers24_H8_dk64_dv128_params374460800
+context: 4096
+global_batch_tokens: 131072
+micro_batch_per_gpu: 1
+grad_accumulation: 4
+precision: bf16
+optimizer: AdamW
+warmup_steps_excluded: 5
+formal_250m: false
+status: real_fineweb_smoke_pass

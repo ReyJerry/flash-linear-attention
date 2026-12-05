@@ -1,0 +1,5 @@
+Real FineWeb-Edu G64 BF16 8-GPU smoke passed.
+20 optimizer steps, 2,621,440 tokens, global batch 131072.
+Train CE 42.2984 -> 29.8793.
+After five warmup steps, throughput samples were 236k-253k tok/s, peak 7.402 GiB/GPU.
+This is a baseline smoke, not the aligned 250M acceptance point.

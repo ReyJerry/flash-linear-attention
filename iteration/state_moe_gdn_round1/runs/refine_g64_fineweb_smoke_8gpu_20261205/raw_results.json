@@ -1,0 +1,22 @@
+{
+  "run_id": "refine_g64_fineweb_smoke_8gpu_20261205",
+  "job_id": "refine-g64-fineweb-smoke-8gpu-20261205-r1",
+  "variant": "G64_ordinary_gdn",
+  "device": "8x NVIDIA H20",
+  "params": 374460800,
+  "dataset": "FineWeb-Edu 000_00000.parquet",
+  "tokenizer": "TinyLlama_v1.1",
+  "shape": "B1_per_rank_T4096_H8_dk64_dv128_layers24",
+  "dtype": "bfloat16",
+  "global_batch_tokens": 131072,
+  "steps": 20,
+  "tokens": 2621440,
+  "first_ce": 42.2984161377,
+  "last_ce": 29.8792667389,
+  "samples_seconds": [3.6756349728,0.5363412052,0.5206958279,0.5222825482,0.5207621977,0.5220217258,0.5203467011,0.5210346952,0.5184027106,0.5177037790,0.5172377825,0.5194733813,0.5215391293,0.5187079087,0.5186438784,0.5187608153,0.5386675969,0.5363964289,0.5222030431,0.5546457469],
+  "warmup_excluded_steps": 5,
+  "warm_tokens_per_second": [251085.3352,251893.5927,251560.9828,252838.1842,253179.5310,253407.6288,252317.0671,251317.6723,252689.4189,252720.6152,252663.6480,243326.3125,244356.5858,250998.1543,236316.6052],
+  "peak_allocated_gib_per_gpu": 7.4018864632,
+  "loss_finite": true,
+  "status": "real_fineweb_smoke_pass_formal_250m_pending"
+}

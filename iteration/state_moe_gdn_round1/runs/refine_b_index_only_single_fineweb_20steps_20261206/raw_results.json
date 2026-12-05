@@ -1,0 +1,11 @@
+{
+  "run_id": "refine_b_index_only_single_fineweb_20steps_20261206",
+  "job_id": "refine-b-index-only-single-fineweb-20steps-20261206-r1",
+  "device": "NVIDIA H20",
+  "shape": "B1_T4096_hidden1024_layers24_H8_dk64_dv128_E16",
+  "dataset": "FineWeb-Edu 000_00000.parquet",
+  "steps": 20,
+  "losses": [10.576539,10.404844,10.151399,9.953873,9.461436,9.567767,9.203432,8.543479,8.180193,7.955880,7.831907,7.558620,7.880046,7.924888,7.851975,7.815512,7.701004,7.534557,7.564230,7.669218],
+  "peak_allocated_gib": 10.1765770912,
+  "status": "passed_single_process_multi_step_ddp_pending"
+}

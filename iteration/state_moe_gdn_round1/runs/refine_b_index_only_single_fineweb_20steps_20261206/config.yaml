@@ -1,0 +1,10 @@
+run_id: refine_b_index_only_single_fineweb_20steps_20261206
+variant: B_boundary_index_only_single_fineweb_smoke
+source_sha: 9e4e81fd
+hardware: NVIDIA H20
+model: hidden1024_layers24_H8_dk64_dv128_E16
+context: 4096
+steps: 20
+precision: bf16
+formal_250m: false
+status: passed_single_process_multi_step_ddp_pending

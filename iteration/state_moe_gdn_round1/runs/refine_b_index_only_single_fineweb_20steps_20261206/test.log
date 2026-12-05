@@ -1,0 +1,3 @@
+Single-process B index_only FineWeb 20-step smoke passed.
+Loss 10.5765 -> 7.6692, peak 10.177 GiB, no illegal memory.
+The unresolved safety issue is 8-process DDP repeated prototype execution.

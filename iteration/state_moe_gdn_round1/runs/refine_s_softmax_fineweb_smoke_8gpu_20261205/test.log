@@ -1,0 +1,5 @@
+S softmax_top1 real FineWeb-Edu 8-GPU smoke passed.
+20 optimizer steps, 2,621,440 tokens, global batch 131072.
+Train CE 42.3026 -> 29.1880.
+Warm throughput 131.9k-134.5k tok/s, peak 9.939 GiB/GPU.
+Approximate ratio to G64 FineWeb smoke is 0.53. Formal 250M pending.

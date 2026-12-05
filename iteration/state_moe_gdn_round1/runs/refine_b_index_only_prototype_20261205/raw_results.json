@@ -16,5 +16,21 @@
     "route_scope": "index-only boundary write scan"
   },
   "decision": "semantic prototype only; not integrated into formal B path because performance is not competitive yet",
-  "status": "semantic_pass_performance_prototype"
+  "status": "semantic_pass_fast_nograd_backward_pending",
+  "triton_one_shot_nograd": {
+    "job_id": "refine-b-index-only-prototype-h20-nograd-20261205-r1",
+    "shape": "B1_T2048_H8_dk64_dv128_E16_R4",
+    "forward_seconds": 0.4430198371,
+    "tokens_per_second": 4622.8178,
+    "peak_allocated_gib": 0.0186920166,
+    "output_finite": true,
+    "output_requires_grad": false,
+    "formal_training": false
+  },
+  "triton_compile_attempts": {
+    "r2": "failed_triton_tensor_remainder",
+    "r3": "failed_loop_carried_boundary_dtype",
+    "r4": "failed_backward_output_has_no_grad",
+    "r5": "no_grad_pass"
+  }
 }

@@ -2,3 +2,5 @@ CPU max boundary-index error 0.0.
 H20 BF16 T2048 dk64 dv128 output and gradients finite.
 Forward 12.373 s, backward 37.798 s, peak 0.280 GiB.
 Prototype is not formal training path.
+
+One-shot Triton no-grad T2048 passed in 0.443 s, 4622.82 tok/s, 0.0187 GiB. It has no backward adjoints and is excluded from formal training.

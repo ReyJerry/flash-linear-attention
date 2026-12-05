@@ -15,6 +15,8 @@ gates pass.
 from __future__ import annotations
 
 import torch
+import triton
+import triton.language as tl
 
 from fla.ops.gated_delta_rule import chunk_gated_delta_rule
 from fla.ops.gated_delta_rule import naive_recurrent_gated_delta_rule
@@ -24,6 +26,157 @@ from fla.ops.state_moe.boundary import (
     _compact_inputs,
     _restore_state,
 )
+
+
+@triton.jit
+def _index_write_checkpoint_kernel(
+    event_k_ptr,
+    event_v_ptr,
+    event_g_ptr,
+    event_beta_ptr,
+    event_tokens_ptr,
+    cu_seqlens_ptr,
+    initial_state_ptr,
+    checkpoint_ptr,
+    sequence_length,
+    heads,
+    key_dim,
+    index_dim,
+    refresh_interval,
+    BLOCK_K: tl.constexpr,
+    BLOCK_R: tl.constexpr,
+    MAX_EVENTS: tl.constexpr,
+    NUM_BOUNDARIES: tl.constexpr,
+    NUM_HEADS: tl.constexpr,
+):
+    """Scan all compact write events once and save only boundary Z states."""
+    pid = tl.program_id(0).to(tl.int64)
+    head = pid % heads
+    stream = pid // heads
+    stream_start = tl.load(cu_seqlens_ptr + stream).to(tl.int64)
+    stream_end = tl.load(cu_seqlens_ptr + stream + 1).to(tl.int64)
+    stream_length = stream_end - stream_start
+    key_offsets = tl.arange(0, BLOCK_K)
+    rank_offsets = tl.arange(0, BLOCK_R)
+    key_mask = key_offsets < key_dim
+    rank_mask = rank_offsets < index_dim
+    initial_base = (stream * heads + head) * key_dim * index_dim
+    state = tl.load(
+        initial_state_ptr + initial_base + key_offsets[:, None] * index_dim + rank_offsets[None, :],
+        mask=key_mask[:, None] & rank_mask[None, :],
+        other=0.0,
+    ).to(tl.float32)
+    last_boundary = tl.full((), -1, tl.int64)
+
+    for event in range(MAX_EVENTS):
+        active = event < stream_length
+        event_id = stream_start + event
+        safe_event_id = tl.where(active, event_id, stream_start)
+        event_token = tl.load(event_tokens_ptr + safe_event_id).to(tl.int64)
+        local_token = event_token % sequence_length
+        current_boundary = local_token // refresh_interval
+        current_boundary = tl.minimum(current_boundary, NUM_BOUNDARIES - 1)
+        safe_boundary = tl.where(active, current_boundary, -1)
+        for boundary in range(NUM_BOUNDARIES):
+            save = active & (boundary > last_boundary) & (boundary <= safe_boundary)
+            checkpoint_base = ((stream * NUM_BOUNDARIES + boundary) * heads + head) * key_dim * index_dim
+            tl.store(
+                checkpoint_ptr + checkpoint_base + key_offsets[:, None] * index_dim + rank_offsets[None, :],
+                state,
+                mask=save & key_mask[:, None] & rank_mask[None, :],
+            )
+
+        k_base = (safe_event_id * heads + head) * key_dim
+        v_base = (safe_event_id * heads + head) * index_dim
+        k_value = tl.load(event_k_ptr + k_base + key_offsets, mask=key_mask & active, other=0.0).to(tl.float32)
+        v_value = tl.load(event_v_ptr + v_base + rank_offsets, mask=rank_mask & active, other=0.0).to(tl.float32)
+        g_value = tl.load(event_g_ptr + safe_event_id * heads + head).to(tl.float32)
+        beta_value = tl.load(event_beta_ptr + safe_event_id * heads + head).to(tl.float32)
+        decay = tl.where(active, tl.exp(g_value), 1.0)
+        decayed = state * decay
+        correction = tl.sum(k_value[:, None] * decayed, axis=0)
+        update = tl.where(active, beta_value * (v_value - correction), 0.0)
+        updated = decayed + k_value[:, None] * update[None, :]
+        state = tl.where(active, updated, state)
+        last_boundary = tl.where(active, safe_boundary, last_boundary)
+
+    for boundary in range(NUM_BOUNDARIES):
+        save = boundary > last_boundary
+        checkpoint_base = ((stream * NUM_BOUNDARIES + boundary) * heads + head) * key_dim * index_dim
+        tl.store(
+            checkpoint_ptr + checkpoint_base + key_offsets[:, None] * index_dim + rank_offsets[None, :],
+            state,
+            mask=save & key_mask[:, None] & rank_mask[None, :],
+        )
+
+
+def _boundary_index_only_scan_triton(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_decay: torch.Tensor,
+    beta: torch.Tensor,
+    write_idx: torch.Tensor,
+    *,
+    num_experts: int,
+    index_dim: int,
+    refresh_interval: int,
+    kernel_tile_size: int,
+    state: torch.Tensor,
+) -> torch.Tensor:
+    batch, length, heads, key_dim = q.shape
+    event_tokens, event_is_write, streams, cu_seqlens = _build_compact_write_events(
+        write_idx,
+        num_experts,
+    )
+    event_q, event_k, event_v, event_g, event_beta = _compact_inputs(
+        q,
+        k,
+        v[..., :index_dim],
+        log_decay,
+        beta,
+        event_tokens,
+        event_is_write,
+    )
+    del event_q
+    compact_initial = _compact_initial_state(state, streams).contiguous()
+    num_boundaries = (length + refresh_interval - 1) // refresh_interval
+    checkpoints = torch.empty(
+        batch * num_experts,
+        num_boundaries,
+        heads,
+        key_dim,
+        index_dim,
+        device=q.device,
+        dtype=torch.float32,
+    )
+    block_k = 1 << (key_dim - 1).bit_length()
+    block_r = 1 << (index_dim - 1).bit_length()
+    _index_write_checkpoint_kernel[(batch * num_experts * heads,)](
+        event_k,
+        event_v,
+        event_g,
+        event_beta,
+        event_tokens,
+        cu_seqlens,
+        compact_initial,
+        checkpoints,
+        length,
+        heads,
+        key_dim,
+        index_dim,
+        refresh_interval,
+        BLOCK_K=block_k,
+        BLOCK_R=block_r,
+        MAX_EVENTS=length,
+        NUM_BOUNDARIES=num_boundaries,
+        NUM_HEADS=heads,
+        num_warps=4,
+        num_stages=2,
+    )
+    return checkpoints.reshape(batch, num_experts, num_boundaries, heads, key_dim, index_dim).permute(
+        0, 2, 3, 1, 4, 5
+    ).contiguous()
 
 
 def boundary_index_only_scan(
@@ -74,6 +227,28 @@ def boundary_index_only_scan(
         if initial_state.shape != expected:
             raise ValueError(f"initial_state must have shape {expected}.")
         state = initial_state.float()
+
+    if (
+        use_official
+        and q.is_cuda
+        and not torch.is_grad_enabled()
+        and kernel_tile_size in (16, 32, 64)
+        and key_dim <= 128
+        and index_dim <= 32
+    ):
+        return _boundary_index_only_scan_triton(
+            q,
+            k,
+            v,
+            log_decay,
+            beta,
+            write_idx,
+            num_experts=num_experts,
+            index_dim=index_dim,
+            refresh_interval=refresh_interval,
+            kernel_tile_size=kernel_tile_size,
+            state=state,
+        )
 
     boundary_states: list[torch.Tensor] = []
     for start in range(0, length, refresh_interval):

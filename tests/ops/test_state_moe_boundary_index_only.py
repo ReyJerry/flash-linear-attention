@@ -84,6 +84,7 @@ def test_index_only_scan_bf16_real_shape_is_finite_and_differentiable():
     boundary.float().square().mean().backward()
     assert boundary.dtype == torch.float32
     assert torch.isfinite(boundary).all()
-    for tensor in (q, k, v, decay, beta):
+    assert q.grad is None
+    for tensor in (k, v, decay, beta):
         assert tensor.grad is not None
         assert torch.isfinite(tensor.grad.float()).all()

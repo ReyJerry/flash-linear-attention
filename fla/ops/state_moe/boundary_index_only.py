@@ -179,6 +179,153 @@ def _boundary_index_only_scan_triton(
     ).contiguous()
 
 
+def _boundary_index_only_scan_reference(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_decay: torch.Tensor,
+    beta: torch.Tensor,
+    write_idx: torch.Tensor,
+    *,
+    num_experts: int,
+    index_dim: int,
+    refresh_interval: int,
+    kernel_tile_size: int,
+    state: torch.Tensor,
+    use_official: bool,
+) -> torch.Tensor:
+    """Differentiable reference scan used by the prototype backward."""
+    batch, length, heads, key_dim = q.shape
+    boundary_states: list[torch.Tensor] = []
+    for start in range(0, length, refresh_interval):
+        end = min(start + refresh_interval, length)
+        boundary_states.append(state)
+        window_write = write_idx[:, start:end]
+        event_tokens, event_is_write, streams, cu_seqlens = _build_compact_write_events(
+            window_write,
+            num_experts,
+        )
+        event_q, event_k, event_v, event_g, event_beta = _compact_inputs(
+            q[:, start:end],
+            k[:, start:end],
+            v[:, start:end, :, :index_dim],
+            log_decay[:, start:end],
+            beta[:, start:end],
+            event_tokens,
+            event_is_write,
+        )
+        compact_initial = _compact_initial_state(state, streams)
+        official = use_official and q.device.type == "cuda" and kernel_tile_size in (16, 32, 64)
+        if official:
+            _, compact_final = chunk_gated_delta_rule(
+                q=event_q,
+                k=event_k,
+                v=event_v,
+                g=event_g,
+                beta=event_beta,
+                scale=key_dim**-0.5,
+                initial_state=compact_initial,
+                output_final_state=True,
+                state_v_first=False,
+                cu_seqlens=cu_seqlens,
+                chunk_size=kernel_tile_size,
+            )
+        else:
+            offsets = cu_seqlens.detach().cpu().tolist()
+            finals: list[torch.Tensor] = []
+            for stream_start, stream_end, initial in zip(
+                offsets[:-1], offsets[1:], compact_initial.unbind(0)
+            ):
+                _, final = naive_recurrent_gated_delta_rule(
+                    event_q[:, stream_start:stream_end],
+                    event_k[:, stream_start:stream_end],
+                    event_v[:, stream_start:stream_end],
+                    event_beta[:, stream_start:stream_end],
+                    event_g[:, stream_start:stream_end],
+                    scale=key_dim**-0.5,
+                    initial_state=initial.unsqueeze(0),
+                    output_final_state=True,
+                )
+                finals.append(final.squeeze(0))
+            compact_final = torch.stack(finals, dim=0)
+        state = _restore_state(state, streams, compact_final)
+    return torch.stack(boundary_states, dim=1)
+
+
+class _IndexOnlyScanCheckpoint(torch.autograd.Function):
+    """Fast Triton forward with a differentiable recompute prototype backward."""
+
+    @staticmethod
+    def forward(
+        ctx,
+        q,
+        k,
+        v,
+        log_decay,
+        beta,
+        write_idx,
+        state,
+        num_experts,
+        index_dim,
+        refresh_interval,
+        kernel_tile_size,
+    ):
+        ctx.save_for_backward(q, k, v, log_decay, beta, write_idx, state)
+        ctx.num_experts = num_experts
+        ctx.index_dim = index_dim
+        ctx.refresh_interval = refresh_interval
+        ctx.kernel_tile_size = kernel_tile_size
+        with torch.no_grad():
+            output = _boundary_index_only_scan_triton(
+                q,
+                k,
+                v,
+                log_decay,
+                beta,
+                write_idx,
+                num_experts=num_experts,
+                index_dim=index_dim,
+                refresh_interval=refresh_interval,
+                kernel_tile_size=kernel_tile_size,
+                state=state,
+            )
+        return output
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        saved = ctx.saved_tensors
+        recomputed = []
+        differentiable = []
+        for position, tensor in enumerate(saved):
+            value = tensor.detach()
+            if tensor.is_floating_point() or tensor.is_complex():
+                value.requires_grad_(tensor.requires_grad)
+            recomputed.append(value)
+            if value.requires_grad:
+                differentiable.append(position)
+        with torch.enable_grad():
+            output = _boundary_index_only_scan_reference(
+                *recomputed[:6],
+                num_experts=ctx.num_experts,
+                index_dim=ctx.index_dim,
+                refresh_interval=ctx.refresh_interval,
+                kernel_tile_size=ctx.kernel_tile_size,
+                state=recomputed[6],
+                use_official=False,
+            )
+            targets = [recomputed[position] for position in differentiable]
+            gradients = torch.autograd.grad(
+                output,
+                targets,
+                grad_output,
+                allow_unused=True,
+            )
+        result = [None] * 11
+        for position, gradient in zip(differentiable, gradients):
+            result[position] = gradient
+        return tuple(result)
+
+
 def boundary_index_only_scan(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -228,14 +375,15 @@ def boundary_index_only_scan(
             raise ValueError(f"initial_state must have shape {expected}.")
         state = initial_state.float()
 
-    if (
+    official_scan = (
         use_official
         and q.is_cuda
         and not torch.is_grad_enabled()
         and kernel_tile_size in (16, 32, 64)
         and key_dim <= 128
         and index_dim <= 32
-    ):
+    )
+    if official_scan:
         return _boundary_index_only_scan_triton(
             q,
             k,
@@ -248,6 +396,27 @@ def boundary_index_only_scan(
             refresh_interval=refresh_interval,
             kernel_tile_size=kernel_tile_size,
             state=state,
+        )
+    if (
+        use_official
+        and q.is_cuda
+        and torch.is_grad_enabled()
+        and any(t.requires_grad for t in (q, k, v, log_decay, beta, state))
+        and key_dim <= 128
+        and index_dim <= 32
+    ):
+        return _IndexOnlyScanCheckpoint.apply(
+            q,
+            k,
+            v,
+            log_decay,
+            beta,
+            write_idx,
+            state,
+            num_experts,
+            index_dim,
+            refresh_interval,
+            kernel_tile_size,
         )
 
     boundary_states: list[torch.Tensor] = []

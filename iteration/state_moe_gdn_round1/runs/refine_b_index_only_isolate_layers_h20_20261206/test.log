@@ -3,3 +3,5 @@ Single-process H20 index_only_scan GatedDeltaNet stack passed for 1,4,8,24 layer
 The prior 8-process DDP FineWeb attempt hit illegal memory before optimizer step. DDP safety remains open.
 Single-process real FineWeb 24-layer index-only path passed: 7.246 s, loss finite, 8.667 GiB.
 DDP plus FineWeb safety issue remains open.
+Single-process real FineWeb shard isolation passed shards 0-7, losses 10.563-10.600.
+DDP/full-model integration remains the only observed safety failure scope.

@@ -1,0 +1,16 @@
+{
+  "run_id": "refine_b_index_only_fineweb_shards_single_isolate_20261206",
+  "job_id": "refine-b-index-only-fineweb-shards-single-20261206-r1",
+  "device": "NVIDIA H20",
+  "results": [
+    {"shard":0,"loss":10.5765390396,"seconds":7.18996549398,"status":"passed"},
+    {"shard":1,"loss":10.56282806396,"seconds":4.55629658699,"status":"passed"},
+    {"shard":2,"loss":10.56386947632,"seconds":4.55843325704,"status":"passed"},
+    {"shard":3,"loss":10.57887649536,"seconds":4.63563828170,"status":"passed"},
+    {"shard":4,"loss":10.59955978394,"seconds":4.57119701058,"status":"passed"},
+    {"shard":5,"loss":10.58407878876,"seconds":4.64205553383,"status":"passed"},
+    {"shard":6,"loss":10.56955814362,"seconds":4.55572757870,"status":"passed"},
+    {"shard":7,"loss":10.57195854187,"seconds":4.58204576373,"status":"passed"}
+  ],
+  "interpretation":"all single-process real-data shards pass; DDP/full-model integration remains the safety blocker"
+}

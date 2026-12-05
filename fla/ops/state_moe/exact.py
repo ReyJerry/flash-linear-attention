@@ -635,6 +635,9 @@ def _run_transition_first_chunk(
     tie_break_epsilon: float,
     return_metadata: bool,
     forced_read_expert: torch.Tensor | None = None,
+    forced_read_rank: torch.Tensor | None = None,
+    forced_read_has_write: torch.Tensor | None = None,
+    compact_write_layout: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
 ) -> tuple[torch.Tensor, ...]:
     """Run one chunk as compact write transition followed by vectorized reads.
 
@@ -650,7 +653,10 @@ def _run_transition_first_chunk(
     value_dim = v.shape[-1]
     experts = address.shape[0]
     state_boundary = state.permute(0, 2, 1, 3, 4).contiguous()
-    event_tokens, event_mask, rank_by_token = _build_chunk_write_layout(write_expert, experts)
+    if compact_write_layout is None:
+        event_tokens, event_mask, rank_by_token = _build_chunk_write_layout(write_expert, experts)
+    else:
+        event_tokens, event_mask, rank_by_token = compact_write_layout
     rank_by_token = rank_by_token.to(torch.long)
 
     event_k = _gather_compact_events(k, event_tokens)
@@ -714,8 +720,15 @@ def _run_transition_first_chunk(
         selected = forced_read_expert.to(device=q.device, dtype=torch.long)
     selected_weights = torch.softmax(shared_scores.gather(-1, selected), dim=-1)
 
-    selected_rank = rank_by_token.gather(-1, selected)
-    selected_has_write = selected_rank >= 0
+    if forced_read_rank is None:
+        selected_rank = rank_by_token.gather(-1, selected)
+        selected_has_write = selected_rank >= 0
+    else:
+        selected_rank = forced_read_rank.to(device=q.device, dtype=torch.long)
+        if forced_read_has_write is None:
+            selected_has_write = selected_rank >= 0
+        else:
+            selected_has_write = forced_read_has_write.to(device=q.device, dtype=torch.bool)
     selected_rank = selected_rank.clamp_min(0)
     # Recompute the compact transition once, then retain only the full states
     # addressed by the sparse read decisions.  A flattened index_copy avoids
@@ -810,6 +823,7 @@ def _run_transition_first_chunk_triton(
     read_topk: int,
     tie_break_epsilon: float,
     return_metadata: bool,
+    return_compact_metadata: bool = False,
 ) -> tuple[torch.Tensor, ...]:
     """Run D with Triton compact transitions and selected full-state reads.
 
@@ -825,7 +839,10 @@ def _run_transition_first_chunk_triton(
     value_dim = v.shape[-1]
     experts = address.shape[0]
     if not _triton_transition_supported(state, q, index_dim, length):
-        return _run_transition_first_chunk(
+        compact_write_layout = None
+        if return_compact_metadata:
+            compact_write_layout = _build_chunk_write_layout(write_expert, experts)
+        result = _run_transition_first_chunk(
             state,
             q,
             k,
@@ -841,8 +858,16 @@ def _run_transition_first_chunk_triton(
             index_dim,
             read_topk,
             tie_break_epsilon,
-            return_metadata,
+            return_metadata or return_compact_metadata,
+            compact_write_layout=compact_write_layout,
         )
+        if not return_compact_metadata:
+            return result
+        selected = result[2]
+        event_tokens, event_mask, rank_by_token = compact_write_layout
+        selected_rank = rank_by_token.to(torch.long).gather(-1, selected.to(torch.long))
+        selected_has_write = selected_rank >= 0
+        return (*result, event_tokens, event_mask, rank_by_token, selected_rank, selected_has_write)
 
     state_boundary = state.permute(0, 2, 1, 3, 4).contiguous()
     event_tokens, event_mask, rank_by_token = _build_chunk_write_layout(write_expert, experts)
@@ -944,17 +969,24 @@ def _run_transition_first_chunk_triton(
     read_value = torch.einsum('bthk,btrhkv->bthrv', q_float * scale, selected_state)
     output = (read_value * selected_weights[:, :, None, :, None]).sum(dim=3)
     final_state = state_after.permute(0, 2, 1, 3, 4).contiguous()
-    if not return_metadata:
-        return output, final_state
-    return (
-        output,
-        final_state,
-        selected,
-        selected_weights,
-        shared_scores,
-        static_scores.mean(dim=2),
-        dynamic_scores.mean(dim=2),
-    )
+    result: tuple[torch.Tensor, ...]
+    if return_metadata:
+        result = (
+            output,
+            final_state,
+            selected,
+            selected_weights,
+            shared_scores,
+            static_scores.mean(dim=2),
+            dynamic_scores.mean(dim=2),
+        )
+    else:
+        result = (output, final_state)
+    if return_compact_metadata:
+        selected_rank = rank_by_token.gather(-1, selected.to(torch.long))
+        selected_has_write = selected_rank >= 0
+        result = (*result, event_tokens, event_mask, rank_by_token, selected_rank, selected_has_write)
+    return result
 
 
 class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
@@ -962,8 +994,10 @@ class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
 
     This keeps the forward transition gate independently measurable while the
     full fused backward is still under development.  Backward recomputes one
-    compact chunk with the same fixed route and differentiates it with normal
-    PyTorch autograd, so it does not introduce an unverified gradient kernel.
+    compact chunk with the exact forward route and differentiates it with
+    normal PyTorch autograd, so it does not introduce an unverified gradient
+    kernel.  The compact write layout and causal selected ranks are replayed
+    from forward instead of being reconstructed during backward.
     """
 
     @staticmethod
@@ -1020,9 +1054,13 @@ class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
                 read_topk,
                 tie_break_epsilon,
                 True,
+                True,
             )
             output, final_state, selected_expert = result[:3]
         ctx.selected_expert = selected_expert.detach()
+        ctx.compact_write_layout = tuple(tensor.detach() for tensor in result[7:10])
+        ctx.selected_rank = result[10].detach()
+        ctx.selected_has_write = result[11].detach()
         return output, final_state
 
     @staticmethod
@@ -1047,7 +1085,10 @@ class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
                 ctx.read_topk,
                 ctx.tie_break_epsilon,
                 False,
-                ctx.selected_expert,
+                forced_read_expert=ctx.selected_expert,
+                forced_read_rank=ctx.selected_rank,
+                forced_read_has_write=ctx.selected_has_write,
+                compact_write_layout=ctx.compact_write_layout,
             )[:2]
             outputs = []
             gradients = []

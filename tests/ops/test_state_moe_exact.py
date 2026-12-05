@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 import torch
+import fla.ops.state_moe.exact as exact_module
 
 from fla.layers.state_moe_exact import ExactProjectedStateRouting
 from fla.ops.state_moe.exact import (
@@ -293,6 +294,36 @@ def test_exact_d2_saved_route_backward_is_finite():
     for tensor in (q, k, v, log_decay, beta, address, index_proj, gamma):
         assert tensor.grad is not None
         assert torch.isfinite(tensor.grad.float()).all()
+
+
+def test_exact_d2_backward_replays_saved_compact_route(monkeypatch):
+    """The formal Triton-forward wrapper must replay forward route metadata.
+
+    The continuous backward remains the reference graph for now.  This guard
+    proves that it does not rebuild compact write metadata or re-run discrete
+    top-k after the forward route has been saved.
+    """
+
+    inputs = _inputs(dtype=torch.float32)
+    output, final_state, _ = exact_projected_state_routing(
+        *inputs,
+        read_topk=2,
+        index_dim=2,
+        chunk_size=3,
+        use_checkpoint=False,
+        _use_triton_transition=True,
+    )
+
+    def fail_rebuild(*args, **kwargs):
+        raise AssertionError('backward rebuilt forward compact route metadata')
+
+    monkeypatch.setattr(exact_module, '_build_chunk_write_layout', fail_rebuild)
+    monkeypatch.setattr(torch, 'topk', fail_rebuild)
+    _loss(output, final_state).backward()
+
+    for tensor in inputs:
+        assert tensor.grad is not None
+        assert torch.isfinite(tensor.grad).all()
 
 
 def test_exact_transition_first_is_causal_across_chunk_boundaries():

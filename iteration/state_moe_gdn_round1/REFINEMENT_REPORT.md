@@ -31,6 +31,8 @@ The B P0 audit ran on H20 and showed that the private checkpoint path restores c
 
 The D P0 audit ran on H20 with BF16 inputs and FP32 recurrent state. After the rank mask change, the supported Triton path had zero fallback calls, prefix output difference 0.0 under future-write perturbation, route and weight equality, and finite gradients. The custom backward now saves the actual Triton selected IDs, fixes those discrete choices during reference recompute, and recomputes only continuous weights. The H20 T64 regression passed with finite output/State/gradients and forward/state errors of 3.05e-5/1.79e-7. The fused backward gate remains false. The audit is preserved under `runs/refine_d_causal_audit_20261205/`.
 
+The current same-shape G64 operator control passed on H20 at T4096 with BF16 fwd+bwd p50 1.9666 ms, 2.083M tok/s, and 0.149 GiB peak allocation. This is an operator denominator only.
+
 The diagnostics use effective capacity rather than active-count alone. Read-weight entropy near `ln(2)` is not treated as evidence that selected state content is useful.
 
 ## Code changes in this checkpoint

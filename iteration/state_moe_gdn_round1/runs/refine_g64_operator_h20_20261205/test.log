@@ -1,0 +1,3 @@
+Official FLA G64 operator H20 BF16 fwd+bwd passed.
+T4096 H8 dk64 dv128 chunk64, p50 1.966560 ms, 2,082,824.82 tok/s, peak 0.149416 GiB.
+This is an operator control and is not the full 340M e2e denominator.

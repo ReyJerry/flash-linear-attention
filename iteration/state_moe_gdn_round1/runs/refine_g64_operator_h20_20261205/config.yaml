@@ -1,0 +1,8 @@
+run_id: refine_g64_operator_h20_20261205
+variant: G64_official_fla_operator
+source_sha256: local benchmark file hash recorded in raw_results.json
+hardware: NVIDIA H20
+dtype: bfloat16
+shape: B1_T4096_H8_dk64_dv128_chunk64
+mode: fwdbwd
+status: operator_control_pass_e2e_denominator_pending

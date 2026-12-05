@@ -1,0 +1,24 @@
+{
+  "run_id": "refine_g64_operator_h20_20261205",
+  "job_id": "refine-g64-h20-operator-t4096-20261205-r1",
+  "variant": "G64_official_fla_operator",
+  "device": "NVIDIA H20",
+  "torch": "2.9.0+cu128",
+  "dtype": "bfloat16",
+  "shape": "B=1,T=4096,H=8,dk=64,dv=128,chunk=64",
+  "mode": "fwdbwd",
+  "correctness": {
+    "status": "passed",
+    "max_abs_output": 0.0006017237902,
+    "max_abs_final_state": 0.0014057755470,
+    "atol": 0.05,
+    "rtol": 0.05
+  },
+  "latency_ms_p50": 1.9665600061,
+  "latency_ms_samples": [2.3608961105,2.0405120845,1.9665600061,1.9262080193,1.9209599495],
+  "tokens_per_second": 2082824.8247,
+  "peak_memory_gib": 0.1494159698,
+  "source_benchmark_sha256": "compute-from-current-worktree-before-commit",
+  "strict_e2e_denominator": false,
+  "status": "operator_control_pass_e2e_denominator_pending"
+}

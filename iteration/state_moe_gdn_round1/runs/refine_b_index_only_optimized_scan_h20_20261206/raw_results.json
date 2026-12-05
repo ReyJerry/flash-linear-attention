@@ -1,0 +1,67 @@
+{
+  "run_id": "refine_b_index_only_optimized_scan_h20_20261206",
+  "variant": "B boundary index-only compact checkpoint scan",
+  "date": "2026-12-06 Asia/Shanghai",
+  "git_code_sha": "75b4a6e9",
+  "source_sha256": "9d9b29292eda6a41c0a706099dda30841f138e70c15fc34d4851942572c05ce2",
+  "device": "NVIDIA H20",
+  "precision": "BF16 inputs with FP32 state and accumulation",
+  "shape": {
+    "batch": 1,
+    "sequence_length": 4096,
+    "heads": 8,
+    "key_dim": 64,
+    "value_dim": 128,
+    "experts": 16,
+    "index_dim": 4,
+    "refresh_interval": 64
+  },
+  "algorithm_change": {
+    "empty_stream_guard": "inactive lanes use an in-buffer fallback event instead of stream_end",
+    "checkpoint_scan": "save only first event per boundary plus final state, then reverse-fill empty boundaries",
+    "stream_bound": "MAX_EVENTS is the longest actual compact expert stream rather than sequence length"
+  },
+  "normalized_correctness": {
+    "job_id": "refine-b-index-only-optimized-normalized-correctness-20261206-r1",
+    "status": "passed",
+    "max_abs_error": 1.2665987014770508e-07,
+    "rms_error": 4.664101105333884e-09,
+    "reference_rms": 0.013139651156961918,
+    "finite": true,
+    "route": "all writes to one expert, normalized q/k"
+  },
+  "warm_operator_benchmark": {
+    "job_id": "refine-b-index-only-optimized-benchmark-20261206-r1",
+    "status": "passed",
+    "old_p50_seconds": 0.012414688110351563,
+    "new_p50_seconds": 0.0007415040135383606,
+    "speedup": 16.742577091538976,
+    "max_abs_error": 0.0,
+    "rms_error": 0.0,
+    "finite": true,
+    "route": "random Top-1 write IDs, normalized q/k",
+    "timing": "five warmed samples after two warmup calls, CUDA events"
+  },
+  "ddp_kernel_isolation": {
+    "job_id": "refine-b-index-kernel-ddp-isolation-20261206-r2",
+    "state": "timed_out_at_barrier",
+    "completed_scan_backward_steps": 20,
+    "illegal_memory_observed": false,
+    "scope": "8 H20 processes, T=512, H=8, dk=64, dv=128, E=16",
+    "interpretation": "all 20 index-only forward/backward iterations printed successfully; the job timed out while final distributed shutdown/barrier completed"
+  },
+  "out_of_contract_stress": {
+    "job_id": "refine-b-index-only-optimized-debug-collapse-20261206-r1",
+    "status": "finite_but_unstable_scale",
+    "max_abs_error": 1546188226560.0,
+    "reference_rms": "1.8876e17",
+    "interpretation": "unnormalized q/k all-to-one routing produced very large recurrent states; this is retained as stress evidence and is excluded from the normalized production correctness gate"
+  },
+  "formal_status": "operator_optimization_pass_partial",
+  "remaining_gates": [
+    "full-model multi-step DDP run with this exact source",
+    "production fused backward rather than reference recompute",
+    "full-model end-to-end throughput against G64",
+    "trained route-health and aligned validation"
+  ]
+}

@@ -1,0 +1,10 @@
+run_id: refine_b_index_only_optimized_scan_h20_20261206
+variant: B_boundary_index_only_optimized_compact_scan
+device: 1x NVIDIA H20 for operator benchmark, 8x NVIDIA H20 for DDP isolation
+dtype: bfloat16 inputs, float32 accumulation/state
+shape: B1_T4096_H8_dk64_dv128_E16_index4_refresh64
+normalized_qk: true for production correctness and warm benchmark
+old_source_sha256: 3e7ea345d5dd87c99fc141adbc6be93e4b9b74f28d2d28518e61207331bbe515
+new_source_sha256: 9d9b29292eda6a41c0a706099dda30841f138e70c15fc34d4851942572c05ce2
+git_code_sha: 75b4a6e9
+status: operator_optimization_pass_full_model_gate_pending

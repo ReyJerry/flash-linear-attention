@@ -10,15 +10,21 @@
   "correctness": {
     "status": "passed",
     "max_abs_output": 0.0006017237902,
-    "max_abs_final_state": 0.0014057755470,
+    "max_abs_final_state": 0.001405775547,
     "atol": 0.05,
     "rtol": 0.05
   },
   "latency_ms_p50": 1.9665600061,
-  "latency_ms_samples": [2.3608961105,2.0405120845,1.9665600061,1.9262080193,1.9209599495],
+  "latency_ms_samples": [
+    2.3608961105,
+    2.0405120845,
+    1.9665600061,
+    1.9262080193,
+    1.9209599495
+  ],
   "tokens_per_second": 2082824.8247,
   "peak_memory_gib": 0.1494159698,
-  "source_benchmark_sha256": "compute-from-current-worktree-before-commit",
+  "source_benchmark_sha256": "8f58f2158e92c25d014e6a4f3d70a6bf8c9d2bbb56ea772d8325c1ac5afe9c14",
   "strict_e2e_denominator": false,
   "status": "operator_control_pass_e2e_denominator_pending"
 }

@@ -1,6 +1,6 @@
 run_id: refine_g64_operator_h20_20261205
 variant: G64_official_fla_operator
-source_sha256: local benchmark file hash recorded in raw_results.json
+source_sha256: 8f58f2158e92c25d014e6a4f3d70a6bf8c9d2bbb56ea772d8325c1ac5afe9c14
 hardware: NVIDIA H20
 dtype: bfloat16
 shape: B1_T4096_H8_dk64_dv128_chunk64

@@ -1,0 +1,12 @@
+{
+  "run_id": "refine_b_index_only_ddp_static_fineweb_20steps_20261206",
+  "job_id": "refine-b-index-only-ddp-static-fineweb-20steps-20261206-r1",
+  "device": "8x NVIDIA H20",
+  "shape": "B1_T4096_hidden1024_layers24_H8_dk64_dv128_E16",
+  "steps_requested": 20,
+  "static_graph": true,
+  "find_unused_parameters": false,
+  "status": "failed_illegal_memory_after_short_pass",
+  "failure": "CUDA illegal memory access at later multi-step iteration in _build_compact_events on rank 3",
+  "context": "same prototype passed 5-step static_graph smoke; no formal training result inferred"
+}

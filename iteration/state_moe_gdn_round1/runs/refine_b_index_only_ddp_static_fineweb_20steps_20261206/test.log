@@ -1,0 +1,3 @@
+20-step static_graph DDP FineWeb prototype smoke failed after the earlier 5-step pass.
+CUDA illegal memory occurred later in _build_compact_events on rank 3.
+No throughput or loss result accepted from this run. Prototype training is stopped pending memory-lifetime fix.

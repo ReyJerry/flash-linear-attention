@@ -1,0 +1,12 @@
+run_id: refine_b_index_only_ddp_static_fineweb_20steps_20261206
+variant: B_boundary_index_only_static_graph_fineweb_longer_smoke
+source_sha: 9e4e81fd
+hardware: 8x NVIDIA H20
+model: hidden1024_layers24_H8_dk64_dv128_E16
+context: 4096
+global_batch_tokens: 131072
+steps_requested: 20
+static_graph: true
+find_unused_parameters: false
+formal_training: false
+status: failed_illegal_memory_after_short_pass

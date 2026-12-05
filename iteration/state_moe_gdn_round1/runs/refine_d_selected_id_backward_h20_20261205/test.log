@@ -1,0 +1,5 @@
+D2 H20 saved-selected-ID regression passed.
+Triton/reference forward max abs diff 3.0517578125e-05.
+State max abs diff 1.7881393433e-07.
+Output, State, and all input gradients were finite in custom backward.
+Fused Triton backward remains false.

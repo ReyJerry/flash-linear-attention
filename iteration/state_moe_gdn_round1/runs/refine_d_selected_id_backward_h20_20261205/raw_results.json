@@ -1,0 +1,18 @@
+{
+  "run_id": "refine_d_selected_id_backward_h20_20261205",
+  "job_id": "refine-d-selected-id-backward-h20-20261205-r1",
+  "device": "NVIDIA H20",
+  "dtype": "torch.bfloat16",
+  "shape": "B=1,T=64,H=2,dk=64,dv=32,E=4,R=4,Kr=2",
+  "forward_max_abs_diff": 0.000030517578125,
+  "state_max_abs_diff": 0.0000001788139343,
+  "output_finite": true,
+  "state_finite": true,
+  "backward_output_finite": true,
+  "backward_state_finite": true,
+  "all_input_grads_finite": true,
+  "selected_id_semantics": "forward saves actual Triton selected IDs; backward fixes IDs and recomputes continuous weights",
+  "peak_allocated_gib": 0.0911278725,
+  "formal_fused_backward": false,
+  "status": "saved_route_consistency_pass_fused_backward_pending"
+}

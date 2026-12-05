@@ -447,6 +447,7 @@ def _run_exact_chunk(
     read_topk: int,
     tie_break_epsilon: float,
     return_metadata: bool,
+    forced_read_expert: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, ...]:
     """Run one causal chunk from a boundary state without state inversion."""
 
@@ -493,7 +494,10 @@ def _run_exact_chunk(
         combined_t = static_t + dynamic_t
         shared_scores_t = combined_t.mean(dim=1)
         selected_scores = _stable_selection_scores(shared_scores_t, tie_break_epsilon)
-        selected = torch.topk(selected_scores, k=read_topk, dim=-1, sorted=True).indices
+        if forced_read_expert is None:
+            selected = torch.topk(selected_scores, k=read_topk, dim=-1, sorted=True).indices
+        else:
+            selected = forced_read_expert[:, token].to(device=q.device, dtype=torch.long)
         selected_weights = torch.softmax(shared_scores_t.gather(-1, selected), dim=-1)
 
         selected_state = state.gather(
@@ -630,6 +634,7 @@ def _run_transition_first_chunk(
     read_topk: int,
     tie_break_epsilon: float,
     return_metadata: bool,
+    forced_read_expert: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, ...]:
     """Run one chunk as compact write transition followed by vectorized reads.
 
@@ -703,7 +708,10 @@ def _run_transition_first_chunk(
     combined_scores = static_scores + dynamic_scores
     shared_scores = combined_scores.mean(dim=2)
     selected_scores = _stable_selection_scores(shared_scores, tie_break_epsilon)
-    selected = torch.topk(selected_scores, k=read_topk, dim=-1, sorted=True).indices
+    if forced_read_expert is None:
+        selected = torch.topk(selected_scores, k=read_topk, dim=-1, sorted=True).indices
+    else:
+        selected = forced_read_expert.to(device=q.device, dtype=torch.long)
     selected_weights = torch.softmax(shared_scores.gather(-1, selected), dim=-1)
 
     selected_rank = rank_by_token.gather(-1, selected)
@@ -995,7 +1003,7 @@ class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
         ctx.read_topk = read_topk
         ctx.tie_break_epsilon = tie_break_epsilon
         with torch.no_grad():
-            output, final_state = _run_transition_first_chunk_triton(
+            result = _run_transition_first_chunk_triton(
                 state,
                 q,
                 k,
@@ -1011,8 +1019,10 @@ class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
                 index_dim,
                 read_topk,
                 tie_break_epsilon,
-                False,
-            )[:2]
+                True,
+            )
+            output, final_state, selected_expert = result[:3]
+        ctx.selected_expert = selected_expert.detach()
         return output, final_state
 
     @staticmethod
@@ -1037,6 +1047,7 @@ class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
                 ctx.read_topk,
                 ctx.tie_break_epsilon,
                 False,
+                ctx.selected_expert,
             )[:2]
             outputs = []
             gradients = []

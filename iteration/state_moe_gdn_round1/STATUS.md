@@ -21,7 +21,7 @@ The five required guidance files were read in full and their SHA-256 values are 
 - G: historical 250M control. A current warmed G64 denominator and the required 1,048,576-token held-out evaluation are pending.
 - M: historical checkpoint is M2, with Write Top-1 / Read Top-2 and no selected write gate. A new coupled M2 implementation is present in the working tree. Route proxy evidence is healthy, while sequence-level route diagnostics and aligned H20 profile are pending.
 - S: historical aligned 250M evidence exists, but 12/24 layers have `E_eff < 2` and 9/24 have `p_max >= .90`. S is reopened and not selected.
-- B: B3 index-only checkpoints pass operator memory/throughput stress through T8192. The H20 P0 audit found missing public-path cross-window gradients because the caller forced `use_checkpoint=False`. The caller is fixed. Route concentration and the true low-dimensional scan remain unresolved.
+- B: B3 index-only checkpoints pass operator memory/throughput stress through T8192. The H20 P0 audit found missing public-path cross-window gradients because the caller forced `use_checkpoint=False`. The caller is fixed. The post-fix H20 rerun was blocked before checkout by NiceData network access, so the gate remains open. Route concentration and the true low-dimensional scan remain unresolved.
 - D: D2 transition-forward H20 evidence exists. The selected-state rank=-1 causal regression now passes on H20 after the mask patch. The custom backward still recomputes route IDs and the actual fused/compact backward gate remains pending.
 
 ## Latest refinements

@@ -1,0 +1,21 @@
+{
+  "run_id": "refine_h20_inline_source_regression_20261205",
+  "source_delivery": "inline current branch source into NiceData pod",
+  "source_sha": "1a8a870e plus uploaded file SHA manifest in job log",
+  "first_attempt": {
+    "job_id": "refine-h20-inline-source-regression-20261205-r1",
+    "status": "collection_failed",
+    "reason": "missing uploaded recurrent.py"
+  },
+  "second_attempt": {
+    "job_id": "refine-h20-inline-source-regression-20261205-r2",
+    "status": "partial_environment_failure",
+    "passed": 21,
+    "failed": 12,
+    "failure_classes": [
+      "tests/conftest.py NaN guard conflicts with torch.utils.checkpoint leaf allocation",
+      "upstream base source ShortConv Triton path received CPU tensors in one exact layer test"
+    ],
+    "interpretation": "not a candidate acceptance result; isolated CUDA-only B P0 result is recorded separately"
+  }
+}

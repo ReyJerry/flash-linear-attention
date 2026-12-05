@@ -1,0 +1,5 @@
+H20 CUDA-only public/reference comparison passed.
+Output and final-state max absolute differences were 0.0.
+All eight input gradient max absolute differences were 0.0.
+Public and reference gradients for k/v/log_decay/beta were finite.
+This does not establish the long-sequence real dk64/dv128 production gate.

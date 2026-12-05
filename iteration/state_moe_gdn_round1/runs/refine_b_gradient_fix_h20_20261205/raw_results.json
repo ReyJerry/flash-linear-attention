@@ -1,0 +1,19 @@
+{
+  "run_id": "refine_b_gradient_fix_h20_20261205",
+  "job_scope": "foreground CUDA-only public/reference comparison with inline current source",
+  "device": "NVIDIA H20",
+  "dtype": "torch.bfloat16",
+  "shape": "B=1,T=10,H=2,dk=4,dv=6,E=4,R=2,Kr=2,refresh=3",
+  "observed_checkpoint_flags": [false, true],
+  "output_max_abs_diff": 0.0,
+  "final_state_max_abs_diff": 0.0,
+  "grad_max_abs_diffs": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+  "grad_norms_public": [0.0875626653, 0.2441046536, 0.0689861849, 0.1780003011, 0.4274606109, 0.0289788153, 0.0168238897, 0.0329888538],
+  "grad_norms_reference": [0.0875626653, 0.2441046536, 0.0689861849, 0.1780003011, 0.4274606109, 0.0289788153, 0.0168238897, 0.0329888538],
+  "k_grad_finite": true,
+  "v_grad_finite": true,
+  "decay_grad_finite": true,
+  "beta_grad_finite": true,
+  "peak_allocated_gib": 0.0626320839,
+  "status": "isolated_p0_pass_full_dk64_dv128_long_sequence_gate_pending"
+}

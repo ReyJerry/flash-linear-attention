@@ -1,0 +1,9 @@
+run_id: refine_b_gradient_fix_h20_20261205
+variant: B_boundary_public_checkpoint_gradient_fix
+source_sha: 1a8a870e
+hardware: NVIDIA H20
+shape: B1_T10_H2_dk4_dv6_E4_R2_Kr2_refresh3
+input_dtype: bfloat16
+accumulation: float32
+checkpoint_flags_observed: [false, true]
+status: isolated_p0_pass_full_gate_pending

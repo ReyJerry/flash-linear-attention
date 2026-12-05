@@ -1,0 +1,4 @@
+Inline-source full pytest attempts are retained as environment evidence.
+r1 stopped during collection because recurrent.py was not uploaded.
+r2 collected the suite and reported 21 passed, 12 failed.
+The failures were the known test-harness NaN guard and an upstream-base ShortConv CPU/Triton mismatch. The targeted CUDA-only B result is in refine_b_gradient_fix_h20_20261205.

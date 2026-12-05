@@ -1,0 +1,18 @@
+{
+  "run_id": "refine_d_realshape_h20_20261205",
+  "job_id": "refine-d-realshape-h20-t4096-20261205-r1",
+  "device": "NVIDIA H20",
+  "dtype": "torch.bfloat16",
+  "shape": "B=1,T=4096,H=8,dk=64,dv=128,E=16,R=4,Kr=2,chunk=64",
+  "forward_seconds": 0.9666050524,
+  "backward_seconds": 5.9526570514,
+  "tokens_per_second_fwd": 4237.5115,
+  "tokens_per_second_fwdbwd": 591.9706,
+  "output_finite": true,
+  "state_finite": true,
+  "grad_finite": true,
+  "peak_allocated_gib": 1.6474180222,
+  "backward_mode": "saved-ID reference recompute",
+  "formal_fused_backward": false,
+  "status": "realshape_finite_reference_backward_fused_pending"
+}

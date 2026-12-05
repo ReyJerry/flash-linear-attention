@@ -1,0 +1,3 @@
+D2 saved-ID real-shape H20 profile passed finite checks.
+T4096 H8 dk64 dv128 E16 R4 Kr2, forward 0.967 s, backward 5.953 s, 1.647 GiB.
+Fwd+bwd rate 591.97 tok/s. Backward is reference recompute, fused backward remains pending.

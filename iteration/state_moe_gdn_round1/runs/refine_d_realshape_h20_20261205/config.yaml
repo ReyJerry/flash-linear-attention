@@ -1,0 +1,9 @@
+run_id: refine_d_realshape_h20_20261205
+variant: D2_saved_ids_reference_backward_realshape
+source_sha: 32a2c881
+hardware: NVIDIA H20
+shape: B1_T4096_H8_dk64_dv128_E16_R4_Kr2_chunk64
+input_dtype: bfloat16
+state_dtype: fp32
+formal_fused_backward: false
+status: realshape_finite_reference_backward_fused_pending

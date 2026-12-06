@@ -1,0 +1,415 @@
+{
+  "complete_layer_record": {
+    "backward_p50_seconds": 0.022149384021759033,
+    "backward_p90_seconds": 0.023553363978862762,
+    "backward_samples_seconds": [
+      0.023101232945919037,
+      0.023060381412506104,
+      0.021907560527324677,
+      0.02205575257539749,
+      0.021806254982948303,
+      0.022149384021759033,
+      0.02423156052827835
+    ],
+    "cold": {
+      "backward_seconds": 0.24393075704574585,
+      "forward_seconds": 0.03683040291070938,
+      "total_seconds": 0.28076115995645523
+    },
+    "forward_p50_seconds": 0.025546640157699585,
+    "forward_p90_seconds": 0.03659645318984986,
+    "forward_samples_seconds": [
+      0.025567620992660522,
+      0.026009172201156616,
+      0.02553238719701767,
+      0.025546640157699585,
+      0.02540629357099533,
+      0.025217577815055847,
+      0.05247737467288971
+    ],
+    "measure_steps": 7,
+    "name": "complete_layer_forward_backward",
+    "peak_allocated_gib_max": 0.5868368148803711,
+    "peak_allocated_gib_samples": [
+      0.5868368148803711,
+      0.5868368148803711,
+      0.5868368148803711,
+      0.5868368148803711,
+      0.5868368148803711,
+      0.5868368148803711,
+      0.5868368148803711
+    ],
+    "peak_reserved_gib_max": 0.6484375,
+    "peak_reserved_gib_samples": [
+      0.6484375,
+      0.6484375,
+      0.6484375,
+      0.6484375,
+      0.6484375,
+      0.6484375,
+      0.6484375
+    ],
+    "status": "passed",
+    "total_p50_seconds": 0.047602392733097076,
+    "total_p50_tokens_per_second": 86046.09484581908,
+    "total_p90_seconds": 0.06012530624866487,
+    "total_samples_seconds": [
+      0.04866885393857956,
+      0.04906955361366272,
+      0.047439947724342346,
+      0.047602392733097076,
+      0.047212548553943634,
+      0.04736696183681488,
+      0.07670893520116806
+    ],
+    "warmup_steps": 3
+  },
+  "hardware": {
+    "cuda_visible_devices": null,
+    "device": "NVIDIA H20",
+    "device_index": 0
+  },
+  "isolation_limits": [
+    "Projection and ShortConv are isolated from the layer's later routing and state operators.",
+    "Boundary score uses the actual training-path differentiable segmented implementation. The no-grad diagnostic Triton route-logit kernel is not substituted.",
+    "Official index-scan backward is measured separately with an output-sum loss and R=4 probe factorization. It cannot be attributed to a single user-visible token output without changing the custom backward contract.",
+    "Complete layer timing includes all parameter gradients and is the authoritative end-to-end single-layer training measurement."
+  ],
+  "measurement_contract": {
+    "cold_sample": "first call after process initialization, JIT and autotune included",
+    "measure_steps": 7,
+    "memory": "CUDA peak allocated/reserved after reset per sample",
+    "stage_scope": {
+      "ShortConv_layout_and_qk_normalization": "three causal ShortConvolution calls plus reshape and production L2 normalization",
+      "boundary_score_topk_read_weight_training_path": "differentiable segmented boundary score, Top-K, and read-weight construction",
+      "complete_layer_forward_backward": "StateMoEBoundary forward and parameter/input backward",
+      "index_only_scan_forward_no_grad": "fast Triton index-only boundary checkpoint scan",
+      "official_gdn_index_scan_backward": "custom index-only backward using official chunkwise GDN with R=4 probes",
+      "official_sparse_readout_forward_training_path": "official GDN compact write/read transition and sparse output gather",
+      "projection": "q_proj/k_proj/v_proj only",
+      "write_route_top1_gate_decay_beta": "write logits, hard Top-1, continuous gate, decay/beta, and gamma"
+    },
+    "timing": "synchronized host wall clock around each isolated call",
+    "warmup_steps": 3
+  },
+  "provenance": {
+    "benchmark_script_sha256": "53a58746b3872a4443659730a9a169106f686206105a6c4f93d237d8b96be239",
+    "controller_git_branch": "research/state_moe_gdn_round1",
+    "controller_git_sha": "d67a522c6b14f05ddf5614b8c77f234fa70900ac",
+    "runtime_selected_file_sha256": {
+      "fla/layers/state_moe_backbone.py": "5c159b8091bee5f0177c7308c35aaef147cad8394ccf258747ca95c15ece1094",
+      "fla/layers/state_moe_boundary.py": "38ac66fac97e6caafad0c0cf1d31eb97247b55d3b762b67a04faa5e1947f5e14",
+      "fla/ops/state_moe/boundary.py": "46fc319038e1c0fd7aa68b7ba67913f55bce3035e1dfeb0bb2e29f2df4a4da02",
+      "fla/ops/state_moe/boundary_index_only.py": "a05c6d2e89020a51f83501e0267a080015fcf08ffe3cc6e6f1c7a41996716083"
+    },
+    "runtime_source_root": "/workspace/flash-linear-attention"
+  },
+  "route_diagnostics": {
+    "boundary_count": 64,
+    "read_idx_unique_experts": 16,
+    "write_idx_max_expert_fraction": 0.121826171875,
+    "write_idx_unique_experts": 16
+  },
+  "run_id": "refine_b_single_layer_breakdown_h20_20261206",
+  "schema_version": 1,
+  "shape": {
+    "batch": 1,
+    "dtype": "bfloat16 inputs, float32 accumulation/state",
+    "head_dim": 64,
+    "hidden_size": 1024,
+    "index_dim": 4,
+    "kernel_tile_size": 64,
+    "num_experts": 16,
+    "num_heads": 8,
+    "qk_contract": "L2-normalized BF16",
+    "read_topk": 2,
+    "refresh_interval": 64,
+    "route_contract": "normalized route keys, softmax_top1 write gate",
+    "sequence_length": 4096,
+    "value_dim": 128
+  },
+  "stage_records": [
+    {
+      "cold_seconds": 0.0005270838737487793,
+      "incremental_allocated_gib_p50": 0.015625,
+      "incremental_allocated_gib_p90": 0.015625,
+      "name": "projection",
+      "p50_seconds": 0.00045352429151535034,
+      "p50_tokens_per_second": 9031489.771615384,
+      "p90_seconds": 0.00046205669641494754,
+      "peak_allocated_gib_max": 0.10765790939331055,
+      "peak_allocated_gib_samples": [
+        0.10765790939331055,
+        0.10765790939331055,
+        0.10765790939331055,
+        0.10765790939331055,
+        0.10765790939331055,
+        0.10765790939331055,
+        0.10765790939331055
+      ],
+      "peak_reserved_gib_max": 0.115234375,
+      "peak_reserved_gib_samples": [
+        0.115234375,
+        0.115234375,
+        0.115234375,
+        0.115234375,
+        0.115234375,
+        0.115234375,
+        0.115234375
+      ],
+      "samples_seconds": [
+        0.00044924020767211914,
+        0.00045352429151535034,
+        0.0004526898264884949,
+        0.00047148019075393677,
+        0.0004547536373138428,
+        0.00045577436685562134,
+        0.00045318156480789185
+      ],
+      "status": "passed",
+      "warmup_steps": 3
+    },
+    {
+      "cold_seconds": 0.0017107874155044556,
+      "incremental_allocated_gib_p50": 0.04345703125,
+      "incremental_allocated_gib_p90": 0.04345703125,
+      "name": "ShortConv_layout_and_qk_normalization",
+      "p50_seconds": 0.0015920251607894897,
+      "p50_tokens_per_second": 2572823.6593753216,
+      "p90_seconds": 0.004470162093639376,
+      "peak_allocated_gib_max": 0.13548994064331055,
+      "peak_allocated_gib_samples": [
+        0.13548994064331055,
+        0.13548994064331055,
+        0.13548994064331055,
+        0.13548994064331055,
+        0.13548994064331055,
+        0.13548994064331055,
+        0.13548994064331055
+      ],
+      "peak_reserved_gib_max": 0.154296875,
+      "peak_reserved_gib_samples": [
+        0.154296875,
+        0.154296875,
+        0.154296875,
+        0.154296875,
+        0.154296875,
+        0.154296875,
+        0.154296875
+      ],
+      "samples_seconds": [
+        0.008751794695854187,
+        0.0016157403588294983,
+        0.001585744321346283,
+        0.0015816986560821533,
+        0.0015968754887580872,
+        0.0015870258212089539,
+        0.0015920251607894897
+      ],
+      "status": "passed",
+      "warmup_steps": 3
+    },
+    {
+      "cold_seconds": 0.001736469566822052,
+      "incremental_allocated_gib_p50": 0.040368080139160156,
+      "incremental_allocated_gib_p90": 0.040368080139160156,
+      "name": "write_route_top1_gate_decay_beta",
+      "p50_seconds": 0.0016935840249061584,
+      "p50_tokens_per_second": 2418539.5821898826,
+      "p90_seconds": 0.002274219691753388,
+      "peak_allocated_gib_max": 0.1324009895324707,
+      "peak_allocated_gib_samples": [
+        0.1324009895324707,
+        0.1324009895324707,
+        0.1324009895324707,
+        0.1324009895324707,
+        0.1324009895324707,
+        0.1324009895324707,
+        0.1324009895324707
+      ],
+      "peak_reserved_gib_max": 0.146484375,
+      "peak_reserved_gib_samples": [
+        0.146484375,
+        0.146484375,
+        0.146484375,
+        0.146484375,
+        0.146484375,
+        0.146484375,
+        0.146484375
+      ],
+      "samples_seconds": [
+        0.0016909390687942505,
+        0.0016768276691436768,
+        0.001730121672153473,
+        0.0016935840249061584,
+        0.0017078742384910583,
+        0.0016533136367797852,
+        0.0030903667211532593
+      ],
+      "status": "passed",
+      "warmup_steps": 3
+    },
+    {
+      "cold_seconds": 0.0035226568579673767,
+      "incremental_allocated_gib_p50": 0.020554065704345703,
+      "incremental_allocated_gib_p90": 0.020554065704345703,
+      "name": "index_only_scan_forward_no_grad",
+      "p50_seconds": 0.004643455147743225,
+      "p50_tokens_per_second": 882101.7689792278,
+      "p90_seconds": 0.008195264637470246,
+      "peak_allocated_gib_max": 0.11270904541015625,
+      "peak_allocated_gib_samples": [
+        0.11270904541015625,
+        0.11270904541015625,
+        0.11270904541015625,
+        0.11270904541015625,
+        0.11270904541015625,
+        0.11270904541015625,
+        0.11270904541015625
+      ],
+      "peak_reserved_gib_max": 0.134765625,
+      "peak_reserved_gib_samples": [
+        0.134765625,
+        0.134765625,
+        0.134765625,
+        0.134765625,
+        0.134765625,
+        0.134765625,
+        0.134765625
+      ],
+      "samples_seconds": [
+        0.008810460567474365,
+        0.007785134017467499,
+        0.0077744945883750916,
+        0.004643455147743225,
+        0.0016493648290634155,
+        0.0016458258032798767,
+        0.001660965383052826
+      ],
+      "status": "passed",
+      "warmup_steps": 3
+    },
+    {
+      "cold_seconds": 0.02944274991750717,
+      "incremental_allocated_gib_p50": 0.05987739562988281,
+      "incremental_allocated_gib_p90": 0.05987739562988281,
+      "name": "boundary_score_topk_read_weight_training_path",
+      "p50_seconds": 0.018829375505447388,
+      "p50_tokens_per_second": 217532.4401393459,
+      "p90_seconds": 0.021409097313880923,
+      "peak_allocated_gib_max": 0.1638774871826172,
+      "peak_allocated_gib_samples": [
+        0.1638774871826172,
+        0.1638774871826172,
+        0.1638774871826172,
+        0.1638774871826172,
+        0.1638774871826172,
+        0.1638774871826172,
+        0.1638774871826172
+      ],
+      "peak_reserved_gib_max": 0.169921875,
+      "peak_reserved_gib_samples": [
+        0.169921875,
+        0.169921875,
+        0.169921875,
+        0.169921875,
+        0.169921875,
+        0.169921875,
+        0.169921875
+      ],
+      "samples_seconds": [
+        0.024803616106510162,
+        0.018579959869384766,
+        0.018798664212226868,
+        0.018829375505447388,
+        0.018647074699401855,
+        0.0190306156873703,
+        0.019146084785461426
+      ],
+      "status": "passed",
+      "warmup_steps": 3
+    },
+    {
+      "cold_seconds": 0.05918389558792114,
+      "incremental_allocated_gib_p50": 0.1827254295349121,
+      "incremental_allocated_gib_p90": 0.1827254295349121,
+      "name": "official_sparse_readout_forward_training_path",
+      "p50_seconds": 0.004425898194313049,
+      "p50_tokens_per_second": 925461.8656305867,
+      "p90_seconds": 0.004517455399036407,
+      "peak_allocated_gib_max": 0.3065485954284668,
+      "peak_allocated_gib_samples": [
+        0.3065485954284668,
+        0.3065485954284668,
+        0.3065485954284668,
+        0.3065485954284668,
+        0.3065485954284668,
+        0.3065485954284668,
+        0.3065485954284668
+      ],
+      "peak_reserved_gib_max": 0.3828125,
+      "peak_reserved_gib_samples": [
+        0.3828125,
+        0.3828125,
+        0.3828125,
+        0.3828125,
+        0.3828125,
+        0.3828125,
+        0.3828125
+      ],
+      "samples_seconds": [
+        0.004425898194313049,
+        0.004427656531333923,
+        0.004532136023044586,
+        0.004507668316364288,
+        0.0043691471219062805,
+        0.004399418830871582,
+        0.004376143217086792
+      ],
+      "status": "passed",
+      "warmup_steps": 3
+    },
+    {
+      "cold_seconds": 1.8339277431368828,
+      "incremental_allocated_gib_p50": 0.10632467269897461,
+      "incremental_allocated_gib_p90": 0.10632467269897461,
+      "name": "official_gdn_index_scan_backward",
+      "p50_seconds": 0.007371887564659119,
+      "p50_tokens_per_second": 555624.3179340191,
+      "p90_seconds": 0.07828416079282763,
+      "peak_allocated_gib_max": 0.23014593124389648,
+      "peak_allocated_gib_samples": [
+        0.23014593124389648,
+        0.23014593124389648,
+        0.23014593124389648,
+        0.23014593124389648,
+        0.23014593124389648,
+        0.23014593124389648,
+        0.23014593124389648
+      ],
+      "peak_reserved_gib_max": 0.26171875,
+      "peak_reserved_gib_samples": [
+        0.26171875,
+        0.26171875,
+        0.26171875,
+        0.26171875,
+        0.26171875,
+        0.26171875,
+        0.26171875
+      ],
+      "samples_seconds": [
+        0.007371887564659119,
+        0.007451891899108887,
+        0.007364124059677124,
+        0.0522637739777565,
+        0.11731474101543427,
+        0.007353499531745911,
+        0.007358342409133911
+      ],
+      "status": "passed",
+      "warmup_steps": 3
+    }
+  ],
+  "status": "passed_with_stage_records",
+  "variant": "B_boundary_index_only_single_layer_breakdown"
+}

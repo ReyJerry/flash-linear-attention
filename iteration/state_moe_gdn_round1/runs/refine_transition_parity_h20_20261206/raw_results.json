@@ -1,0 +1,62 @@
+{
+  "run_id": "state_moe_transition_parity_h20_20261206_b7ecd77d",
+  "source_sha": "b7ecd77d9da35e11508c26b4934e39efcb289d49",
+  "status": "MEASURED_BF16_H20_VS_CPU_REFERENCE_AFTER_FIXES",
+  "device": "NVIDIA H20",
+  "torch_version": "2.9.0+cu128",
+  "cuda_version": "12.8",
+  "triton_version": "3.5.0",
+  "shape": {
+    "batch": 2,
+    "length": 96,
+    "experts": 4,
+    "heads": 8,
+    "key_dim": 64,
+    "value_dim": 128,
+    "chunk_size": 32,
+    "num_events": 192,
+    "num_streams": 8,
+    "num_chunks": 8,
+    "empty_streams": 4,
+    "nondivisible_streams": 4
+  },
+  "gpu_backend": "fla_chunkwise_wy_ut_transition_vjp",
+  "gpu_readiness": "bf16_fla_wy_ut_cuda",
+  "gpu_ms": 9844.452541321516,
+  "cpu_ms": 122.57873639464378,
+  "peak_allocated_gib": 0.26471805572509766,
+  "finite": true,
+  "metrics": {
+    "d_event_k": {
+      "max_abs": 3221225472.0,
+      "rms": 104449232.0,
+      "reference_rms": 13023030272.0,
+      "relative_rms": 0.00802034791558981
+    },
+    "d_event_v": {
+      "max_abs": 134217728.0,
+      "rms": 2967862.75,
+      "reference_rms": 546999808.0,
+      "relative_rms": 0.005425710696727037
+    },
+    "d_event_g": {
+      "max_abs": 3319595008.0,
+      "rms": 468978944.0,
+      "reference_rms": 48065363968.0,
+      "relative_rms": 0.009757108055055141
+    },
+    "d_event_beta": {
+      "max_abs": 20302790656.0,
+      "rms": 1749661824.0,
+      "reference_rms": 248630886400.0,
+      "relative_rms": 0.007037186063826084
+    },
+    "d_initial": {
+      "max_abs": 536870912.0,
+      "rms": 13080107.0,
+      "reference_rms": 2223650560.0,
+      "relative_rms": 0.005882267374545336
+    }
+  },
+  "interpretation": "Full combined diagnostic parity after chunk-entry cotangent and natural-log gate fixes; formal acceptance still requires GPU reference and full route integration."
+}

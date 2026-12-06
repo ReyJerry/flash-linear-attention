@@ -129,8 +129,9 @@ CUDA path uses official `chunk_gated_delta_rule_fwd_intra`, `fwd_h`,
 `bwd_dhu`, `bwd_wy_dqkg`, and `chunk_gate_cumsum_bwd`, with an explicit
 per-chunk `dht_chunks` seed extension. Its execution raw record is
 `runs/refine_shared_transition_adjoint_cpu_20261206/raw_results.json`. The
-CPU integration gate passes, while H20 BF16 correctness, gradient parity, and
-performance remain open.
+compact H20 BF16 correctness and parity gates pass for the tested geometry.
+Full fixed-route sparse-readout parity, layer performance, and model
+integration remain open.
 
 ## Formal path audit
 
@@ -224,8 +225,16 @@ state, and `fwd_h.v_new` cotangents. The chunk-entry fix reduced relative RMS
 to `0.38%–0.61%` for `dK/dV/dBeta/dInitial`, and the natural-log decay fix
 reduced state-path `dG` to `1.16%` for final-state seeds and `2.66%` for
 `v_new` seeds. Other mode-split gradients remain around `0.5%–1.0%`. The
-result is a diagnostic parity gate, not a full combined acceptance. Raw
-evidence is in `runs/refine_transition_parity_modes_h20_20261206_r4/raw_results.json`.
+result is a diagnostic mode-split gate. Raw evidence is in
+`runs/refine_transition_parity_modes_h20_20261206_r4/raw_results.json`.
+
+The subsequent full combined cotangent run at source SHA `b7ecd77d` also
+passed. Relative RMS was `0.80%` for `dK`, `0.54%` for `dV`, `0.98%` for
+`dG`, `0.70%` for `dBeta`, and `0.59%` for `dInitial`, with finite outputs.
+This closes the compact transition VJP parity diagnostic for the tested
+geometry. The full D layer, write-gate parameter chain, and 340M end-to-end
+training remain separate acceptance gates. Raw evidence is in
+`runs/refine_transition_parity_h20_20261206/raw_results.json`.
 
 A follow-up current-source H20 composition gate ran the write-only FLA forward,
 owner-major sparse readout, analytic readout VJP, and compact transition VJP

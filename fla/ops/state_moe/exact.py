@@ -984,6 +984,7 @@ def _run_transition_first_chunk(
 def _triton_transition_supported(
     state: torch.Tensor,
     q: torch.Tensor,
+    value_dim: int,
     index_dim: int,
     length: int,
 ) -> bool:
@@ -992,7 +993,9 @@ def _triton_transition_supported(
         and state.is_cuda
         and q.is_cuda
         and state.dtype == torch.float32
+        and q.shape[2] in (2, 8)
         and q.shape[-1] <= _TRITON_TRANSITION_MAX_KEY_DIM
+        and value_dim == 128
         and index_dim <= _TRITON_TRANSITION_MAX_INDEX_DIM
         and length <= _TRITON_TRANSITION_MAX_CHUNK
         and q.shape[-1] == 64
@@ -1036,7 +1039,7 @@ def _run_transition_first_chunk_triton(
     batch, length, heads, key_dim = q.shape
     value_dim = v.shape[-1]
     experts = address.shape[0]
-    if not _triton_transition_supported(state, q, index_dim, length):
+    if not _triton_transition_supported(state, q, value_dim, index_dim, length):
         raise RuntimeError(
             "D transition-first Triton path is unsupported for this "
             "shape/device. Select _use_triton_transition=False explicitly "
@@ -1688,7 +1691,9 @@ class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
         ctx.selected_rank = result[10].detach()
         ctx.selected_has_write = result[11].detach()
         ctx.selected_state = result[12].detach()
-        ctx.production_transition = _triton_transition_supported(state, q, index_dim, q.shape[1])
+        ctx.production_transition = _triton_transition_supported(
+            state, q, v.shape[-1], index_dim, q.shape[1]
+        )
         return output, final_state
 
     @staticmethod
@@ -1729,7 +1734,7 @@ class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
         dstate = dk = dv = dlog_decay = dbeta = dwrite_gate = None
         if (
             grad_final_state is not None
-            and _triton_transition_supported(state, q, ctx.index_dim, q.shape[1])
+            and _triton_transition_supported(state, q, v.shape[-1], ctx.index_dim, q.shape[1])
         ):
             dstate, dk, dv, dlog_decay, dbeta, dwrite_gate = _official_compact_final_state_backward(
                 state,

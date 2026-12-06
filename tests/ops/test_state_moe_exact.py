@@ -348,7 +348,7 @@ def test_exact_transition_adjoint_bridge_aggregates_owner_and_rank_minus_one():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason='D2 transition kernel requires H20/CUDA')
 def test_exact_d2_triton_transition_matches_bf16_reference():
     torch.manual_seed(20261205)
-    batch, length, heads, key_dim, value_dim, experts, index_dim = 1, 64, 2, 64, 32, 4, 4
+    batch, length, heads, key_dim, value_dim, experts, index_dim = 1, 64, 2, 64, 128, 4, 4
     dtype = torch.bfloat16
     q = torch.randn(batch, length, heads, key_dim, device='cuda', dtype=dtype)
     k = torch.randn_like(q)
@@ -386,7 +386,7 @@ def test_exact_d2_triton_transition_matches_bf16_reference():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason='D2 transition kernel requires H20/CUDA')
 def test_exact_d2_triton_rank_minus_one_does_not_read_future_write():
     torch.manual_seed(20261205)
-    batch, length, heads, key_dim, value_dim, experts, index_dim = 1, 4, 1, 64, 8, 2, 4
+    batch, length, heads, key_dim, value_dim, experts, index_dim = 1, 4, 2, 64, 128, 2, 4
     dtype = torch.bfloat16
     q = torch.zeros(batch, length, heads, key_dim, device='cuda', dtype=dtype)
     k = torch.zeros_like(q)
@@ -430,7 +430,7 @@ def test_exact_d2_triton_rank_minus_one_does_not_read_future_write():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason='D2 transition kernel requires H20/CUDA')
 def test_exact_d2_saved_route_backward_is_finite():
     torch.manual_seed(20261205)
-    batch, length, heads, key_dim, value_dim, experts, index_dim = 1, 64, 1, 64, 32, 3, 4
+    batch, length, heads, key_dim, value_dim, experts, index_dim = 1, 64, 2, 64, 128, 3, 4
     dtype = torch.bfloat16
     q = torch.randn(batch, length, heads, key_dim, device='cuda', dtype=dtype, requires_grad=True)
     k = torch.randn_like(q, requires_grad=True)
@@ -467,7 +467,7 @@ def test_exact_d2_saved_route_backward_is_finite():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason='D3 sparse-readout partial backward requires H20/CUDA')
 def test_exact_d3_sparse_readout_partial_backward_bf16_h20():
     torch.manual_seed(20261206)
-    batch, length, heads, key_dim, value_dim, experts, index_dim = 1, 128, 2, 64, 32, 4, 4
+    batch, length, heads, key_dim, value_dim, experts, index_dim = 1, 128, 2, 64, 128, 4, 4
     dtype = torch.bfloat16
     inputs = (
         torch.randn(batch, length, heads, key_dim, device='cuda', dtype=dtype, requires_grad=True),
@@ -499,7 +499,7 @@ def test_exact_d3_sparse_readout_partial_backward_bf16_h20():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason='official GDN backward requires CUDA')
 def test_exact_d2_official_final_state_backward_matches_reference():
     torch.manual_seed(20261206)
-    batch, length, heads, key_dim, value_dim, experts, index_dim = 1, 64, 1, 64, 32, 3, 4
+    batch, length, heads, key_dim, value_dim, experts, index_dim = 1, 64, 2, 64, 128, 3, 4
     dtype = torch.bfloat16
 
     def make_inputs():

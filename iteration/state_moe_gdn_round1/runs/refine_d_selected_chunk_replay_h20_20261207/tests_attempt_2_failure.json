@@ -1,0 +1,14 @@
+{
+  "run_id": "refine_d_selected_chunk_replay_h20_20261207_tests_attempt_2",
+  "job_id": "refine-d-selected-chunk-tests-h20-20261207-1ef1f5c2",
+  "source_sha": "1ef1f5c29c62358a18ea44a03eb5d1f668afeebf",
+  "status": "FAILED_ADMISSION_SHAPE_TEST",
+  "passed_before_failure": [
+    "test_exact_d2_triton_transition_matches_bf16_reference",
+    "test_exact_d2_triton_rank_minus_one_does_not_read_future_write"
+  ],
+  "failed_test": "test_exact_d2_saved_route_backward_is_finite",
+  "failure": "The existing H1/V32 test reached the explicit Triton backend admission and was rejected because the formal production gate is H2/H8 with V128.",
+  "recovery": "Update the Triton correctness group to the formal BF16 H2/H8, dk=64, dv=128 geometry and keep unsupported shapes out of the production path.",
+  "log_path": "/data/codex-nicedata-jobs/refine-d-selected-chunk-tests-h20-20261207-1ef1f5c2/task-0000.log"
+}

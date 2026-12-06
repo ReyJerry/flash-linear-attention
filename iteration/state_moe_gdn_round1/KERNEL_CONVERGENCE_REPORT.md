@@ -194,6 +194,13 @@ digests matched the local checkout, and remote Python compilation passed. This
 workflow keeps Git operations local while allowing current source to reach the
 Pod without Pod-side GitHub access.
 
+For the complete checkout, a local Git bundle was transferred over the SSH
+bridge and cloned into the shared Ceph path
+`/mnt/cephfs/akseli/flash-linear-attention-state-moe-round1`. The Pod saw the
+same branch and SHA, and the import and H20 VJP jobs succeeded. The bridge
+record is `runs/refine_ceph_git_bridge_20261206/raw_results.json`. The original
+`/data/workspace/GSA2` checkout was left untouched.
+
 ## Current-source H20 transition VJP gate
 
 The first current-source H20 execution completed from the Ceph checkout at

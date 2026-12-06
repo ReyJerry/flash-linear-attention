@@ -1,0 +1,27 @@
+{
+  "run_id": "refine_ceph_git_bridge_20261206",
+  "source_sha": "6b2265b04aa7927d0337569e57afd73d90eb6099",
+  "local_git_bundle": {
+    "path": "/tmp/state-moe-round1-6b2265b0.bundle",
+    "size_bytes": 14509465,
+    "verify": "passed",
+    "ref": "research/state_moe_gdn_round1"
+  },
+  "ssh_bridge": {
+    "host": "akseli-any8.devcloud.woa.com:36000",
+    "checkout": "/mnt/cephfs/akseli/flash-linear-attention-state-moe-round1",
+    "gsa2_checkout_touched": false,
+    "pod_path": "/mnt/cephfs/akseli/flash-linear-attention-state-moe-round1"
+  },
+  "pod_visibility": {
+    "checkout_sha": "6b2265b04aa7927d0337569e57afd73d90eb6099",
+    "branch": "research/state_moe_gdn_round1",
+    "import_job_id": "state_moe_source_import_20261206_722bcedc",
+    "import_job_status": "succeeded",
+    "transition_vjp_job_id": "state_moe_transition_adjoint_h20_20261206_722bcedc",
+    "transition_vjp_job_status": "succeeded"
+  },
+  "mount_note": "The shared Pod path maps to the SSH host's /mnt/cephfs/akseli mount. The host's /mnt/ceph_hz2/akseli is a different Ceph mount and was not used for the Pod checkout.",
+  "github_access_from_pod": false,
+  "status": "PASS_LOCAL_BUNDLE_TO_SHARED_CEPH_TO_POD"
+}

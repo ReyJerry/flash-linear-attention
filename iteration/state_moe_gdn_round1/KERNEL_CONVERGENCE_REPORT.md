@@ -55,3 +55,24 @@ incompatible mixed `fla` runtime. The observed failures include stale
 `/workspace/fla` backend imports, a missing root package `__version__`, and a
 runtime `fla.ops.utils.op` missing `unflatten_program_id`. No T4096/T8192
 H20 timing or correctness number is claimed from these attempts.
+
+## M1 and control evidence
+
+M1 strict Write-1=Read-1 now has a dedicated official-FLA varlen path in
+`fla/ops/state_moe/mom_m1.py`. The H20 raw record reports B1/T4096 operator
+P50 `6.285 ms`, B2/T4096 P50 `7.636 ms`, a layer P50 of `11.60 ms`, and a
+single-GPU full-model P50 of `0.1989 s` without optimizer or DDP. The path
+has exactly T write rows, T read edges, zero padded rows, and passed the
+singleton parity, plan, causal, and continuous write-gate checks. This is not
+an aligned 8-GPU end-to-end ratio.
+
+The current G64 control remains the warmed 8x H20 P50 `0.506457 s` and
+`258801.68` global tokens/s. Its historical 250M checkpoint can be parsed,
+but a current-source 1,048,576-token validation is blocked by the old
+16-process harness and incompatible checkpoint key namespace. That provenance
+failure is preserved in the G raw record.
+
+The source-backed reference inventory is in `REFERENCE_PORT_MAP.md`. The
+SSE supplemental, SDM Python hot paths, PHBA owner metadata, and FLA GDN call
+chain are mapped there. SDM CUDA thread-level details remain explicitly
+unverified, and no restricted source was copied into this repository.

@@ -97,6 +97,7 @@ class StateMoEMoM(nn.Module):
         past_key_values=None,
         use_cache: bool = False,
         output_attentions: bool = False,
+        return_route_metadata: bool = False,
         **kwargs,
     ):
         if hidden_states.ndim != 3:
@@ -121,21 +122,12 @@ class StateMoEMoM(nn.Module):
         k = rearrange(k, 'b t (h d) -> b t h d', h=self.num_heads)
         v = rearrange(v, 'b t (h d) -> b t h d', h=self.num_heads)
 
-        router_logits = self.router(hidden_states).float()
-        write_idx = router_logits.argmax(dim=-1)
-        write_score = router_logits.gather(-1, write_idx.unsqueeze(-1)).squeeze(-1)
-        write_gate = torch.sigmoid(write_score)
-        read_logits, read_idx = torch.topk(router_logits, self.read_topk, dim=-1)
-        if self.include_write_in_read:
-            write_is_read = (read_idx == write_idx.unsqueeze(-1)).any(dim=-1)
-            read_idx = read_idx.clone()
-            read_idx[..., -1] = torch.where(write_is_read, read_idx[..., -1], write_idx)
-            read_logits = router_logits.gather(-1, read_idx)
-        read_weight = torch.softmax(read_logits, dim=-1)
-        g = -self.A_log.float().exp() * F.softplus(self.a_proj(hidden_states).float() + self.dt_bias)
-        beta = self.b_proj(hidden_states).float().sigmoid()
-        if self.use_selected_write_gate:
-            beta = beta * write_gate.unsqueeze(-1)
+        route = self._route_metadata(hidden_states)
+        write_idx = route['write_idx']
+        read_idx = route['read_idx']
+        read_weight = route['read_weight']
+        g = route['log_decay']
+        beta = route['beta']
         output, _ = chunk_state_moe_mom(
             q=q,
             k=k,
@@ -156,7 +148,57 @@ class StateMoEMoM(nn.Module):
         else:
             output = self.o_norm(output)
         output = self.o_proj(rearrange(output, 'b t h d -> b t (h d)')) * self.residual_scale
+        if return_route_metadata:
+            return output, None, past_key_values, route
         return output, None, past_key_values
+
+    def _route_metadata(self, hidden_states: torch.Tensor) -> dict[str, torch.Tensor]:
+        """Build the exact M2 route and state-update metadata for a sequence."""
+        router_logits = self.router(hidden_states).float()
+        write_idx = router_logits.argmax(dim=-1)
+        write_score = router_logits.gather(-1, write_idx.unsqueeze(-1)).squeeze(-1)
+        write_gate = torch.sigmoid(write_score)
+        read_logits, read_idx = torch.topk(router_logits, self.read_topk, dim=-1)
+        if self.include_write_in_read:
+            write_is_read = (read_idx == write_idx.unsqueeze(-1)).any(dim=-1)
+            read_idx = read_idx.clone()
+            read_idx[..., -1] = torch.where(write_is_read, read_idx[..., -1], write_idx)
+            read_logits = router_logits.gather(-1, read_idx)
+        read_weight = torch.softmax(read_logits, dim=-1)
+        log_decay = -self.A_log.float().exp() * F.softplus(
+            self.a_proj(hidden_states).float() + self.dt_bias
+        )
+        beta_pre_gate = self.b_proj(hidden_states).float().sigmoid()
+        beta = beta_pre_gate
+        if self.use_selected_write_gate:
+            beta = beta * write_gate.unsqueeze(-1)
+        return {
+            'router_logits': router_logits,
+            'write_idx': write_idx,
+            'read_idx': read_idx,
+            'read_weight': read_weight,
+            'write_gate': write_gate,
+            'beta_pre_gate': beta_pre_gate,
+            'beta': beta,
+            'log_decay': log_decay,
+        }
+
+    def route_health_metadata(
+        self,
+        hidden_states: torch.Tensor,
+        *,
+        detach: bool = False,
+    ) -> dict[str, torch.Tensor]:
+        """Expose sequence-level M2 route tensors without running the state op.
+
+        This entry point is intended for route diagnostics.  The forward path
+        uses the same private builder, so route indices, weights, write gate,
+        effective beta, and decay have one source of truth.
+        """
+        metadata = self._route_metadata(hidden_states)
+        if detach:
+            return {name: value.detach() for name, value in metadata.items()}
+        return metadata
 
 
 __all__ = ['StateMoEMoM']

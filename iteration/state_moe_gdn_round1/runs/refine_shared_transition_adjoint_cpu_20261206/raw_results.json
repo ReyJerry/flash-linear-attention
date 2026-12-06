@@ -189,7 +189,7 @@
       }
     }
   ],
-  "created_at_utc": "2026-12-06T06:58:48.517727+00:00",
+  "created_at_utc": "2026-12-06T07:11:08.321140+00:00",
   "cuda_available": false,
   "device": "cpu",
   "dtype": "torch.float32",
@@ -225,7 +225,39 @@
     "test": "tests/ops/test_state_moe_transition_adjoint.py",
     "transition_adjoint": "fla/ops/state_moe/transition_adjoint.py"
   },
-  "source_sha": "73e830c871e5705c5de1ac339c9eca4bffcb9fdc",
+  "source_sha": "f666ad89fa4d1b13d1d13e1613a0354b60dd57bb",
   "status": "PASS_CPU_REFERENCE_PARTIAL",
-  "torch_version": "2.8.0"
+  "torch_version": "2.8.0",
+  "write_plan_builder_integration": {
+    "chunk_offsets": [
+      0,
+      3,
+      4,
+      6,
+      7,
+      10,
+      13,
+      14
+    ],
+    "chunk_size": 3,
+    "historical_error": "stream_offsets length streams+1 was used as a streams-sized grid",
+    "input_shape": [
+      2,
+      7
+    ],
+    "num_chunks": 7,
+    "num_events": 14,
+    "num_experts": 4,
+    "status": "passed",
+    "stream_counts": [
+      4,
+      2,
+      0,
+      1,
+      0,
+      0,
+      7,
+      0
+    ]
+  }
 }

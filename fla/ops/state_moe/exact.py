@@ -1983,7 +1983,7 @@ def exact_projected_state_routing_fixed_route(
             device=q.device,
             dtype=torch.float32 if backend == "triton" else q.dtype,
         )
-    elif backend == "triton":
+    if backend == "triton":
         initial_state = initial_state.to(torch.bfloat16)
     compact_initial = initial_state.permute(0, 2, 1, 3, 4).reshape(
         1, batch * experts, heads, key_dim, value_dim

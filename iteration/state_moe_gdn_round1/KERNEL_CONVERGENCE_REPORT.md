@@ -9,6 +9,10 @@ rank, and event-to-owner mapping. `ReadPlan` contains fixed selected IDs,
 latest causal ranks, initial-state `-1` sentinels, owner-major tasks, inverse
 edge mapping, and the original continuous `read_weight` tensor.
 
+Commit `c34360d7` fixes `WritePlan` chunk geometry for multi-batch expert
+streams by using `stream_offsets[:-1]` as chunk starts. A B2/E4/nondivisible
+chunk gate now checks stream counts, chunk count, and terminal offsets.
+
 `fla/ops/state_moe/sparse_readout.py` provides owner-major fixed-route forward
 and an analytic VJP covering query, event key, event correction, cumulative
 decay, chunk-entry state, initial state, and read weights. The readout does not

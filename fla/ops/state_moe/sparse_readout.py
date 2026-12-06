@@ -602,6 +602,10 @@ def selected_state_vjp(
 class _SparseReadoutFunction(torch.autograd.Function):
     @staticmethod
     def forward(ctx, q, event_k, event_v_new, event_g_cumsum, chunk_states, initial_state, read_weight, write_plan, read_plan, scale):
+        original_event_k = event_k
+        original_event_v_new = event_v_new
+        original_event_g_cumsum = event_g_cumsum
+        original_chunk_states = chunk_states
         event_k, event_v_new, event_g_cumsum, chunk_states = _validate_readout_inputs(
             q, event_k, event_v_new, event_g_cumsum, chunk_states, initial_state,
             read_weight, write_plan, read_plan,
@@ -616,7 +620,15 @@ class _SparseReadoutFunction(torch.autograd.Function):
                 q, event_k, event_v_new, event_g_cumsum, chunk_states, initial_state,
                 read_weight, write_plan, read_plan, float(scale),
             )
-        ctx.save_for_backward(q, event_k, event_v_new, event_g_cumsum, chunk_states, initial_state, read_weight)
+        ctx.save_for_backward(
+            q,
+            original_event_k,
+            original_event_v_new,
+            original_event_g_cumsum,
+            original_chunk_states,
+            initial_state,
+            read_weight,
+        )
         ctx.write_plan = write_plan
         ctx.read_plan = read_plan
         ctx.scale = float(scale)

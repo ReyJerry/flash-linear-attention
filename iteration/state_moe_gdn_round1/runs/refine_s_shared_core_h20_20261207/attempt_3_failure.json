@@ -1,0 +1,9 @@
+{
+  "run_id": "refine_s_shared_core_h20_20261207_attempt_3",
+  "job_id": "refine-s-shared-core-h20-20261207-805396bf",
+  "source_sha": "805396bfe463d84a3a7ecb758edd3ae5af6d30d4",
+  "status": "FAILED_SAVED_SHAPE_CONTEXT",
+  "failure": "The VJP restore used compact tensors already squeezed by forward validation, so the original leading singleton shape was unavailable in autograd context.",
+  "recovery": "Save original compact inputs before validation and restore gradients against those original tensors.",
+  "log_path": "/data/codex-nicedata-jobs/refine-s-shared-core-h20-20261207-805396bf/task-0000.log"
+}

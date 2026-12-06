@@ -127,6 +127,20 @@ The sparse-readout to transition-adjoint CPU integration gate now passes after
 the shared readout shape fix. This remains a CPU/FP32 reference milestone,
 with CUDA/Triton transition VJP and BF16 production backward still open.
 
+## Formal path audit
+
+- M1 uses the official FLA varlen forward/backward path and records whether
+  route-key metadata came from the Triton write-key kernel or the CPU stable
+  sort reference.
+- S write-only and B write-first entries raise an explicit inference-only
+  error when gradients are enabled.
+- D transition-first requests reject unsupported Triton shapes instead of
+  entering the Python reference recurrence. The independent reference entry
+  remains explicit through its separate flag.
+- CPU transition adjoint and sparse-readout VJP modules are test oracles and
+  ABI bridges. They are excluded from production H20 throughput and formal
+  training acceptance.
+
 ## Explicit transition-adjoint backend contract
 
 `transition_adjoint.py` now exposes an explicit `backend` argument with

@@ -1,0 +1,72 @@
+{
+  "branch": "research/state_moe_gdn_round1",
+  "controller_dirty": true,
+  "controller_dirty_paths": [
+    "M fla/ops/state_moe/boundary_index_only.py",
+    "?? fla/ops/state_moe/sparse_plan.py",
+    "?? iteration/state_moe_gdn_round1/profiling/benchmark_g_control_convergence.py"
+  ],
+  "controller_head": "5870855ae95136cf6738b701a3bd8bfedb69f161",
+  "docs": {
+    "/Users/lrj/Downloads/ARCHITECTURE_AND_TRITON.md": "1250d6712cdcf7628c17aff72962113830da70aa7eb31d7371dba9d10629112d",
+    "/Users/lrj/Downloads/GOAL.md": "eb0d4d453940ef3f46ce2c38a9d7b84fe5697a8c9362d7f483cbac8d1857fa8e",
+    "/Users/lrj/Downloads/ROUND1_KERNEL_EXECUTION.md": "d3263a7c9c858958bf386b7b681c9aa08c3cfbcaed035d803f7710aa11121cb7",
+    "/Users/lrj/Downloads/ROUND1_KERNEL_REFERENCE_GUIDE.md": "1320913457b6cfd5389f6096f42569e719c4b61abd1c44a69bcaed7ce354f070",
+    "/Users/lrj/Downloads/ROUND1_REFINEMENT_ARCHITECTURE.md": "54841634dbb69a9206a236673fb6d7c68fa2b46085ccab4aab0db2221f0ca863",
+    "/Users/lrj/Downloads/ROUND1_REFINEMENT_VALIDATION.md": "85cdfdef8afbe8169e2b0677671b29b698c81c97eee2bef02cb69e307d9e5880",
+    "/Users/lrj/Downloads/TRAINING_AND_DECISION.md": "a8a3d5cb96e4f4b6daedbe266c5d664889177137b76d025f29439ee84192f61d"
+  },
+  "historical_g64_contract": {
+    "context": 4096,
+    "dtype": "bf16-mixed",
+    "g128": {
+      "heads": 4,
+      "key_dim": 128,
+      "value_dim": 256
+    },
+    "g64": {
+      "key_dim": 64,
+      "value_dim": 128
+    },
+    "global_batch_tokens": 131072,
+    "gradient_accumulation_steps": 4,
+    "heads": 8,
+    "hidden_size": 1024,
+    "layers": 24,
+    "micro_batch_size_per_rank": 1,
+    "parameters": 374460800
+  },
+  "historical_g64_raw_sha256": "269249d1838d0f563a369656daee23595061e402f3e366c90766a31b4c7ad0ed",
+  "purpose": "G-only source and historical-validation provenance before any longer run",
+  "remote_checkpoint_evidence": "checkpoint_validation_raw.json",
+  "remote_environment": {
+    "model_id": 2102819,
+    "org_id": 0,
+    "pod_name": "mpi-1921216079-launcher",
+    "source_commit": "18d941a0dc5093926911c99780ca95b20a5eb550",
+    "source_layout_missing": [
+      "fla/ops/gated_delta_rule/chunk_fwd_intra.py",
+      "fla/ops/gated_delta_rule/chunk_bwd.py"
+    ],
+    "source_layout_note": "remote tree uses backends/ and wy_fast.py layout, not the current controller public call-chain paths"
+  },
+  "run_id": "refine_g_kernel_convergence_20261206",
+  "source_files": {
+    "fla/layers/gated_deltanet.py": "6c0270ca32170687c547b599afedc64e56202a95a2b262f32b201b36acc5ca71",
+    "fla/models/gated_deltanet/configuration_gated_deltanet.py": "15eb21d00428860928c73405f61e01d2b14bf20dc434e0aee64a350de9de678c",
+    "fla/models/gated_deltanet/modeling_gated_deltanet.py": "7eff4d794fb056fc7d98ef57bce843b66e094907564398a4ff65e124cb68311e",
+    "fla/ops/common/chunk_delta_h.py": "a2fc1c557d26705e886a61b1fe23f83671d638256c23cd4f594bb2ec5ffe79a8",
+    "fla/ops/common/chunk_o.py": "153539f98bc839204795c234a772860b2774853c6159c143242735c15c90e03b",
+    "fla/ops/gated_delta_rule/chunk.py": "ee3729738b44f651b39bba26e5684fce800c195811d82cef6d4af0fd4baa5bc1",
+    "fla/ops/gated_delta_rule/chunk_bwd.py": "ac0d3dc0dd6c9cbd42dfcb4edc22fa4ead4aed8a106f7798ee8ed0d151b2a0ba",
+    "fla/ops/gated_delta_rule/chunk_fwd.py": "94609d9e42d22f8d88a2231ee042323b5f506563a27c83f618de5f6b1419a14e",
+    "fla/ops/gated_delta_rule/chunk_fwd_intra.py": "ea3d036bddf9e9df80b3002d4fa9d9fee40f735dc817cf03cb16c5c0dbae5990",
+    "iteration/state_moe_gdn_round1/agent_g/gdn_340m_bf16_config.json": "d7f2dd2581c410d5609ecba1ab168be1df504ca530ba1bca759b9e3d3e0de88c",
+    "iteration/state_moe_gdn_round1/agent_g/train_manifest.json": "3e7a82c8e5e935b5fb138c975f0525879221acc636547d446971e780466afb08",
+    "iteration/state_moe_gdn_round1/profiling/benchmark_g64_full_model_warm.py": "e17be016b5da09c04ffa7429030473c6958e8018fd29a4b878a6c9dd3edd53e4",
+    "iteration/state_moe_gdn_round1/profiling/benchmark_g_control_convergence.py": "d2848841662e3a50346e32edb0aa45d17a6d43354b7e2d17123e73c7a7a3fd46",
+    "iteration/state_moe_gdn_round1/runs/refine_g64_fineweb_warm_entry_20261206/config.yaml": "7b55744514e460c8b058e5127c6cb7d4d93aa45270eb4f7de39695a6c75ec929",
+    "iteration/state_moe_gdn_round1/runs/refine_g64_fineweb_warm_entry_20261206/raw_results.json": "269249d1838d0f563a369656daee23595061e402f3e366c90766a31b4c7ad0ed"
+  },
+  "validation_status": "BLOCKED_PROVENANCE"
+}

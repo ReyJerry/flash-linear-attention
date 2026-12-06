@@ -1,0 +1,19 @@
+{
+  "compile": "passed",
+  "geometry": {
+    "g128": [
+      4,
+      128,
+      256
+    ],
+    "g64": [
+      8,
+      64,
+      128
+    ]
+  },
+  "local_model_import": "blocked_missing_transformers_and_numpy",
+  "manifest_validator": "passed",
+  "pytest": "blocked_missing_pytest",
+  "remote_read_only_probe": "timed_out_outcome_unknown_no_retry"
+}

@@ -1,0 +1,44 @@
+{
+  "run_id": "refine_g_kernel_convergence_20261206",
+  "evidence_type": "historical_checkpoint_read_only_provenance",
+  "model_id": 2102819,
+  "org_id": 0,
+  "pod_name": "mpi-1921216079-launcher",
+  "remote_source_commit": "18d941a0dc5093926911c99780ca95b20a5eb550",
+  "checkpoint": {
+    "path": "/mnt/cephfs/akseli/state_moe_round1_training/outputs/gdn_340M_250M_formal_16gpu/final-model-ckpt.pth",
+    "bytes": 1599096254,
+    "iter_num": 1907,
+    "step_count": 1907,
+    "top_keys": ["hparams", "iter_num", "model", "optimizer", "step_count"],
+    "model_key_count": 435,
+    "load": "passed with torch.load(map_location=meta, weights_only=True, mmap=True)"
+  },
+  "historical_hparams": {
+    "devices": 8,
+    "world_size": 16,
+    "nodes": 2,
+    "global_batch_size": 32,
+    "micro_batch_size": 2,
+    "max_tokens": 249954304,
+    "name": "tsz128x4k_20B_gdn_340M_250M_formal_16gpu",
+    "recipe": "tsz128x4k_20B"
+  },
+  "shape_evidence": {
+    "transformer.wte.weight": {"shape": [32000, 1024], "dtype": "torch.float32"},
+    "lm_head.weight": {"shape": [32000, 1024], "dtype": "torch.float32"},
+    "transformer.h.0.attn.q_proj.weight": {"shape": [1024, 1024], "dtype": "torch.float32"},
+    "transformer.h.0.attn.k_proj.weight": {"shape": [1024, 1024], "dtype": "torch.float32"},
+    "transformer.h.0.attn.v_proj.weight": {"shape": [1024, 1024], "dtype": "torch.float32"},
+    "transformer.h.0.attn.o_proj.weight": {"shape": [1024, 1024], "dtype": "torch.float32"}
+  },
+  "validation": {
+    "requested_scored_tokens": 1048576,
+    "status": "BLOCKED_PROVENANCE",
+    "reason": "The checkpoint hparams identify a 16-process historical training harness and the active NiceData source tree is commit 18d941a0 with a different GDN layout. The current controller source uses a different public FLA call chain and the repository has no evaluator that can load this historical key namespace. A 1,048,576-token CE cannot be safely attributed to the current source/data/tokenizer without restoring the historical evaluator and binding its exact code/data manifest.",
+    "historical_32768_ce": 3.3982165157794952,
+    "historical_32768_ce_status": "retained_historical_only"
+  },
+  "remote_command_exit_code": 0,
+  "long_training_started": false
+}

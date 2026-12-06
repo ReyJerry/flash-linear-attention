@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "run_id": "refine_b_write_only_sparse_readout_h20_20261206",
+  "variant": "B fixed-route write-only WY/UT plus causal sparse readout",
+  "formal_training_started": false,
+  "backward_status": "inference_only_explicit_guard",
+  "targeted_tests": {
+    "job_id": "refine-b-write-only-sparse-readout-tests-20261206-r1",
+    "status": "passed",
+    "result": "3 passed, 5 deselected in 1.48s",
+    "scope": "fixed-route CPU parity, causality, H20 BF16 forward/output parity"
+  },
+  "source": {
+    "script": "/workspace/flash-linear-attention/iteration/state_moe_gdn_round1/profiling/benchmark_b_write_only_sparse_readout_h20.py",
+    "script_sha256": "f337d24e7c05944489039959f7052ea4774f9a1b9f44a4c44f16f7103ad1cdc8",
+    "operator_source_sha256": "d00a39f27973e4e1d7fbd074d40a0e6a02255c2c4afa08b2e3acdf7d664b4ba2"
+  },
+  "cpu_parity": {
+    "status": "passed",
+    "output_max_abs": 1.4156103134155273e-07,
+    "final_state_max_abs": 4.76837158203125e-07,
+    "write_events": 33,
+    "read_events_in_wy_ut_stream": 0,
+    "stream_count": 16,
+    "compact_event_count": 33
+  },
+  "device": "NVIDIA H20",
+  "h20_parity": {
+    "status": "passed",
+    "output_max_abs": 0.0001220703125,
+    "final_state_max_abs": 0.0029296875,
+    "dtype": "torch.bfloat16",
+    "length": 512
+  },
+  "benchmark": {
+    "status": "passed",
+    "length": 4096,
+    "samples_seconds": [
+      0.03200770914554596,
+      0.03428606688976288,
+      0.03308892995119095,
+      0.03253933787345886,
+      0.037291526794433594,
+      0.032766275107860565,
+      0.03291863203048706
+    ],
+    "p50_seconds": 0.03291863203048706,
+    "p90_seconds": 0.03428606688976288,
+    "p50_tokens_per_second": 124428.0137827889,
+    "cold_seconds": 0.03334788978099823,
+    "peak_allocated_gib_max": 0.12813043594360352,
+    "write_events": 4096,
+    "read_events_in_wy_ut_stream": 0
+  },
+  "status": "passed_inference_only"
+}

@@ -1,0 +1,17 @@
+run_id: refine_b_write_only_sparse_readout_h20_20261206
+variant: B_fixed_route_write_only_WY_UT_causal_sparse_readout
+model_id: 2102819
+org_id: 0
+hardware: NVIDIA_H20
+precision: BF16_inputs_FP32_accumulation
+shape: B1_T4096_H8_K64_V128_E16_read_topk2
+parity_shape: B1_T512_H8_K64_V128_E16_read_topk2
+route_metadata: fixed_write_idx_and_read_idx
+write_events_in_wy_ut_stream: 4096
+read_events_in_wy_ut_stream: 0
+kernel_tile_size: 64
+formal_training_started: false
+backward: inference_only_explicit_guard
+benchmark_job_id: refine-b-write-only-sparse-readout-h20-20261206-r1
+test_job_id: refine-b-write-only-sparse-readout-tests-20261206-r1
+benchmark_command: python3 iteration/state_moe_gdn_round1/profiling/benchmark_b_write_only_sparse_readout_h20.py --output iteration/state_moe_gdn_round1/runs/refine_b_write_only_sparse_readout_h20_20261206/raw_results.json

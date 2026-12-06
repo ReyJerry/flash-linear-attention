@@ -26,6 +26,7 @@ from fla.ops.state_moe.boundary import (
     _compact_inputs,
     _restore_state,
 )
+from fla.ops.state_moe.static_chunk import static_state_moe_write_only
 
 
 @triton.jit
@@ -657,4 +658,56 @@ def boundary_index_only_scan(
     return torch.stack(boundary_states, dim=1)
 
 
-__all__ = ["boundary_index_only_scan"]
+def boundary_state_moe_write_only(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_decay: torch.Tensor,
+    beta: torch.Tensor,
+    write_idx: torch.Tensor,
+    read_idx: torch.Tensor,
+    read_weight: torch.Tensor,
+    *,
+    scale: float | None = None,
+    initial_state: torch.Tensor | None = None,
+    output_final_state: bool = False,
+    num_experts: int | None = None,
+    kernel_tile_size: int = 64,
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+    """Run B's fixed-route write-only WY/UT and causal sparse readout.
+
+    ``write_idx`` and ``read_idx`` are fixed metadata supplied by the caller.
+    The compact GDN transition contains exactly one write event per token.
+    Read events are never appended to the WY/UT stream or triangular solve.
+    Readout evaluates the selected causal states from the compact write
+    intermediates produced by the official GDN path.
+
+    This is an inference-only prototype.  The upstream official WY/UT
+    intermediates do not expose a complete autograd backward for this sparse
+    readout path, and discrete route IDs have no gradient.  Keeping the guard
+    explicit prevents this prototype from being mistaken for a formal B
+    training path.
+    """
+    if torch.is_grad_enabled():
+        raise RuntimeError(
+            "boundary_state_moe_write_only is currently inference-only; "
+            "fixed route backward is not a formal B training path."
+        )
+    return static_state_moe_write_only(
+        q=q,
+        k=k,
+        v=v,
+        g=log_decay,
+        beta=beta,
+        write_idx=write_idx,
+        read_idx=read_idx,
+        read_weight=read_weight,
+        scale=scale,
+        initial_state=initial_state,
+        output_final_state=output_final_state,
+        num_experts=num_experts,
+        chunk_size=kernel_tile_size,
+    )
+
+
+__all__ = ["boundary_index_only_scan", "boundary_state_moe_write_only"]

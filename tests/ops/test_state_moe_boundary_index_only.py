@@ -7,8 +7,10 @@ import torch.nn.functional as F
 from fla.ops.state_moe.boundary import state_moe_boundary_ref
 from fla.ops.state_moe.boundary_index_only import (
     _boundary_index_only_scan_reference,
+    boundary_state_moe_write_only,
     boundary_index_only_scan,
 )
+from fla.ops.state_moe.static_chunk import _build_static_write_stream
 
 
 def _inputs(device: torch.device, dtype: torch.dtype):
@@ -62,6 +64,95 @@ def test_index_only_scan_matches_full_boundary_projection():
     torch.testing.assert_close(index_state, expected, atol=2e-5, rtol=2e-5)
 
 
+def test_write_only_fixed_routes_match_boundary_reference_and_keep_write_stream_only():
+    device = torch.device("cpu")
+    q, k, v, decay, beta, write_idx, _, _, _ = _inputs(device, torch.float32)
+    read_idx = torch.stack(
+        ((write_idx + 1) % 4, (write_idx + 2) % 4),
+        dim=-1,
+    )
+    read_weight = torch.softmax(
+        torch.arange(read_idx.numel(), dtype=torch.float32).reshape_as(read_idx), dim=-1
+    )
+    initial_state = torch.randn(1, 2, 4, 6, 9, dtype=torch.float32)
+
+    event_tokens, streams, cu_seqlens = _build_static_write_stream(write_idx, 4)
+    assert event_tokens.numel() == write_idx.numel()
+    assert streams.numel() == 4
+    assert int(cu_seqlens[-1]) == write_idx.numel()
+
+    with torch.inference_mode():
+        actual, actual_final = boundary_state_moe_write_only(
+            q,
+            k,
+            v,
+            decay,
+            beta,
+            write_idx,
+            read_idx,
+            read_weight,
+            initial_state=initial_state,
+            output_final_state=True,
+            num_experts=4,
+            kernel_tile_size=4,
+        )
+        expected, expected_final = state_moe_boundary_ref(
+            q,
+            k,
+            v,
+            decay,
+            beta,
+            write_idx=write_idx,
+            read_idx=read_idx,
+            read_weight=read_weight,
+            initial_state=initial_state,
+            output_final_state=True,
+            kernel_tile_size=4,
+            full_sequence=True,
+        )
+
+    torch.testing.assert_close(actual, expected, atol=2e-5, rtol=2e-5)
+    torch.testing.assert_close(actual_final, expected_final, atol=2e-5, rtol=2e-5)
+
+
+def test_write_only_fixed_routes_are_causal():
+    device = torch.device("cpu")
+    q, k, v, decay, beta, write_idx, _, _, _ = _inputs(device, torch.float32)
+    read_idx = torch.stack(((write_idx + 1) % 4, (write_idx + 2) % 4), dim=-1)
+    read_weight = torch.full((1, 11, 2), 0.5, dtype=torch.float32)
+    changed = [tensor.clone() for tensor in (q, k, v, decay, beta)]
+    changed[0][:, 6:] += 3.0
+    changed[1][:, 6:] -= 2.0
+    changed[2][:, 6:] *= -4.0
+    changed[3][:, 6:] -= 0.05
+    changed[4][:, 6:] *= 0.5
+
+    with torch.inference_mode():
+        output, _ = boundary_state_moe_write_only(
+            q, k, v, decay, beta, write_idx, read_idx, read_weight,
+            num_experts=4, kernel_tile_size=4,
+        )
+        changed_output, _ = boundary_state_moe_write_only(
+            changed[0], changed[1], changed[2], changed[3], changed[4],
+            write_idx, read_idx, read_weight,
+            num_experts=4, kernel_tile_size=4,
+        )
+
+    torch.testing.assert_close(output[:, :6], changed_output[:, :6], atol=2e-5, rtol=2e-5)
+
+
+def test_write_only_full_path_keeps_explicit_backward_boundary():
+    device = torch.device("cpu")
+    q, k, v, decay, beta, write_idx, _, _, _ = _inputs(device, torch.float32)
+    read_idx = torch.stack(((write_idx + 1) % 4, (write_idx + 2) % 4), dim=-1)
+    read_weight = torch.full((1, 11, 2), 0.5, dtype=torch.float32)
+    with pytest.raises(RuntimeError, match="inference-only"):
+        boundary_state_moe_write_only(
+            q, k, v, decay, beta, write_idx, read_idx, read_weight,
+            num_experts=4, kernel_tile_size=4,
+        )
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required for the BF16 index-only gate")
 def test_index_only_scan_bf16_real_shape_is_finite_and_differentiable():
     device = torch.device("cuda")
@@ -93,6 +184,39 @@ def test_index_only_scan_bf16_real_shape_is_finite_and_differentiable():
     for tensor in (k, v, decay, beta):
         assert tensor.grad is not None
         assert torch.isfinite(tensor.grad.float()).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required for the fixed-route B prototype")
+def test_write_only_fixed_routes_h20_bf16_forward_output_parity():
+    device = torch.device("cuda")
+    batch, length, heads, key_dim, value_dim, experts, topk = 1, 512, 8, 64, 128, 16, 2
+    torch.manual_seed(73)
+    q = F.normalize(torch.randn(batch, length, heads, key_dim, device=device, dtype=torch.bfloat16), dim=-1)
+    k = F.normalize(torch.randn_like(q), dim=-1)
+    v = torch.randn(batch, length, heads, value_dim, device=device, dtype=torch.bfloat16)
+    decay = -0.08 * torch.rand(batch, length, heads, device=device, dtype=torch.float32)
+    beta = 0.25 * torch.rand(batch, length, heads, device=device, dtype=torch.float32)
+    write_idx = torch.arange(length, device=device, dtype=torch.int32).reshape(1, length).remainder(experts)
+    read_idx = torch.stack(
+        [(write_idx + offset + 1).remainder(experts) for offset in range(topk)], dim=-1
+    )
+    read_weight = torch.full((batch, length, topk), 1.0 / topk, device=device, dtype=torch.float32)
+
+    with torch.inference_mode():
+        actual, actual_final = boundary_state_moe_write_only(
+            q, k, v, decay, beta, write_idx, read_idx, read_weight,
+            num_experts=experts, output_final_state=True, kernel_tile_size=64,
+        )
+        expected, expected_final = state_moe_boundary_ref(
+            q, k, v, decay, beta,
+            write_idx=write_idx, read_idx=read_idx, read_weight=read_weight,
+            output_final_state=True, kernel_tile_size=64, full_sequence=True,
+        )
+
+    assert torch.isfinite(actual.float()).all()
+    assert torch.isfinite(actual_final.float()).all()
+    torch.testing.assert_close(actual.float(), expected.float(), atol=3e-2, rtol=3e-2)
+    torch.testing.assert_close(actual_final.float(), expected_final.float(), atol=3e-2, rtol=3e-2)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required for the empty-stream Triton regression")

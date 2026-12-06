@@ -129,6 +129,7 @@ class TransitionAdjointResult:
     readiness: str
     backend: str
     unimplemented: tuple[str, ...]
+    d_event_gate: torch.Tensor | None = None
 
     @property
     def transition_input_gradients_ready(self) -> bool:
@@ -229,6 +230,7 @@ def _compact_transition_adjoint_triton(
     d_chunk_state: torch.Tensor | None,
     d_initial_state: torch.Tensor | None,
     d_final_state: torch.Tensor | None,
+    event_gate: torch.Tensor | None,
 ) -> TransitionAdjointResult:
     """Run compact transition VJP through the official FLA chunk kernels.
 
@@ -272,6 +274,7 @@ def _compact_transition_adjoint_triton(
         name="d_event_g_cumsum",
         device=event_k.device,
     )
+    event_gate = _validate_event_gate(event_gate, events, device=event_k.device)
     d_h = _chunk_like_cotangent(
         d_chunk_state,
         name="d_chunk_state",
@@ -310,7 +313,10 @@ def _compact_transition_adjoint_triton(
     event_k_b = event_k.unsqueeze(0).contiguous()
     event_v_b = event_v.unsqueeze(0).contiguous()
     event_g_b = event_g.unsqueeze(0).contiguous()
-    event_beta_b = event_beta.unsqueeze(0).contiguous()
+    event_beta_effective = event_beta
+    if event_gate is not None:
+        event_beta_effective = event_beta * event_gate[:, None]
+    event_beta_b = event_beta_effective.unsqueeze(0).contiguous()
     cu_seqlens = write_plan.stream_offsets.to(device=event_k.device, dtype=torch.long).contiguous()
     chunk_indices = prepare_chunk_indices(cu_seqlens, write_plan.chunk_size)
     if write_plan.num_streams != cu_seqlens.numel() - 1:
@@ -402,15 +408,21 @@ def _compact_transition_adjoint_triton(
     d_initial = d_initial_fla + d_initial_direct
     if had_batch_axis:
         d_initial = d_initial.unsqueeze(0)
+    d_event_gate = None
+    d_event_beta = dbeta.squeeze(0)
+    if event_gate is not None:
+        d_event_gate = (d_event_beta.float() * event_beta).sum(dim=1)
+        d_event_beta = d_event_beta * event_gate[:, None]
     return TransitionAdjointResult(
         d_event_k=(dk.squeeze(0) + d_k.to(dk.dtype)).to(event_k.dtype),
         d_event_v=dv_raw.squeeze(0).to(event_v.dtype),
         d_event_g=dg.squeeze(0).to(event_g.dtype),
-        d_event_beta=dbeta.squeeze(0).to(event_beta.dtype),
+        d_event_beta=d_event_beta.to(event_beta.dtype),
         d_initial=d_initial.to(compact_initial.dtype),
         readiness="bf16_fla_wy_ut_cuda",
         backend="fla_chunkwise_wy_ut_transition_vjp",
-        unimplemented=("write_gate_parameterization_chain_above_effective_beta",),
+        unimplemented=("write_gate_activation_chain_above_event_gate",),
+        d_event_gate=None if d_event_gate is None else d_event_gate.to(event_gate.dtype),
     )
 
 
@@ -497,6 +509,22 @@ def _validate_event_cotangent(
     return tensor.float()
 
 
+def _validate_event_gate(
+    tensor: torch.Tensor | None,
+    events: int,
+    *,
+    device: torch.device,
+) -> torch.Tensor | None:
+    if tensor is None:
+        return None
+    tensor = _compact_events(tensor, "event_gate")
+    if tensor.ndim == 2 and tensor.shape[-1] == 1:
+        tensor = tensor.squeeze(-1)
+    if tuple(tensor.shape) != (events,):
+        raise ValueError(f"event_gate has shape {tuple(tensor.shape)}, expected [{events}]")
+    return tensor.to(device=device).float()
+
+
 def _validate_cpu(*tensors: torch.Tensor | None) -> None:
     if any(tensor is not None and tensor.is_cuda for tensor in tensors):
         raise NotImplementedError(
@@ -550,6 +578,7 @@ def compact_transition_adjoint(
     d_chunk_state: torch.Tensor | None = None,
     d_initial_state: torch.Tensor | None = None,
     d_final_state: torch.Tensor | None = None,
+    event_gate: torch.Tensor | None = None,
     plan: TransitionAdjointPlan | None = None,
     backend: TransitionAdjointBackend = "cpu_reference",
 ) -> TransitionAdjointResult:
@@ -588,6 +617,7 @@ def compact_transition_adjoint(
             d_chunk_state=d_chunk_state,
             d_initial_state=d_initial_state,
             d_final_state=d_final_state,
+            event_gate=event_gate,
         )
     _validate_cpu(
         event_k,
@@ -601,6 +631,7 @@ def compact_transition_adjoint(
         d_chunk_state,
         d_initial_state,
         d_final_state,
+        event_gate,
     )
     if plan is None:
         plan = TransitionAdjointPlan.build(write_plan)
@@ -619,6 +650,9 @@ def compact_transition_adjoint(
         raise ValueError("event tensors do not match WritePlan compact event count")
     if event_g.shape != (events, heads) or event_beta.shape != (events, heads):
         raise ValueError("event_g and event_beta must match [N,H]")
+    event_gate = _validate_event_gate(event_gate, events, device=event_k.device)
+    event_beta_raw = event_beta
+    event_beta_effective = event_beta if event_gate is None else event_beta * event_gate[:, None]
     initial_view, had_batch_axis = _compact_initial(compact_initial, write_plan)
     if tuple(initial_view.shape[1:]) != (heads, key_dim, value_dim):
         raise ValueError("compact_initial head/key/value dimensions do not match event tensors")
@@ -662,12 +696,12 @@ def compact_transition_adjoint(
     )
 
     state_prev, h_pre, event_u = _forward_recompute(
-        event_k, event_v, event_g, event_beta, initial_view, plan
+        event_k, event_v, event_g, event_beta_effective, initial_view, plan
     )
     d_event_k_out = d_k.clone()
     d_event_v_out = torch.zeros_like(event_v, dtype=torch.float32)
     d_event_g_out = torch.zeros_like(event_g, dtype=torch.float32)
-    d_event_beta_out = torch.zeros_like(event_beta, dtype=torch.float32)
+    d_event_beta_out = torch.zeros_like(event_beta_effective, dtype=torch.float32)
     d_state_after = d_final.clone()
     d_initial_out = d_initial_direct.clone()
 
@@ -683,7 +717,7 @@ def compact_transition_adjoint(
         for event in range(end - 1, start - 1, -1):
             key = event_k[event].float()
             value = event_v[event].float()
-            beta = event_beta[event].float()
+            beta = event_beta_effective[event].float()
             pre = h_pre[event]
             previous = state_prev[event]
             residual = event_u[event]
@@ -722,18 +756,25 @@ def compact_transition_adjoint(
     else:
         d_initial_result = d_initial_out
 
+    if event_gate is None:
+        d_event_beta_result = d_event_beta_out
+        d_event_gate_result = None
+    else:
+        d_event_beta_result = d_event_beta_out * event_gate[:, None]
+        d_event_gate_result = (d_event_beta_out * event_beta_raw).sum(dim=1)
     return TransitionAdjointResult(
         d_event_k=d_event_k_out.to(event_k.dtype),
         d_event_v=d_event_v_out.to(event_v.dtype),
         d_event_g=d_event_g_out.to(event_g.dtype),
-        d_event_beta=d_event_beta_out.to(event_beta.dtype),
+        d_event_beta=d_event_beta_result.to(event_beta_raw.dtype),
         d_initial=d_initial_result.to(compact_initial.dtype),
         readiness="cpu_fp32_reference",
         backend="independent_recurrent_reverse_scan",
         unimplemented=(
             "cuda_triton_transition_vjp",
-            "write_gate_parameterization_chain_above_effective_beta",
+            "write_gate_activation_chain_above_event_gate",
         ),
+        d_event_gate=None if d_event_gate_result is None else d_event_gate_result.to(event_gate.dtype),
     )
 
 
@@ -756,6 +797,7 @@ def compact_transition_adjoint_from_readout(
     *,
     grad_final_state: torch.Tensor | None = None,
     scale: float | None = None,
+    event_gate: torch.Tensor | None = None,
     plan: TransitionAdjointPlan | None = None,
     backend: TransitionAdjointBackend = "cpu_reference",
 ) -> tuple[TransitionAdjointResult, tuple[torch.Tensor, ...] | None]:
@@ -795,6 +837,7 @@ def compact_transition_adjoint_from_readout(
         d_chunk_state=d_chunk,
         d_initial_state=d_initial,
         d_final_state=grad_final_state,
+        event_gate=event_gate,
         plan=plan,
         backend=backend,
     )

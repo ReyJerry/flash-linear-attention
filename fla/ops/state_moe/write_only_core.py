@@ -48,6 +48,7 @@ def compact_write_transition(
     event_beta: torch.Tensor,
     compact_initial: torch.Tensor,
     write_plan: WritePlan,
+    event_gate: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Run the official FLA write-only WY/UT transition.
 
@@ -68,6 +69,14 @@ def compact_write_transition(
     cu_seqlens = write_plan.stream_offsets
     if event_k.shape[1] != write_plan.num_events:
         raise ValueError("event tensors are not in WritePlan compact order")
+    if event_gate is not None:
+        if event_gate.ndim == 3 and event_gate.shape[-1] == 1:
+            event_gate = event_gate.squeeze(-1)
+        if event_gate.ndim == 2 and event_gate.shape[0] == 1:
+            event_gate = event_gate[0]
+        if tuple(event_gate.shape) != (write_plan.num_events,):
+            raise ValueError("event_gate must have shape [Nwrite] or [1,Nwrite,1]")
+        event_beta = event_beta * event_gate[..., None]
 
     if event_k.is_cuda:
         from fla.ops.common.chunk_delta_h import chunk_gated_delta_rule_fwd_h
@@ -198,6 +207,7 @@ def fixed_route_write_backward_bridge(
     *,
     grad_final_state: torch.Tensor | None = None,
     scale: float | None = None,
+    raw_event_gate: torch.Tensor | None = None,
     plan: TransitionAdjointPlan | None = None,
     backend: TransitionAdjointBackend = "cpu_reference",
 ) -> tuple[TransitionAdjointResult, tuple[torch.Tensor, ...] | None]:
@@ -226,6 +236,7 @@ def fixed_route_write_backward_bridge(
         compact_initial=compact_initial,
         grad_final_state=grad_final_state,
         scale=scale,
+        event_gate=raw_event_gate,
         plan=plan,
         backend=backend,
     )

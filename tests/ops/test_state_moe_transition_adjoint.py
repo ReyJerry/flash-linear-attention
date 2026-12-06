@@ -221,6 +221,55 @@ def test_transition_adjoint_backend_is_explicit_and_cpu_reference_is_stable():
     )
     assert default.backend == "independent_recurrent_reverse_scan"
     assert explicit.backend == default.backend
+
+
+def test_transition_adjoint_splits_effective_beta_and_write_gate():
+    write_plan, _, event_k, event_v, event_g, event_beta, initial, _, _, _ = _case(seed=731)
+    events, heads, key_dim = event_k.shape
+    value_dim = event_v.shape[-1]
+    gate = (torch.rand(events) * 0.5 + 0.5).requires_grad_()
+    event_k_ref = event_k.detach().requires_grad_()
+    event_v_ref = event_v.detach().requires_grad_()
+    event_g_ref = event_g.detach().requires_grad_()
+    event_beta_ref = event_beta.detach().requires_grad_()
+    initial_ref = initial.detach().requires_grad_()
+    d_event_v_new = torch.randn(events, heads, value_dim)
+    d_final_state = torch.randn(write_plan.num_streams, heads, key_dim, value_dim)
+
+    states = [initial_ref[stream] for stream in range(write_plan.num_streams)]
+    residuals = []
+    for event in range(events):
+        stream = int(write_plan.event_stream[event])
+        state = states[stream]
+        key = event_k_ref[event]
+        value = event_v_ref[event]
+        effective_beta = event_beta_ref[event] * gate[event]
+        pre = state * event_g_ref[event].exp()[:, None, None]
+        correction = torch.einsum("hk,hkv->hv", key, pre)
+        residual = effective_beta[:, None] * (value - correction)
+        residuals.append(residual)
+        states[stream] = pre + key[:, :, None] * residual[:, None, :]
+    loss = (torch.stack(residuals) * d_event_v_new).sum()
+    loss = loss + (torch.stack(states) * d_final_state).sum()
+    expected = torch.autograd.grad(
+        loss, (event_beta_ref, gate, initial_ref), retain_graph=False
+    )
+
+    actual = compact_transition_adjoint(
+        event_k.detach().unsqueeze(0),
+        event_v.detach().unsqueeze(0),
+        event_g.detach().unsqueeze(0),
+        event_beta.detach().unsqueeze(0),
+        initial.detach().unsqueeze(0),
+        write_plan,
+        d_event_v_new=d_event_v_new,
+        d_final_state=d_final_state,
+        event_gate=gate.detach(),
+    )
+    assert actual.d_event_gate is not None
+    assert torch.allclose(actual.d_event_beta, expected[0], atol=1e-5, rtol=1e-5)
+    assert torch.allclose(actual.d_event_gate, expected[1], atol=1e-5, rtol=1e-5)
+    assert torch.allclose(actual.d_initial[0], expected[2], atol=1e-5, rtol=1e-5)
     assert torch.equal(default.d_event_k, explicit.d_event_k)
     assert torch.equal(default.d_initial, explicit.d_initial)
 

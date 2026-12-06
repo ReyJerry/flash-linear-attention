@@ -629,7 +629,34 @@ class _SparseReadoutFunction(torch.autograd.Function):
             grad_output, q, event_k, event_v_new, event_g_cumsum, chunk_states,
             initial_state, read_weight, ctx.write_plan, ctx.read_plan, ctx.scale,
         )
-        return (*gradients, None, None, None)
+
+        def restore_compact_gradient(gradient: torch.Tensor, source: torch.Tensor) -> torch.Tensor:
+            gradient = gradient.to(dtype=source.dtype)
+            if gradient.shape == source.shape:
+                return gradient
+            if (
+                source.ndim == gradient.ndim + 1
+                and source.shape[0] == 1
+                and source.shape[1:] == gradient.shape
+            ):
+                return gradient.unsqueeze(0)
+            raise RuntimeError(
+                f"sparse readout gradient shape {tuple(gradient.shape)} does not match "
+                f"saved compact input {tuple(source.shape)}"
+            )
+
+        return (
+            gradients[0],
+            restore_compact_gradient(gradients[1], event_k),
+            restore_compact_gradient(gradients[2], event_v_new),
+            restore_compact_gradient(gradients[3], event_g_cumsum),
+            restore_compact_gradient(gradients[4], chunk_states),
+            gradients[5],
+            gradients[6],
+            None,
+            None,
+            None,
+        )
 
 
 def owner_major_sparse_readout(

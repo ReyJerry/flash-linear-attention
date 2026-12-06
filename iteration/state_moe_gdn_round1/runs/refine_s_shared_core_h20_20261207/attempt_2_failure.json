@@ -1,0 +1,9 @@
+{
+  "run_id": "refine_s_shared_core_h20_20261207_attempt_2",
+  "job_id": "refine-s-shared-core-h20-20261207-47ce7ee7",
+  "source_sha": "47ce7ee7380eb0f6041ac35f0390cdbaa10f17ff",
+  "status": "FAILED_SHARED_READOUT_VJP_SHAPE",
+  "failure": "The shared readout VJP returned compact event gradients without restoring the leading singleton batch dimension expected by autograd.",
+  "recovery": "Restore compact gradients to each saved input shape in _SparseReadoutFunction.backward.",
+  "log_path": "/data/codex-nicedata-jobs/refine-s-shared-core-h20-20261207-47ce7ee7/task-0000.log"
+}

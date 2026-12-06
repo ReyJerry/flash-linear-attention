@@ -1,11 +1,11 @@
 run_id: refine_s_shared_core_h20_20261207_5d002e29
 job_id: refine-s-shared-core-h20-20261207-5d002e29
-source_sha: 5d002e291d7c9bb74d31cad79ed47835871b3ad9
+source_sha: 8386e5dce04339a7827bfe060830951227a73a76
 variant: S shared write-only WY/UT owner-major sparse readout
 hardware: NVIDIA H20
 dtype: BF16 q/k/v I/O with FP32 decay/beta/state accumulation
 shape: B1_T512_H8_K64_V128_E16_readtopk2_chunk64
-status: FAILED_S_SHARED_CORE_REFERENCE_PARITY
+status: FAILED_S_SHARED_CORE_REFERENCE_PARITY_NORMALIZED_QK
 formal_training: false
 accepted_for_formal_gate: false
 raw_results: iteration/state_moe_gdn_round1/runs/refine_s_shared_core_h20_20261207/raw_results.json

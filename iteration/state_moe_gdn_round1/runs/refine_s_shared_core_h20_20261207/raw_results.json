@@ -1,8 +1,8 @@
 {
-  "run_id": "refine_s_shared_core_h20_20261207_5d002e29",
+  "run_id": "refine_s_shared_core_h20_20261207_8386e5dc",
   "status": "FAILED_S_SHARED_CORE_REFERENCE_PARITY",
   "variant": "S shared write-only WY/UT owner-major sparse readout",
-  "source_sha": "5d002e291d7c9bb74d31cad79ed47835871b3ad9",
+  "source_sha": "8386e5dce04339a7827bfe060830951227a73a76",
   "device": "NVIDIA H20",
   "precision": "BF16 q/k/v I/O with FP32 decay/beta/state accumulation",
   "shape": {
@@ -16,23 +16,25 @@
     "chunk_size": 64
   },
   "parity": {
-    "output_max_abs": 4572.75,
-    "output_rms": 54.591575622558594,
-    "final_state_max_abs": 6367.703125,
-    "final_state_rms": 174.06101989746094,
+    "output_max_abs": 0.076171875,
+    "output_rms": 0.007151809986680746,
+    "final_state_max_abs": 0.4890666604042053,
+    "final_state_rms": 0.08057942241430283,
+    "output_relative_rms": 1.5392322540283203,
+    "final_state_relative_rms": 1.4118943214416504,
     "finite": true,
     "vjp_finite": true
   },
   "timing": {
     "warmup": 2,
     "repeats": 3,
-    "p50_seconds": 0.0013060979545116425,
-    "p90_seconds": 0.0013060979545116425,
-    "tokens_per_second": 392007.351540061,
+    "p50_seconds": 0.0012933798134326935,
+    "p90_seconds": 0.0012933798134326935,
+    "tokens_per_second": 395862.06208145997,
     "samples_seconds": [
-      0.0013593770563602448,
-      0.0013060979545116425,
-      0.0012967027723789215
+      0.0013151541352272034,
+      0.0012933798134326935,
+      0.001286923885345459
     ]
   },
   "memory": {
@@ -46,11 +48,14 @@
     "read_events_excluded_from_transition": true,
     "inference_only_upstream_transition_backward": true
   },
+  "acceptance": {
+    "output_relative_rms_threshold": 0.02,
+    "final_state_relative_rms_threshold": 0.02,
+    "reference_parity_required": true
+  },
   "source_file_sha256": {
     "fla/ops/state_moe/write_only_core.py": "cdd4358350977355a6ae1131b3e6b86c79a6f3abe682a2c9610114bf70bc06f9",
     "fla/ops/state_moe/sparse_readout.py": "27df554fe71fbba6054613bc9a4e9209498df49316792c208abb98f704ac1ff9",
-    "iteration/state_moe_gdn_round1/profiling/benchmark_s_shared_core_h20.py": "a21a3edd7620729818322988f30dc5ca62c5a2bba3aaa7d7ff75e922fbf2c26f"
-  },
-  "accepted_for_formal_gate": false,
-  "failure": "Independent recurrent reference parity failed. Output max abs 4572.75 and final-state max abs 6367.703125. Analytic VJP remained finite."
+    "iteration/state_moe_gdn_round1/profiling/benchmark_s_shared_core_h20.py": "1da55a2920fce731c508e0efc6db928fdf3d0d5005be7a7e724c3317b2c877d7"
+  }
 }

@@ -990,44 +990,11 @@ def _run_transition_first_chunk_triton(
     value_dim = v.shape[-1]
     experts = address.shape[0]
     if not _triton_transition_supported(state, q, index_dim, length):
-        if return_compact_metadata and compact_write_layout is None:
-            compact_write_layout = _build_chunk_write_layout(write_expert, experts)
-        result = _run_transition_first_chunk(
-            state,
-            q,
-            k,
-            v,
-            log_decay,
-            beta,
-            write_expert,
-            write_gate,
-            address,
-            index_proj,
-            gamma,
-            scale,
-            index_dim,
-            read_topk,
-            tie_break_epsilon,
-            return_metadata or return_compact_metadata,
-            forced_read_expert=forced_read_expert,
-            forced_read_rank=forced_read_rank,
-            forced_read_has_write=forced_read_has_write,
-            compact_write_layout=compact_write_layout,
-            return_selected_state=return_selected_state,
+        raise RuntimeError(
+            "D transition-first Triton path is unsupported for this "
+            "shape/device. Select _use_triton_transition=False explicitly "
+            "to run the reference path."
         )
-        if not return_compact_metadata and not return_selected_state:
-            return result
-        selected = forced_read_expert if forced_read_expert is not None else result[2]
-        extra: tuple[torch.Tensor, ...] = ()
-        if return_compact_metadata:
-            event_tokens, event_mask, rank_by_token = compact_write_layout
-            selected_rank = rank_by_token.to(torch.long).gather(-1, selected.to(torch.long))
-            selected_has_write = selected_rank >= 0
-            extra = (event_tokens, event_mask, rank_by_token, selected_rank, selected_has_write)
-        if return_selected_state:
-            extra = (*extra, result[-1])
-            result = result[:-1]
-        return (*result, *extra)
 
     state_boundary = state.permute(0, 2, 1, 3, 4).contiguous()
     if compact_write_layout is None:

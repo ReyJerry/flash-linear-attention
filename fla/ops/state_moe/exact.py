@@ -2160,16 +2160,16 @@ def _exact_triton_route_metadata(
         projected_query_state = torch.einsum(
             "bthk,btrhki->bthri", q_work, selected_state[..., :index_dim]
         )
-        dynamic_by_head = torch.einsum(
-            "bthj,bthrj->bthr", projected_query, projected_query_state
-        )
+        dynamic_by_head = (
+            projected_query.unsqueeze(2) * projected_query_state
+        ).sum(dim=-1).permute(0, 1, 3, 2)
         gamma_heads = _gamma_for_heads(gamma.float(), heads)
         dynamic_selected = (
             dynamic_by_head * gamma_heads.reshape(1, 1, heads, 1)
         ).mean(dim=2)
-        static_by_head = torch.einsum(
-            "bthk,btrk->bthr", q_work, selected_address
-        ) * scale
+        static_by_head = (
+            q_work.unsqueeze(2) * selected_address.unsqueeze(3)
+        ).sum(dim=-1).permute(0, 1, 3, 2) * scale
         selected_scores = static_by_head.mean(dim=2) + dynamic_selected
         read_weight = torch.softmax(selected_scores, dim=-1)
     return _compact_metadata(

@@ -33,6 +33,8 @@ from typing import Any
 import torch
 import torch.nn.functional as F
 
+from fla.ops.state_moe.sparse_plan import ReadPlan, WritePlan
+
 try:
     import triton
     import triton.language as tl
@@ -1609,6 +1611,31 @@ def _compact_metadata(
     )
 
 
+def build_exact_shared_plans(
+    write_expert: torch.Tensor,
+    read_expert: torch.Tensor,
+    read_weight: torch.Tensor,
+    *,
+    num_experts: int,
+    chunk_size: int,
+    selected_rank: torch.Tensor | None = None,
+) -> tuple[WritePlan, ReadPlan]:
+    """Map exact route metadata to the shared production plan ABI.
+
+    The helper preserves the selected IDs from exact forward.  When
+    ``selected_rank`` is provided, it verifies causal rank consistency against
+    the shared plan before a production write/read bridge is called.
+    """
+
+    write_plan = WritePlan.build(write_expert, num_experts, chunk_size)
+    read_plan = ReadPlan.build(read_expert, read_weight, write_expert, write_plan)
+    if selected_rank is not None:
+        expected_rank = read_plan.latest_rank.reshape_as(selected_rank)
+        if not torch.equal(expected_rank.to(selected_rank.device), selected_rank.to(expected_rank.device)):
+            raise ValueError("exact selected_rank does not match shared ReadPlan.latest_rank")
+    return write_plan, read_plan
+
+
 def exact_projected_state_routing(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -2036,6 +2063,7 @@ def benchmark_exact_projected_state_routing(
 
 __all__ = [
     'ExactRouteMetadata',
+    'build_exact_shared_plans',
     'benchmark_exact_projected_state_routing',
     'exact_projected_state_routing',
     'exact_projected_state_routing_reference',

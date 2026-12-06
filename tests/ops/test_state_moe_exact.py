@@ -16,9 +16,39 @@ from fla.ops.state_moe.exact import (
     _build_chunk_write_layout_reference,
     _build_compact_transition_adjoint_bridge,
     _sparse_readout_partial_backward,
+    build_exact_shared_plans,
     exact_projected_state_routing,
     exact_projected_state_routing_reference,
 )
+
+
+def test_exact_shared_plan_mapping_checks_selected_rank():
+    write_expert = torch.tensor([[0, 1, 0, 1], [1, 1, 0, 0]], dtype=torch.int32)
+    read_expert = torch.tensor(
+        [[[0, 1], [1, 0], [0, 1], [1, 0]], [[0, 1], [1, 0], [0, 1], [1, 0]]],
+        dtype=torch.int32,
+    )
+    read_weight = torch.full_like(read_expert, 0.5, dtype=torch.float32)
+    write_plan, read_plan = build_exact_shared_plans(
+        write_expert,
+        read_expert,
+        read_weight,
+        num_experts=2,
+        chunk_size=2,
+        selected_rank=None,
+    )
+    assert write_plan.num_events == write_expert.numel()
+    assert read_plan.edge_ids.numel() == write_expert.numel() * read_expert.shape[-1]
+    selected_rank = read_plan.latest_rank.reshape_as(read_expert)
+    _, checked = build_exact_shared_plans(
+        write_expert,
+        read_expert,
+        read_weight,
+        num_experts=2,
+        chunk_size=2,
+        selected_rank=selected_rank,
+    )
+    assert torch.equal(checked.latest_rank.reshape_as(selected_rank), selected_rank)
 
 
 def _inputs(dtype: torch.dtype = torch.float32, requires_grad: bool = True):

@@ -106,6 +106,7 @@ if triton is not None:
     def _compact_transition_kernel(
         state_in_ptr,
         state_out_ptr,
+        chunk_states_ptr,
         projected_state_ptr,
         event_k_ptr,
         event_v_ptr,
@@ -117,9 +118,11 @@ if triton is not None:
         experts,
         heads,
         length,
+        max_chunks_per_stream,
         key_dim: tl.constexpr,
         value_dim: tl.constexpr,
         index_dim: tl.constexpr,
+        CHUNK_SIZE: tl.constexpr,
         value_blocks: tl.constexpr,
         BLOCK_K: tl.constexpr,
         BLOCK_V: tl.constexpr,
@@ -150,6 +153,18 @@ if triton is not None:
         state = tl.load(state_in_ptr + state_offsets, mask=key_mask[:, None] & value_mask[None, :], other=0.0).to(tl.float32)
 
         for event in range(length):
+            if event % CHUNK_SIZE == 0:
+                chunk_id = event // CHUNK_SIZE
+                chunk_state_base = (
+                    ((((batch_id * experts + expert) * max_chunks_per_stream + chunk_id) * heads + head)
+                     * key_dim * value_dim)
+                )
+                chunk_state_offsets = chunk_state_base + key_offsets[:, None] * value_dim + value_offsets[None, :]
+                tl.store(
+                    chunk_states_ptr + chunk_state_offsets,
+                    state,
+                    mask=key_mask[:, None] & value_mask[None, :],
+                )
             event_base = (((batch_id * experts + expert) * length + event) * heads + head)
             active = tl.load(event_mask_ptr + (batch_id * experts + expert) * length + event)
             k_offsets = event_base * key_dim + key_offsets
@@ -187,6 +202,7 @@ if triton is not None:
     @triton.jit
     def _selected_state_kernel(
         state_boundary_ptr,
+        chunk_states_ptr,
         selected_state_ptr,
         event_k_ptr,
         event_v_ptr,
@@ -202,8 +218,10 @@ if triton is not None:
         heads,
         length,
         read_topk,
+        max_chunks_per_stream,
         key_dim: tl.constexpr,
         value_dim: tl.constexpr,
+        CHUNK_SIZE: tl.constexpr,
         value_blocks: tl.constexpr,
         BLOCK_K: tl.constexpr,
         BLOCK_V: tl.constexpr,
@@ -230,12 +248,32 @@ if triton is not None:
         value_mask = value_offsets < value_dim
         state_base = (((batch_id * experts + expert) * heads + head) * key_dim * value_dim)
         state_offsets = state_base + key_offsets[:, None] * value_dim + value_offsets[None, :]
-        state = tl.load(state_boundary_ptr + state_offsets, mask=key_mask[:, None] & value_mask[None, :], other=0.0).to(tl.float32)
+        initial_state = tl.load(
+            state_boundary_ptr + state_offsets,
+            mask=key_mask[:, None] & value_mask[None, :],
+            other=0.0,
+        ).to(tl.float32)
+        safe_target_rank = tl.maximum(target_rank, 0)
+        target_chunk = safe_target_rank // CHUNK_SIZE
+        chunk_state_base = (
+            ((((batch_id * experts + expert) * max_chunks_per_stream + target_chunk) * heads + head)
+             * key_dim * value_dim)
+        )
+        chunk_state_offsets = chunk_state_base + key_offsets[:, None] * value_dim + value_offsets[None, :]
+        written_state = tl.load(
+            chunk_states_ptr + chunk_state_offsets,
+            mask=key_mask[:, None] & value_mask[None, :],
+            other=0.0,
+        ).to(tl.float32)
+        state = tl.where(has_write, written_state, initial_state)
 
-        for event in range(length):
-            event_base = (((batch_id * experts + expert) * length + event) * heads + head)
-            event_active = tl.load(event_mask_ptr + (batch_id * experts + expert) * length + event)
-            active = event_active & has_write & (event <= target_rank)
+        target_local = safe_target_rank - target_chunk * CHUNK_SIZE
+        stream_base = (batch_id * experts + expert) * length
+        for event in range(CHUNK_SIZE):
+            compact_event = target_chunk * CHUNK_SIZE + event
+            event_base = ((stream_base + compact_event) * heads + head)
+            event_active = tl.load(event_mask_ptr + (batch_id * experts + expert) * length + compact_event)
+            active = event_active & has_write & (event <= target_local)
             k = tl.load(
                 event_k_ptr + event_base * key_dim + key_offsets,
                 mask=key_mask,
@@ -248,7 +286,7 @@ if triton is not None:
             ).to(tl.float32)
             log_decay = tl.load(event_log_decay_ptr + event_base).to(tl.float32)
             beta = tl.load(event_beta_ptr + event_base).to(tl.float32)
-            gate = tl.load(event_gate_ptr + (batch_id * experts + expert) * length + event).to(tl.float32)
+            gate = tl.load(event_gate_ptr + (batch_id * experts + expert) * length + compact_event).to(tl.float32)
             decay = tl.where(active, tl.exp(log_decay), 1.0)
             beta_eff = tl.where(active, beta * gate, 0.0)
             state = state * decay
@@ -1016,7 +1054,13 @@ def _run_transition_first_chunk_triton(
 
     value_block = 32
     value_blocks = (value_dim + value_block - 1) // value_block
+    max_chunks_per_stream = (length + 64 - 1) // 64
     state_after = torch.empty_like(state_boundary)
+    chunk_states = torch.empty(
+        (batch, experts, max_chunks_per_stream, heads, key_dim, value_dim),
+        device=q.device,
+        dtype=torch.float32,
+    )
     projected_event_states = torch.empty(
         (batch, experts, length, heads, key_dim, index_dim),
         device=q.device,
@@ -1025,6 +1069,7 @@ def _run_transition_first_chunk_triton(
     _compact_transition_kernel[(batch * experts * heads * value_blocks,)](
         state_boundary,
         state_after,
+        chunk_states,
         projected_event_states,
         event_k,
         event_v,
@@ -1036,9 +1081,11 @@ def _run_transition_first_chunk_triton(
         experts,
         heads,
         length,
+        max_chunks_per_stream,
         key_dim=key_dim,
         value_dim=value_dim,
         index_dim=index_dim,
+        CHUNK_SIZE=64,
         value_blocks=value_blocks,
         BLOCK_K=64,
         BLOCK_V=value_block,
@@ -1080,7 +1127,7 @@ def _run_transition_first_chunk_triton(
             if forced_read_has_write is None
             else forced_read_has_write.to(device=q.device, dtype=torch.bool)
         )
-    selected_rank_for_kernel = selected_rank.clamp_min(0).to(torch.int32).contiguous()
+    selected_rank_for_kernel = selected_rank.to(torch.int32).contiguous()
     selected_expert_for_kernel = selected.to(torch.int32).contiguous()
     selected_state = torch.empty(
         (batch, length, read_topk, heads, key_dim, value_dim),
@@ -1089,6 +1136,7 @@ def _run_transition_first_chunk_triton(
     )
     _selected_state_kernel[(batch * length * read_topk * heads * value_blocks,)](
         state_boundary,
+        chunk_states,
         selected_state,
         event_k,
         event_v,
@@ -1104,8 +1152,10 @@ def _run_transition_first_chunk_triton(
         heads,
         length,
         read_topk,
+        max_chunks_per_stream,
         key_dim=key_dim,
         value_dim=value_dim,
+        CHUNK_SIZE=64,
         value_blocks=value_blocks,
         BLOCK_K=64,
         BLOCK_V=value_block,

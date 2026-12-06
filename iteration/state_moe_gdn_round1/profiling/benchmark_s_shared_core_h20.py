@@ -162,9 +162,16 @@ def main() -> None:
         output.float().square().mean().backward() if output.requires_grad else None
         torch.cuda.synchronize()
         samples.append(time.perf_counter() - start)
+    parity_pass = bool(
+        torch.isfinite(actual.float()).all()
+        and torch.isfinite(actual_final.float()).all()
+        and vjp_finite
+        and output_delta.max().item() <= 5e-2
+        and state_delta.max().item() <= 5e-2
+    )
     result = {
         "run_id": args.run_id,
-        "status": "PASSED_S_SHARED_CORE_H20_FORWARD_VJP_GATE",
+        "status": "PASSED_S_SHARED_CORE_H20_FORWARD_VJP_GATE" if parity_pass else "FAILED_S_SHARED_CORE_REFERENCE_PARITY",
         "variant": "S shared write-only WY/UT owner-major sparse readout",
         "source_sha": args.source_sha,
         "device": torch.cuda.get_device_name(0),
@@ -205,6 +212,11 @@ def main() -> None:
             "read_tasks": read_plan.num_tasks,
             "read_events_excluded_from_transition": True,
             "inference_only_upstream_transition_backward": True,
+        },
+        "acceptance": {
+            "output_max_abs_threshold": 5e-2,
+            "final_state_max_abs_threshold": 5e-2,
+            "reference_parity_required": True,
         },
         "source_file_sha256": {
             "fla/ops/state_moe/write_only_core.py": sha256_file(args.runtime_source_root / "fla/ops/state_moe/write_only_core.py"),

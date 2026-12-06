@@ -1,0 +1,16 @@
+{
+  "run_id": "refine_s_shared_core_h20_20261207_attempt_4",
+  "job_id": "refine-s-shared-core-h20-20261207-5d002e29",
+  "source_sha": "5d002e291d7c9bb74d31cad79ed47835871b3ad9",
+  "status": "FAILED_REFERENCE_PARITY",
+  "device": "NVIDIA H20",
+  "shape": "B1/T512/H8/K64/V128/E16/read_topk2/chunk64/BF16",
+  "output_max_abs": 4572.75,
+  "output_rms": 54.591575622558594,
+  "final_state_max_abs": 6367.703125,
+  "final_state_rms": 174.06101989746094,
+  "vjp_finite": true,
+  "memory_peak_allocated_gib": 0.11399555206298828,
+  "warmed_p50_seconds": 0.0013060979545116425,
+  "blocker": "Shared official compact transition/readout is finite and fast but does not match the independent recurrent reference at the real BF16 geometry. Do not use this timing as a production-training gate."
+}

@@ -135,7 +135,7 @@ def timed_case(length: int, chunk_size: int, include_final: bool, *, warmup: int
 
 
 def tile_invariance() -> dict[str, float | bool]:
-    inputs = make_inputs(512, heads=2, value_dim=32, seed=20261271)
+    inputs = make_inputs(512, heads=2, value_dim=128, seed=20261271)
     detached = tuple(t.detach() for t in inputs)
     with torch.no_grad():
         output32, state32, _ = exact_projected_state_routing(
@@ -158,7 +158,7 @@ def tile_invariance() -> dict[str, float | bool]:
 
 
 def future_perturbation() -> dict[str, Any]:
-    batch, length, heads, key_dim, value_dim, experts, index_dim = 1, 4, 1, 64, 8, 2, 4
+    batch, length, heads, key_dim, value_dim, experts, index_dim = 1, 4, 2, 64, 128, 2, 4
     dtype = torch.bfloat16
     q = torch.zeros(batch, length, heads, key_dim, device="cuda", dtype=dtype)
     k = torch.zeros_like(q)

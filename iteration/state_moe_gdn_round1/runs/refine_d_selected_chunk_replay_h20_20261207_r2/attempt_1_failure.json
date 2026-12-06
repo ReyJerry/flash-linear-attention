@@ -1,0 +1,9 @@
+{
+  "run_id": "refine_d_selected_chunk_replay_h20_20261207_r2_attempt_1",
+  "job_id": "refine-d-selected-chunk-replay-h20-20261207-8dea1a03",
+  "source_sha": "8dea1a03879125f55dc58647b593fa59904afbaa",
+  "status": "FAILED_BENCHMARK_SHAPE_CONTRACT",
+  "failure": "The benchmark tile-invariance case used H2/V32 and its causal probe used H1/V8 after the formal Triton admission was tightened to H2/H8 and V128.",
+  "recovery": "Update benchmark probes to the formal BF16 H2, dk=64, dv=128 geometry and rerun without weakening admission.",
+  "log_path": "/data/codex-nicedata-jobs/refine-d-selected-chunk-replay-h20-20261207-8dea1a03/task-0000.log"
+}

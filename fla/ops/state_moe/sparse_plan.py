@@ -169,10 +169,11 @@ class WritePlan:
         ordinal = torch.arange(max_chunks_per_stream, device=write_idx.device, dtype=torch.int32)
         stream_grid = torch.arange(streams, device=write_idx.device, dtype=torch.int32)[:, None]
         chunk_valid = ordinal[None, :] < chunk_counts[:, None]
-        starts = stream_offsets[:, None] + ordinal[None, :] * chunk_size
-        ends = torch.minimum(starts + chunk_size, stream_offsets[:, None] + stream_counts[:, None])
+        stream_starts = stream_offsets[:-1]
+        starts = stream_starts[:, None] + ordinal[None, :] * chunk_size
+        ends = torch.minimum(starts + chunk_size, stream_starts[:, None] + stream_counts[:, None])
         chunk_stream = stream_grid.expand_as(starts)[chunk_valid]
-        chunk_rank_start = (ordinal[None, :] * chunk_size)[chunk_valid]
+        chunk_rank_start = (ordinal[None, :].expand(streams, -1) * chunk_size)[chunk_valid]
         chunk_offsets_start = starts[chunk_valid]
         chunk_lengths = (ends - starts)[chunk_valid]
         chunk_offsets = torch.cat((chunk_offsets_start, chunk_offsets_start[-1:] + chunk_lengths[-1:])) if chunk_lengths.numel() else stream_offsets.new_zeros(1)

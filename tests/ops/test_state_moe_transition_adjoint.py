@@ -196,6 +196,18 @@ def _errors(actual, expected):
     return float(delta.abs().max()), float(delta.square().mean().sqrt())
 
 
+def test_write_plan_builder_handles_batch_expert_chunk_geometry():
+    write_idx = torch.tensor(
+        [[0, 0, 1, 0, 3, 1, 0], [2, 2, 2, 2, 2, 2, 2]],
+        dtype=torch.int32,
+    )
+    write_plan = WritePlan.build(write_idx, num_experts=4, chunk_size=3)
+    assert write_plan.stream_counts.tolist() == [4, 2, 0, 1, 0, 0, 7, 0]
+    assert write_plan.num_events == 14
+    assert write_plan.num_chunks == 7
+    assert write_plan.chunk_offsets.tolist() == [0, 3, 4, 6, 7, 10, 13, 14]
+
+
 def test_compact_transition_adjoint_matches_direct_recurrent_vjp():
     write_plan, _, event_k, event_v, event_g, event_beta, initial, _, _, _ = _case()
     event_u, event_g_cumsum, chunk_states, _, final_states = _direct_transition(

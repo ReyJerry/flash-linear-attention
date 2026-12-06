@@ -189,7 +189,7 @@
       }
     }
   ],
-  "created_at_utc": "2026-12-06T07:35:29.970436+00:00",
+  "created_at_utc": "2026-12-06T10:42:18.813589+00:00",
   "cuda_available": false,
   "device": "cpu",
   "dtype": "torch.float32",
@@ -225,7 +225,7 @@
     "test": "tests/ops/test_state_moe_transition_adjoint.py",
     "transition_adjoint": "fla/ops/state_moe/transition_adjoint.py"
   },
-  "source_sha": "6beb6ee578c013bd192d73307bed3ecda2b191f7",
+  "source_sha": "691a6d13e071362b80001ef90648ab0da295fd06",
   "status": "PASS_CPU_REFERENCE_PARTIAL",
   "torch_version": "2.8.0",
   "write_plan_builder_integration": {

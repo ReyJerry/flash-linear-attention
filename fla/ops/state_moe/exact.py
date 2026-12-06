@@ -2010,6 +2010,120 @@ def exact_projected_state_routing_fixed_route(
     return output, final_state, write_plan, read_plan
 
 
+def _exact_triton_route_metadata(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_decay: torch.Tensor,
+    beta: torch.Tensor,
+    address: torch.Tensor,
+    index_proj: torch.Tensor,
+    gamma: torch.Tensor,
+    *,
+    read_topk: int,
+    index_dim: int | None,
+    chunk_size: int,
+    scale: float | None,
+    normalize_qk: bool,
+    normalize_address: bool,
+    norm_eps: float,
+    tie_break_epsilon: float,
+    initial_state: torch.Tensor | None,
+) -> ExactRouteMetadata:
+    """Build route metadata with the current Triton transition forward."""
+
+    batch, length, heads, key_dim, experts, value_dim = _validate_inputs(
+        q,
+        k,
+        v,
+        log_decay,
+        beta,
+        address,
+        index_proj,
+        gamma,
+        initial_state,
+        read_topk,
+        index_dim if index_dim is not None else index_proj.shape[1],
+        chunk_size,
+        "fp32",
+    )
+    if index_dim is None:
+        index_dim = index_proj.shape[1]
+    if scale is None:
+        scale = key_dim ** -0.5
+    q_work = _normalize(q, norm_eps) if normalize_qk else q.float()
+    k_work = _normalize(k, norm_eps) if normalize_qk else k.float()
+    v_work = v.float()
+    address_work = _normalize(address.float(), norm_eps) if normalize_address else address.float()
+    write_scores_per_head = torch.einsum("bthk,ek->bthe", k_work, address_work) * scale
+    write_scores = write_scores_per_head.mean(dim=2)
+    write_expert = _stable_selection_scores(write_scores, tie_break_epsilon).argmax(dim=-1)
+    write_gate = torch.sigmoid(write_scores.gather(-1, write_expert[..., None]).squeeze(-1))
+    if initial_state is None:
+        state = torch.zeros(
+            batch,
+            heads,
+            experts,
+            key_dim,
+            value_dim,
+            device=q.device,
+            dtype=torch.float32,
+        )
+    else:
+        state = initial_state.float()
+
+    selected_chunks: list[torch.Tensor] = []
+    weight_chunks: list[torch.Tensor] = []
+    shared_chunks: list[torch.Tensor] = []
+    static_chunks: list[torch.Tensor] = []
+    dynamic_chunks: list[torch.Tensor] = []
+    with torch.no_grad():
+        for start in range(0, length, chunk_size):
+            end = min(start + chunk_size, length)
+            result = _run_transition_first_chunk_triton(
+                state,
+                q_work[:, start:end],
+                k_work[:, start:end],
+                v_work[:, start:end],
+                log_decay[:, start:end],
+                beta[:, start:end],
+                write_expert[:, start:end],
+                write_gate[:, start:end],
+                address_work,
+                index_proj,
+                gamma,
+                scale,
+                index_dim,
+                read_topk,
+                tie_break_epsilon,
+                True,
+                False,
+            )
+            state = result[1]
+            selected_chunks.append(result[2])
+            weight_chunks.append(result[3])
+            shared_chunks.append(result[4])
+            static_chunks.append(result[5])
+            dynamic_chunks.append(result[6])
+    read_expert = torch.cat(selected_chunks, dim=1)
+    read_weight = torch.cat(weight_chunks, dim=1)
+    read_scores = torch.cat(shared_chunks, dim=1)
+    static_read_scores = torch.cat(static_chunks, dim=1)
+    dynamic_read_scores = torch.cat(dynamic_chunks, dim=1)
+    return _compact_metadata(
+        write_expert=write_expert,
+        write_scores=write_scores,
+        write_gate=write_gate,
+        read_expert=read_expert,
+        read_weight=read_weight,
+        read_scores=read_scores,
+        static_read_scores=static_read_scores,
+        dynamic_read_scores=dynamic_read_scores,
+        experts=experts,
+        chunk_size=chunk_size,
+    )
+
+
 def exact_projected_state_routing_shared(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -2030,6 +2144,7 @@ def exact_projected_state_routing_shared(
     tie_break_epsilon: float = 1e-7,
     initial_state: torch.Tensor | None = None,
     backend: str = "triton",
+    route_backend: str = "reference",
 ) -> tuple[torch.Tensor, torch.Tensor, ExactRouteMetadata, WritePlan, ReadPlan]:
     """Run differentiable exact routing with the shared production bridge.
 
@@ -2040,34 +2155,57 @@ def exact_projected_state_routing_shared(
     being replaced by its final fused implementation.
     """
 
-    route_output, _, metadata = exact_projected_state_routing(
-        q,
-        k,
-        v,
-        log_decay,
-        beta,
-        address,
-        index_proj,
-        gamma,
-        read_topk=read_topk,
-        index_dim=index_dim,
-        chunk_size=chunk_size,
-        scale=scale,
-        normalize_qk=normalize_qk,
-        normalize_address=normalize_address,
-        norm_eps=norm_eps,
-        tie_break_epsilon=tie_break_epsilon,
-        initial_state=initial_state,
-        state_dtype="fp32",
-        use_checkpoint=False,
-        return_final_state=True,
-        return_metadata=True,
-        _transition_first=True,
-        _use_triton_transition=False,
-    )
-    del route_output
-    if metadata is None:
-        raise RuntimeError("exact routing did not return route metadata")
+    if route_backend == "reference":
+        route_output, _, metadata = exact_projected_state_routing(
+            q,
+            k,
+            v,
+            log_decay,
+            beta,
+            address,
+            index_proj,
+            gamma,
+            read_topk=read_topk,
+            index_dim=index_dim,
+            chunk_size=chunk_size,
+            scale=scale,
+            normalize_qk=normalize_qk,
+            normalize_address=normalize_address,
+            norm_eps=norm_eps,
+            tie_break_epsilon=tie_break_epsilon,
+            initial_state=initial_state,
+            state_dtype="fp32",
+            use_checkpoint=False,
+            return_final_state=True,
+            return_metadata=True,
+            _transition_first=True,
+            _use_triton_transition=False,
+        )
+        del route_output
+        if metadata is None:
+            raise RuntimeError("exact routing did not return route metadata")
+    elif route_backend == "triton":
+        metadata = _exact_triton_route_metadata(
+            q,
+            k,
+            v,
+            log_decay,
+            beta,
+            address,
+            index_proj,
+            gamma,
+            read_topk=read_topk,
+            index_dim=index_dim,
+            chunk_size=chunk_size,
+            scale=scale,
+            normalize_qk=normalize_qk,
+            normalize_address=normalize_address,
+            norm_eps=norm_eps,
+            tie_break_epsilon=tie_break_epsilon,
+            initial_state=initial_state,
+        )
+    else:
+        raise ValueError("route_backend must be 'reference' or 'triton'")
     if normalize_qk:
         q_shared = _normalize(q, norm_eps)
         k_shared = _normalize(k, norm_eps)

@@ -1,0 +1,9 @@
+{
+  "run_id": "refine_s_shared_core_cpu_gate_20261206",
+  "status": "blocked_by_environment",
+  "command": "python3 -m py_compile fla/ops/state_moe/sparse_plan.py fla/ops/state_moe/sparse_readout.py fla/ops/state_moe/write_only_core.py fla/ops/state_moe/static_chunk.py tests/ops/test_state_moe_sparse_core.py && pytest -q tests/ops/test_state_moe_sparse_core.py -k 'plans or empty_stream' --disable-warnings --maxfail=1",
+  "py_compile": "passed",
+  "pytest": "collection_failed",
+  "blocker": "NiceData source copy has a stale mixed FLA import tree: fla.backends imports has_usable_nvcc while the remote fla.utils lacks it, and the expected remote fla/backends.py source file is absent.",
+  "source_sha": "9f58c413"
+}

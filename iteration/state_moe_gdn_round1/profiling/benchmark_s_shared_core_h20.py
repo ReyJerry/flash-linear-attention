@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 import torch
+import torch.nn.functional as F
 
 
 REPO = Path(__file__).resolve().parents[3]
@@ -56,8 +57,8 @@ def main() -> None:
     batch, heads, key_dim, value_dim, experts, topk, chunk_size = 1, 8, 64, 128, 16, 2, 64
     device = torch.device("cuda")
     dtype = torch.bfloat16
-    q = torch.randn(batch, args.length, heads, key_dim, device=device, dtype=dtype)
-    k = torch.randn_like(q)
+    q = F.normalize(torch.randn(batch, args.length, heads, key_dim, device=device, dtype=dtype), dim=-1)
+    k = F.normalize(torch.randn_like(q), dim=-1)
     v = torch.randn(batch, args.length, heads, value_dim, device=device, dtype=dtype)
     log_decay = (-0.05 * torch.rand(batch, args.length, heads, device=device)).float()
     beta = (0.2 * torch.rand(batch, args.length, heads, device=device)).float()

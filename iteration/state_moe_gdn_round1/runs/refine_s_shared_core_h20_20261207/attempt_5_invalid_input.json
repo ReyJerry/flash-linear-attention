@@ -1,0 +1,9 @@
+{
+  "run_id": "refine_s_shared_core_h20_20261207_attempt_5_invalid_input",
+  "source_sha": "908ef971fc1ad1c647b10a863fc5ae8fe30970ba",
+  "status": "INVALID_PARITY_CONSTRUCTION",
+  "failure": "The previous parity probe used unnormalized random Q/K, outside the aligned StateMoEBackbone project_qkv contract.",
+  "observed_output_max_abs": 4572.75,
+  "observed_final_state_max_abs": 6367.703125,
+  "recovery": "Normalize BF16 Q/K exactly as the aligned model path before accepting or rejecting shared-core parity."
+}

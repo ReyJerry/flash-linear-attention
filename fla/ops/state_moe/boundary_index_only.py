@@ -302,35 +302,39 @@ def _boundary_index_only_scan_chunkwise_backward(
 ) -> tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]:
     """Propagate boundary-state gradients through one official GDN stream.
 
-    A boundary checkpoint gradient ``dS[b, e]`` is represented by ``K``
-    read-only probe events at the beginning of boundary ``b``.  Probe ``k``
-    uses the one-hot query ``e_k`` and receives ``dS[b, e][k, :] / scale``.
-    Since a read event leaves the recurrent state unchanged, inserting the
-    probes before the writes at the same token gives the exact pre-write
-    boundary semantics.  The resulting write and probe events are dispatched
-    as one varlen sequence to the official chunkwise GDN forward/backward.
+    A boundary checkpoint gradient ``dS[b, e]`` is represented by one
+    read-only probe per value column at the beginning of boundary ``b``.
+    Probe ``r`` uses ``dS[b, e][..., r]`` as its K-dimensional query and
+    receives the unit output gradient for value column ``r``.  This is the
+    exact column factorization ``dS = sum_r dS[:, r] outer e_r`` and reduces
+    the probe count from K to the index dimension R.  Since a read event
+    leaves the recurrent state unchanged, inserting the probes before the
+    writes at the same token gives the exact pre-write boundary semantics.
+    The resulting write and probe events are dispatched as one varlen
+    sequence to the official chunkwise GDN forward/backward.
 
     This is a generic state-gradient path.  It does not depend on the route
     loss having a particular low-rank form, and it keeps the full value state
     out of the checkpoint stream.  The only additional materialization is
-    ``K`` compact probe queries per boundary and their output gradients.
+    ``R`` compact probe queries per boundary and their output gradients.
     """
     batch, length, heads, key_dim = q.shape
     num_boundaries = (length + refresh_interval - 1) // refresh_interval
     device = q.device
     write_count = batch * length
-    probe_count = batch * num_experts * num_boundaries * key_dim
+    probe_count = batch * num_experts * num_boundaries * index_dim
 
-    # Compact probe order is [batch, boundary, expert, key].  The output
-    # gradient follows the same order, with all heads retained in each probe.
+    # Compact probe order is [batch, boundary, expert, value-column].  The
+    # output gradient follows the same order, with all heads retained in each
+    # probe.  A column probe carries a complete K-vector in its query.
     probe_ids = torch.arange(probe_count, device=device, dtype=torch.long)
-    probes_per_batch = num_experts * num_boundaries * key_dim
+    probes_per_batch = num_experts * num_boundaries * index_dim
     probe_batch = probe_ids // probes_per_batch
     probe_offset = probe_ids.remainder(probes_per_batch)
-    probe_boundary = probe_offset // (num_experts * key_dim)
-    probe_offset = probe_offset.remainder(num_experts * key_dim)
-    probe_expert = probe_offset // key_dim
-    probe_key = probe_offset.remainder(key_dim)
+    probe_boundary = probe_offset // (num_experts * index_dim)
+    probe_offset = probe_offset.remainder(num_experts * index_dim)
+    probe_expert = probe_offset // index_dim
+    probe_value = probe_offset.remainder(index_dim)
     probe_stream = probe_batch * num_experts + probe_expert
     probe_time = probe_boundary * refresh_interval
 
@@ -346,19 +350,20 @@ def _boundary_index_only_scan_chunkwise_backward(
     write_sort_key = (write_stream * length + token_time) * 2 + 1
     sort_keys = torch.cat((probe_sort_key, write_sort_key), dim=0)
     order = torch.argsort(sort_keys, stable=True)
-    unsorted_stream = torch.cat((probe_stream, write_stream), dim=0)
-    event_streams = unsorted_stream.index_select(0, order)
-    sequence_lengths = torch.bincount(event_streams, minlength=batch * num_experts)
+    # Stream counts do not depend on the merge order.  Avoid gathering the
+    # sorted stream IDs solely to build cu_seqlens.
+    sequence_lengths = (
+        torch.bincount(probe_stream, minlength=batch * num_experts)
+        + torch.bincount(write_stream, minlength=batch * num_experts)
+    )
     cu_seqlens = torch.cat((sequence_lengths.new_zeros(1), sequence_lengths.cumsum(0)))
 
-    # The recurrent write transition never reads q.  Probe queries are the
-    # only q values needed to expose arbitrary K x R checkpoint gradients.
-    probe_q = torch.zeros(probe_count, heads, key_dim, device=device, dtype=q.dtype)
-    probe_q.scatter_(
-        2,
-        probe_key.view(probe_count, 1, 1).expand(probe_count, heads, 1),
-        1.0,
-    )
+    # The recurrent write transition never reads q.  The probe queries are
+    # the boundary-gradient columns.  They are cast to the BF16 production
+    # dtype at the official GDN interface, matching the layer's q contract.
+    probe_q = grad_output.permute(0, 1, 3, 5, 2, 4).reshape(
+        probe_count, heads, key_dim
+    ).to(dtype=q.dtype)
     write_q = torch.zeros(write_count, heads, key_dim, device=device, dtype=q.dtype)
     event_q = torch.cat((probe_q, write_q), dim=0).index_select(0, order).unsqueeze(0).contiguous()
 
@@ -384,11 +389,19 @@ def _boundary_index_only_scan_chunkwise_backward(
         batch * num_experts, heads, key_dim, index_dim
     ).contiguous()
 
-    probe_grad = grad_output.permute(0, 1, 3, 4, 2, 5).reshape(
-        probe_count, heads, index_dim
-    )
     scale = key_dim**-0.5
-    probe_grad = probe_grad / scale
+    probe_grad = torch.zeros(
+        probe_count,
+        heads,
+        index_dim,
+        device=device,
+        dtype=grad_output.dtype,
+    )
+    probe_grad.scatter_(
+        2,
+        probe_value.view(probe_count, 1, 1).expand(probe_count, heads, 1),
+        1.0 / scale,
+    )
     write_grad = torch.zeros(write_count, heads, index_dim, device=device, dtype=probe_grad.dtype)
     event_grad = torch.cat((probe_grad, write_grad), dim=0).index_select(0, order)
     event_grad = event_grad.unsqueeze(0).contiguous().to(event_v.dtype)

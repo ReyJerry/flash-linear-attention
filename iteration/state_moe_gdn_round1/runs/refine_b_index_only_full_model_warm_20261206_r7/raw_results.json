@@ -1,0 +1,138 @@
+{
+  "schema_version": 1,
+  "run_id": "refine_b_index_only_full_model_warm_20261206_r7",
+  "job_id": "refine-b-index-only-full-model-warm-20261206-r7",
+  "variant": "B_boundary_index_only_full_model_warm_probe_compressed",
+  "status": "passed_short_warmed_full_model",
+  "formal_training_started": false,
+  "hardware": "8x NVIDIA H20",
+  "model": {
+    "parameters": 374687936,
+    "hidden_size": 1024,
+    "num_hidden_layers": 24,
+    "num_heads": 8,
+    "head_dim": 64,
+    "value_head_dim": 128,
+    "dtype": "bfloat16",
+    "index_only_scan": true,
+    "write_gate_mode": "softmax_top1",
+    "num_experts": 16,
+    "read_topk": 2,
+    "index_dim": 4,
+    "refresh_interval": 64,
+    "kernel_tile_size": 64
+  },
+  "data": {
+    "dataset": "FineWeb-Edu sample 100BT",
+    "parquet": "000_00000.parquet",
+    "tokenizer": "TinyLlama_v1.1",
+    "pretokenized_sequences_per_rank": 44,
+    "pretokenized_tokens_per_rank": 180224
+  },
+  "training_contract": {
+    "context_length": 4096,
+    "micro_batch_size_per_rank": 1,
+    "gradient_accumulation_steps": 4,
+    "global_batch_tokens": 131072,
+    "optimizer": "AdamW(fused=True)",
+    "lr": 0.0003,
+    "betas": [
+      0.9,
+      0.95
+    ],
+    "weight_decay": 0.1,
+    "formal_training": true,
+    "long_training": false
+  },
+  "topology": {
+    "world_size": 8,
+    "distributed_backend": "nccl",
+    "ddp_find_unused_parameters": false,
+    "ddp_static_graph": false
+  },
+  "loss": {
+    "all_steps": [
+      10.55308723449707,
+      9.97779655456543,
+      9.414843559265137,
+      9.472929954528809,
+      8.966174125671387,
+      8.76224136352539,
+      8.015562057495117,
+      7.940017223358154,
+      7.723794937133789,
+      7.625053405761719,
+      7.419529438018799
+    ],
+    "finite": true,
+    "cold_step": 10.55308723449707,
+    "last_step": 7.419529438018799
+  },
+  "timing": {
+    "cold_step_seconds": 7.723030909895897,
+    "warmup_steps_excluded": 3,
+    "steady_state_steps": 7,
+    "steady_state_step_seconds": [
+      5.086769223213196,
+      5.1557881981134415,
+      5.323905274271965,
+      5.740035519003868,
+      5.673796154558659,
+      5.6722425147891045,
+      5.46578598767519
+    ],
+    "steady_state_p50_seconds": 5.46578598767519,
+    "steady_state_p90_seconds": 5.700291900336742,
+    "steady_state_global_tokens_per_second": 23980.448611700947,
+    "steady_state_global_tokens_per_second_samples": [
+      25767.239331766817,
+      25422.301103827474,
+      24619.521431647536,
+      22834.701904901518,
+      23101.28817276756,
+      23107.61566668898,
+      23980.448611700947
+    ],
+    "accepted_throughput_result": true,
+    "interpretation": "cold/JIT excluded from steady-state; probe-compressed chunkwise backward enabled"
+  },
+  "memory": {
+    "peak_allocated_gib_max_rank": 12.124565601348877,
+    "peak_reserved_gib_max_rank": 12.361328125
+  },
+  "comparison": {
+    "previous_b_chunkwise_global_tokens_per_second": 19808.51661747677,
+    "speedup_vs_previous_b": 1.2106,
+    "previous_b_warm_global_tokens_per_second": 5657.8897003938555,
+    "speedup_vs_previous_pre_chunkwise": 4.238,
+    "g64_warm_global_tokens_per_second": 258801.684147036,
+    "ratio_vs_g64": 0.09266,
+    "ratio_scope": "same 8x H20, 4K, global batch, BF16 warmed full-model schema",
+    "acceptance_target_ratio": 0.9
+  },
+  "probe_compression": {
+    "previous_probe_count_per_boundary_expert": 64,
+    "current_probe_count_per_boundary_expert": 4,
+    "compression_factor": 16,
+    "reference_output_max_abs": 0.0016076304,
+    "gradient_max_relative_error": {
+      "k": 0.02873,
+      "v": 0.01072,
+      "log_decay": 0.00437,
+      "beta": 0.02452
+    }
+  },
+  "provenance": {
+    "controller_git_sha": "e594fdec",
+    "controller_git_branch": "research/state_moe_gdn_round1",
+    "benchmark_script_sha256_remote": "bf46e2c79dbe5c6351e94a39903b8bad7fa2b4de6d0302ff91b2cab25ceaac64",
+    "runtime_source_root": "/workspace/flash-linear-attention",
+    "boundary_index_only_source_sha256": "4d74e5cad1b797f6e1ce2f5cbe4a2a3344fe46f4cd3be278eed627a2a74dfe5c"
+  },
+  "remaining_gates": [
+    "efficiency optimization toward >=0.90 G64",
+    "route health",
+    "aligned validation",
+    "longer quality validation"
+  ]
+}

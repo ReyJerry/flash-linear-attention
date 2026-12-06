@@ -484,42 +484,6 @@ def chunk_gated_delta_rule_bwd_kernel_dhu_blockdim64(
         i_t_int64 = i_t.to(tl.int64)
         o_t = i_t_int64 * BT + tl.arange(0, BT)
         m_t = o_t < T
-        if USE_CHUNK_STATE_GRADIENT:
-            if STATE_V_FIRST:
-                p_dht_chunk1 = dht_chunks + i_t_int64 * HV*K*V + o_v[:, None] * K + o_k1[None, :]
-                m_dht_chunk1 = m_v[:, None] & m_k1[None, :]
-                b_dh1 += tl.trans(tl.load(p_dht_chunk1, mask=m_dht_chunk1, other=0.0)).to(tl.float32)
-            else:
-                p_dht_chunk1 = dht_chunks + i_t_int64 * HV*K*V + o_k1[:, None] * V + o_v[None, :]
-                m_dht_chunk1 = m_k1[:, None] & m_v[None, :]
-                b_dh1 += tl.load(p_dht_chunk1, mask=m_dht_chunk1, other=0.0).to(tl.float32)
-            if K > 64:
-                if STATE_V_FIRST:
-                    p_dht_chunk2 = dht_chunks + i_t_int64 * HV*K*V + o_v[:, None] * K + o_k2[None, :]
-                    m_dht_chunk2 = m_v[:, None] & m_k2[None, :]
-                    b_dh2 += tl.trans(tl.load(p_dht_chunk2, mask=m_dht_chunk2, other=0.0)).to(tl.float32)
-                else:
-                    p_dht_chunk2 = dht_chunks + i_t_int64 * HV*K*V + o_k2[:, None] * V + o_v[None, :]
-                    m_dht_chunk2 = m_k2[:, None] & m_v[None, :]
-                    b_dh2 += tl.load(p_dht_chunk2, mask=m_dht_chunk2, other=0.0).to(tl.float32)
-            if K > 128:
-                if STATE_V_FIRST:
-                    p_dht_chunk3 = dht_chunks + i_t_int64 * HV*K*V + o_v[:, None] * K + o_k3[None, :]
-                    m_dht_chunk3 = m_v[:, None] & m_k3[None, :]
-                    b_dh3 += tl.trans(tl.load(p_dht_chunk3, mask=m_dht_chunk3, other=0.0)).to(tl.float32)
-                else:
-                    p_dht_chunk3 = dht_chunks + i_t_int64 * HV*K*V + o_k3[:, None] * V + o_v[None, :]
-                    m_dht_chunk3 = m_k3[:, None] & m_v[None, :]
-                    b_dh3 += tl.load(p_dht_chunk3, mask=m_dht_chunk3, other=0.0).to(tl.float32)
-            if K > 192:
-                if STATE_V_FIRST:
-                    p_dht_chunk4 = dht_chunks + i_t_int64 * HV*K*V + o_v[:, None] * K + o_k4[None, :]
-                    m_dht_chunk4 = m_v[:, None] & m_k4[None, :]
-                    b_dh4 += tl.trans(tl.load(p_dht_chunk4, mask=m_dht_chunk4, other=0.0)).to(tl.float32)
-                else:
-                    p_dht_chunk4 = dht_chunks + i_t_int64 * HV*K*V + o_k4[:, None] * V + o_v[None, :]
-                    m_dht_chunk4 = m_k4[:, None] & m_v[None, :]
-                    b_dh4 += tl.load(p_dht_chunk4, mask=m_dht_chunk4, other=0.0).to(tl.float32)
         if STATE_V_FIRST:
             p_dh1 = dh + i_t_int64*HV*K*V + o_v[:, None] * K + o_k1[None, :]
             m_dh1 = m_v[:, None] & m_k1[None, :]
@@ -647,6 +611,48 @@ def chunk_gated_delta_rule_bwd_kernel_dhu_blockdim64(
             if USE_GK:
                 b_dh4 *= exp2(b_gk_last4)[:, None]
             b_dh4 = tl.dot(b_q, b_do.to(b_q.dtype)) * scale + tl.dot(b_w, b_dv, b_dh4)
+
+        # ``dht_chunks`` is the cotangent of the chunk-entry state stored in
+        # ``h``.  The current chunk must be reversed first.  Add this direct
+        # entry-state cotangent to the carry that flows into the preceding
+        # chunk, instead of injecting it into the current chunk's end-state
+        # cotangent above.
+        if USE_CHUNK_STATE_GRADIENT:
+            if STATE_V_FIRST:
+                p_dht_chunk1 = dht_chunks + i_t_int64 * HV*K*V + o_v[:, None] * K + o_k1[None, :]
+                m_dht_chunk1 = m_v[:, None] & m_k1[None, :]
+                b_dh1 += tl.trans(tl.load(p_dht_chunk1, mask=m_dht_chunk1, other=0.0)).to(tl.float32)
+            else:
+                p_dht_chunk1 = dht_chunks + i_t_int64 * HV*K*V + o_k1[:, None] * V + o_v[None, :]
+                m_dht_chunk1 = m_k1[:, None] & m_v[None, :]
+                b_dh1 += tl.load(p_dht_chunk1, mask=m_dht_chunk1, other=0.0).to(tl.float32)
+            if K > 64:
+                if STATE_V_FIRST:
+                    p_dht_chunk2 = dht_chunks + i_t_int64 * HV*K*V + o_v[:, None] * K + o_k2[None, :]
+                    m_dht_chunk2 = m_v[:, None] & m_k2[None, :]
+                    b_dh2 += tl.trans(tl.load(p_dht_chunk2, mask=m_dht_chunk2, other=0.0)).to(tl.float32)
+                else:
+                    p_dht_chunk2 = dht_chunks + i_t_int64 * HV*K*V + o_k2[:, None] * V + o_v[None, :]
+                    m_dht_chunk2 = m_k2[:, None] & m_v[None, :]
+                    b_dh2 += tl.load(p_dht_chunk2, mask=m_dht_chunk2, other=0.0).to(tl.float32)
+            if K > 128:
+                if STATE_V_FIRST:
+                    p_dht_chunk3 = dht_chunks + i_t_int64 * HV*K*V + o_v[:, None] * K + o_k3[None, :]
+                    m_dht_chunk3 = m_v[:, None] & m_k3[None, :]
+                    b_dh3 += tl.trans(tl.load(p_dht_chunk3, mask=m_dht_chunk3, other=0.0)).to(tl.float32)
+                else:
+                    p_dht_chunk3 = dht_chunks + i_t_int64 * HV*K*V + o_k3[:, None] * V + o_v[None, :]
+                    m_dht_chunk3 = m_k3[:, None] & m_v[None, :]
+                    b_dh3 += tl.load(p_dht_chunk3, mask=m_dht_chunk3, other=0.0).to(tl.float32)
+            if K > 192:
+                if STATE_V_FIRST:
+                    p_dht_chunk4 = dht_chunks + i_t_int64 * HV*K*V + o_v[:, None] * K + o_k4[None, :]
+                    m_dht_chunk4 = m_v[:, None] & m_k4[None, :]
+                    b_dh4 += tl.trans(tl.load(p_dht_chunk4, mask=m_dht_chunk4, other=0.0)).to(tl.float32)
+                else:
+                    p_dht_chunk4 = dht_chunks + i_t_int64 * HV*K*V + o_k4[:, None] * V + o_v[None, :]
+                    m_dht_chunk4 = m_k4[:, None] & m_v[None, :]
+                    b_dh4 += tl.load(p_dht_chunk4, mask=m_dht_chunk4, other=0.0).to(tl.float32)
 
     if USE_INITIAL_STATE:
         if STATE_V_FIRST:

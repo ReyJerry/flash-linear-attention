@@ -2029,6 +2029,7 @@ def _exact_triton_route_metadata(
     norm_eps: float,
     tie_break_epsilon: float,
     initial_state: torch.Tensor | None,
+    differentiable_scores: bool = False,
 ) -> ExactRouteMetadata:
     """Build route metadata with the current Triton transition forward."""
 
@@ -2077,6 +2078,7 @@ def _exact_triton_route_metadata(
     shared_chunks: list[torch.Tensor] = []
     static_chunks: list[torch.Tensor] = []
     dynamic_chunks: list[torch.Tensor] = []
+    selected_state_chunks: list[torch.Tensor] = []
     with torch.no_grad():
         for start in range(0, length, chunk_size):
             end = min(start + chunk_size, length)
@@ -2098,6 +2100,7 @@ def _exact_triton_route_metadata(
                 tie_break_epsilon,
                 True,
                 False,
+                return_selected_state=True,
             )
             state = result[1]
             selected_chunks.append(result[2])
@@ -2105,11 +2108,35 @@ def _exact_triton_route_metadata(
             shared_chunks.append(result[4])
             static_chunks.append(result[5])
             dynamic_chunks.append(result[6])
+            selected_state_chunks.append(result[7])
     read_expert = torch.cat(selected_chunks, dim=1)
     read_weight = torch.cat(weight_chunks, dim=1)
     read_scores = torch.cat(shared_chunks, dim=1)
     static_read_scores = torch.cat(static_chunks, dim=1)
     dynamic_read_scores = torch.cat(dynamic_chunks, dim=1)
+    if differentiable_scores:
+        selected_state = torch.cat(selected_state_chunks, dim=1).float()
+        selected_address = address_work.index_select(
+            0, read_expert.reshape(-1).to(torch.long)
+        ).reshape(batch, length, read_topk, key_dim)
+        projected_query = torch.einsum(
+            "bthk,kr->bthr", q_work, index_proj.float()[:, :index_dim]
+        )
+        projected_query_state = torch.einsum(
+            "bthk,btrhki->bthri", q_work, selected_state[..., :index_dim]
+        )
+        dynamic_by_head = torch.einsum(
+            "bthr,bthri->bthr", projected_query, projected_query_state
+        )
+        gamma_heads = _gamma_for_heads(gamma.float(), heads)
+        dynamic_selected = (
+            dynamic_by_head * gamma_heads.reshape(1, 1, heads, 1)
+        ).mean(dim=2)
+        static_by_head = torch.einsum(
+            "bthk,btrk->bthr", q_work, selected_address
+        ) * scale
+        selected_scores = static_by_head.mean(dim=2) + dynamic_selected
+        read_weight = torch.softmax(selected_scores, dim=-1)
     return _compact_metadata(
         write_expert=write_expert,
         write_scores=write_scores,
@@ -2184,7 +2211,7 @@ def exact_projected_state_routing_shared(
         del route_output
         if metadata is None:
             raise RuntimeError("exact routing did not return route metadata")
-    elif route_backend == "triton":
+    elif route_backend in {"triton", "triton_scores"}:
         metadata = _exact_triton_route_metadata(
             q,
             k,
@@ -2203,9 +2230,10 @@ def exact_projected_state_routing_shared(
             norm_eps=norm_eps,
             tie_break_epsilon=tie_break_epsilon,
             initial_state=initial_state,
+            differentiable_scores=route_backend == "triton_scores",
         )
     else:
-        raise ValueError("route_backend must be 'reference' or 'triton'")
+        raise ValueError("route_backend must be 'reference', 'triton', or 'triton_scores'")
     if normalize_qk:
         q_shared = _normalize(q, norm_eps)
         k_shared = _normalize(k, norm_eps)

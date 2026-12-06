@@ -21,7 +21,11 @@ sys.path.insert(0, str(REPO))
 
 from fla.ops.state_moe.sparse_plan import ReadPlan, WritePlan  # noqa: E402
 from fla.ops.state_moe.sparse_readout import owner_major_sparse_readout  # noqa: E402
-from fla.ops.state_moe.static_chunk import _static_write_only_reference, static_state_moe_chunk  # noqa: E402
+from fla.ops.state_moe.static_chunk import (  # noqa: E402
+    _static_write_only_reference,
+    static_state_moe_chunk,
+    static_state_moe_sparse_readout,
+)
 from fla.ops.state_moe.write_only_core import compact_write_transition  # noqa: E402
 
 
@@ -132,6 +136,20 @@ def main() -> None:
             write_plan.stream_offsets,
             chunk_size,
         )
+        shared_readout_reference = static_state_moe_sparse_readout(
+            q,
+            compact_k,
+            read_idx,
+            read_weight,
+            sorted_tokens,
+            write_plan.stream_offsets,
+            official_chunks,
+            official_event_v_new,
+            official_event_g_cumsum,
+            initial,
+            chunk_size=chunk_size,
+            scale=key_dim ** -0.5,
+        )
     output_delta = (actual.float() - expected.float()).abs()
     state_delta = (actual_final.float() - expected_final.float()).abs()
     output_relative_rms = float(
@@ -139,6 +157,12 @@ def main() -> None:
     )
     state_relative_rms = float(
         state_delta.square().mean().sqrt().div(expected_final.float().square().mean().sqrt().clamp_min(1e-6)).item()
+    )
+    readout_reference_delta = (actual.float() - shared_readout_reference.float()).abs()
+    readout_reference_relative_rms = float(
+        readout_reference_delta.square().mean().sqrt().div(
+            shared_readout_reference.float().square().mean().sqrt().clamp_min(1e-6)
+        ).item()
     )
     def relative_rms(actual_value: torch.Tensor, reference_value: torch.Tensor) -> float:
         delta = actual_value.float() - reference_value.float()
@@ -204,6 +228,7 @@ def main() -> None:
         and vjp_finite
         and output_relative_rms <= 2e-2
         and state_relative_rms <= 2e-2
+        and readout_reference_relative_rms <= 2e-2
     )
     result = {
         "run_id": args.run_id,
@@ -229,10 +254,16 @@ def main() -> None:
             "final_state_rms": float(state_delta.square().mean().sqrt().item()),
             "output_relative_rms": output_relative_rms,
             "final_state_relative_rms": state_relative_rms,
+            "owner_readout_reference_relative_rms": readout_reference_relative_rms,
+            "owner_readout_reference_max_abs": float(readout_reference_delta.max().item()),
             "finite": bool(torch.isfinite(actual.float()).all() and torch.isfinite(actual_final.float()).all()),
             "vjp_finite": bool(vjp_finite),
         },
         "transition_parity": transition_parity,
+        "readout_reference": {
+            "relative_rms_threshold": 2e-2,
+            "independent_sparse_readout_required": True,
+        },
         "timing": {
             "warmup": args.warmup,
             "repeats": args.repeats,

@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "run_id": "refine_b_kernel_convergence_write_first_20261207",
+  "variant": "B write-first compact WY/UT boundary Z r4",
+  "status": "blocked_environment_before_operator_execution",
+  "formal_training_started": false,
+  "direct_index_adjoint": {
+    "status": "partial",
+    "implemented": "boundary_index_write_first_adjoint rank/owner adapter",
+    "missing": "compact transition dK/dG/dU VJP integration"
+  },
+  "implementation": {
+    "operator_source_sha256": "762f5ed146c7aff0474f4fe49650ae24ea4c7a80e0921a269182c8a6b5198a73",
+    "benchmark_source_sha256": "1fc7500b934161c6c2e4f586d3a8d888abded7e89ca3d63ebc927fb627d5a565",
+    "write_transition": "official FLA GDN compact WY/UT once over actual write events",
+    "boundary_rank": "GPU composite-key searchsorted over (stream, original_time)",
+    "boundary_state": "chunk-entry H plus actual preceding U rows in the containing compact chunk",
+    "probe_rows": 0,
+    "second_full_solve": false,
+    "refresh_interval": 64,
+    "compact_tile": 64,
+    "index_dim": 4,
+    "num_experts": 16
+  },
+  "local_checks": {
+    "py_compile": "passed",
+    "git_diff_check": "passed",
+    "local_pytest": "blocked_local_triton_missing",
+    "local_pytest_error": "No module named triton"
+  },
+  "h20_gate": {
+    "status": "blocked_before_kernel",
+    "device": "NVIDIA H20",
+    "jobs": [
+      {"job_id": "refine-b-kernel-convergence-write-first-h20-20261207-r1", "status": "failed", "error": "fla.utils.has_usable_nvcc import mismatch from stale /workspace/fla"},
+      {"job_id": "refine-b-kernel-convergence-write-first-h20-20261207-r2", "status": "failed", "error": "same stale /workspace/fla import mismatch after PYTHONPATH pin"},
+      {"job_id": "refine-b-kernel-convergence-write-first-h20-20261207-r3", "status": "failed", "error": "fla.utils.has_usable_nvcc import mismatch during package bootstrap"},
+      {"job_id": "refine-b-kernel-convergence-write-first-h20-20261207-r4", "status": "failed", "error": "root fla package bootstrap missing __version__"},
+      {"job_id": "refine-b-kernel-convergence-write-first-h20-20261207-r5", "status": "failed", "error": "same runtime fla.backends and fla.utils API mismatch"},
+      {"job_id": "refine-b-kernel-convergence-write-first-h20-20261207-r6", "status": "failed", "error": "runtime fla.ops.utils.op missing unflatten_program_id"},
+      {"job_id": "refine-b-kernel-convergence-write-first-h20-20261207-r7", "status": "failed", "error": "same runtime fla.ops.utils.op API mismatch after isolated fla.ops bootstrap"}
+    ],
+    "accepted_t4096": false,
+    "accepted_t8192": false,
+    "benchmark_samples": null
+  },
+  "comparison": {
+    "latest_b_r10_full_model_p50_seconds": 2.482463,
+    "latest_b_r10_full_model_p90_seconds": 2.938135,
+    "latest_b_r10_full_model_peak_allocated_gib": 23.9127,
+    "latest_b_r10_full_model_global_tokens_per_second": 52799.172,
+    "scope_note": "No new H20 operator or layer number is claimed because all gate jobs failed before import/compile."
+  }
+}

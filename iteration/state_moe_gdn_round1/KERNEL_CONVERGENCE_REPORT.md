@@ -27,3 +27,30 @@ pass.
 - The H20 owner-readout benchmark is preserved as an explicit `not_run` raw
   record at `runs/refine_s_shared_core_owner_readout_h20_20261206/`.
 - No 250M, 1B, or larger training was started by this milestone.
+
+## B write-first boundary-index milestone
+
+`fla/ops/state_moe/boundary_index_only.py` now contains
+`boundary_index_only_scan_write_first`. The path builds one stable compact
+write stream, obtains official FLA WY/UT `H` and actual `U` intermediates once
+at full `dv=128`, maps each pre-write refresh boundary to its actual compact
+rank with device-side composite-key `searchsorted`, and extracts only the
+`r=4` boundary `Z` columns from the containing chunk. The extraction kernel
+replays only the preceding local write rows in that chunk. It creates zero
+probe rows and does not run a second full GDN solve. Empty streams use the
+nonzero initial state, and the plan retains stream counts, owner rows, compact
+chunk base, local rank, and boundary rank for a future transition VJP.
+
+`boundary_index_write_first_adjoint` is a composable rank/owner adapter only.
+It returns the boundary gradient with actual stream, chunk, and local rank.
+The dK/dG/dU compact transition VJP is still missing, so this path is
+explicitly inference-only and is not a formal training pass.
+
+Local `py_compile` and whitespace checks passed. Local pytest cannot import
+Triton. Seven bounded H20 gate attempts were preserved under
+`runs/refine_b_kernel_convergence_write_first_20261207/raw_results.json`.
+They all stopped before kernel execution because the attached Pod exposes an
+incompatible mixed `fla` runtime. The observed failures include stale
+`/workspace/fla` backend imports, a missing root package `__version__`, and a
+runtime `fla.ops.utils.op` missing `unflatten_program_id`. No T4096/T8192
+H20 timing or correctness number is claimed from these attempts.

@@ -7,6 +7,8 @@ import torch.nn.functional as F
 from fla.ops.state_moe.boundary import state_moe_boundary_ref
 from fla.ops.state_moe.boundary_index_only import (
     _boundary_index_only_scan_reference,
+    boundary_index_only_scan_write_first,
+    boundary_index_write_first_adjoint,
     boundary_state_moe_write_only,
     boundary_index_only_scan,
 )
@@ -62,6 +64,107 @@ def test_index_only_scan_matches_full_boundary_projection():
     )
     expected = metadata["boundary_checkpoints"][..., :3]
     torch.testing.assert_close(index_state, expected, atol=2e-5, rtol=2e-5)
+
+
+def test_write_first_boundary_z_matches_independent_reference_with_empty_streams_and_batch():
+    torch.manual_seed(123)
+    batch, length, heads, key_dim, value_dim, experts, index_dim = 2, 13, 3, 8, 24, 5, 4
+    q = torch.randn(batch, length, heads, key_dim)
+    k = F.normalize(torch.randn_like(q), dim=-1)
+    v = torch.randn(batch, length, heads, value_dim)
+    log_decay = -0.08 * torch.rand(batch, length, heads)
+    beta = 0.25 * torch.rand(batch, length, heads)
+    write_idx = torch.tensor(
+        [[0] * length, [0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0, 1, 2]],
+        dtype=torch.long,
+    )
+    initial_state = torch.randn(batch, heads, experts, key_dim, value_dim)
+
+    with torch.inference_mode():
+        actual, plan = boundary_index_only_scan_write_first(
+            q,
+            k,
+            v,
+            log_decay,
+            beta,
+            write_idx,
+            num_experts=experts,
+            index_dim=index_dim,
+            refresh_interval=5,
+            kernel_tile_size=4,
+            initial_state=initial_state,
+            use_official=False,
+            return_plan=True,
+        )
+        expected = _boundary_index_only_scan_reference(
+            q,
+            k,
+            v,
+            log_decay,
+            beta,
+            write_idx,
+            num_experts=experts,
+            index_dim=index_dim,
+            refresh_interval=5,
+            kernel_tile_size=4,
+            state=initial_state[..., :index_dim],
+            use_official=False,
+        )
+        adapter = boundary_index_write_first_adjoint(torch.randn_like(actual), plan)
+
+    torch.testing.assert_close(actual, expected, atol=2e-5, rtol=2e-5)
+    assert int((plan["stream_counts"] == 0).sum()) == 3
+    assert adapter["boundary_chunk"].shape == plan["boundary_rank"].shape
+    assert adapter["valid_boundary"].dtype == torch.bool
+
+
+def test_write_first_boundary_z_is_causal_and_has_no_probe_rows():
+    torch.manual_seed(124)
+    batch, length, heads, key_dim, value_dim, experts = 1, 17, 2, 8, 12, 4
+    q = torch.randn(batch, length, heads, key_dim)
+    k = F.normalize(torch.randn_like(q), dim=-1)
+    v = torch.randn(batch, length, heads, value_dim)
+    log_decay = -0.08 * torch.rand(batch, length, heads)
+    beta = 0.25 * torch.rand(batch, length, heads)
+    write_idx = torch.arange(length).reshape(1, length).remainder(experts)
+    changed_k = k.clone()
+    changed_v = v.clone()
+    changed_k[:, 9:] += 2.0
+    changed_v[:, 9:] *= -3.0
+
+    with torch.inference_mode():
+        output, plan = boundary_index_only_scan_write_first(
+            q,
+            k,
+            v,
+            log_decay,
+            beta,
+            write_idx,
+            num_experts=experts,
+            index_dim=4,
+            refresh_interval=4,
+            kernel_tile_size=4,
+            use_official=False,
+            return_plan=True,
+        )
+        changed, changed_plan = boundary_index_only_scan_write_first(
+            q,
+            changed_k,
+            changed_v,
+            log_decay,
+            beta,
+            write_idx,
+            num_experts=experts,
+            index_dim=4,
+            refresh_interval=4,
+            kernel_tile_size=4,
+            use_official=False,
+            return_plan=True,
+        )
+
+    torch.testing.assert_close(output[:, :2], changed[:, :2], atol=2e-5, rtol=2e-5)
+    assert plan["boundary_rank"].shape == (1, 5, experts)
+    assert changed_plan["sort_keys"].numel() == batch * length
 
 
 def test_write_only_fixed_routes_match_boundary_reference_and_keep_write_stream_only():
@@ -184,6 +287,51 @@ def test_index_only_scan_bf16_real_shape_is_finite_and_differentiable():
     for tensor in (k, v, decay, beta):
         assert tensor.grad is not None
         assert torch.isfinite(tensor.grad.float()).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required for the write-first H20 gate")
+def test_write_first_boundary_z_h20_bf16_matches_index_scan():
+    device = torch.device("cuda")
+    batch, length, heads, key_dim, value_dim, experts, index_dim = 1, 512, 8, 64, 128, 16, 4
+    torch.manual_seed(125)
+    q = F.normalize(torch.randn(batch, length, heads, key_dim, device=device, dtype=torch.bfloat16), dim=-1)
+    k = F.normalize(torch.randn_like(q), dim=-1)
+    v = torch.randn(batch, length, heads, value_dim, device=device, dtype=torch.bfloat16)
+    log_decay = -0.08 * torch.rand(batch, length, heads, device=device, dtype=torch.float32)
+    beta = 0.25 * torch.rand(batch, length, heads, device=device, dtype=torch.float32)
+    write_idx = torch.arange(length, device=device, dtype=torch.int64).reshape(1, length).remainder(experts)
+
+    with torch.inference_mode():
+        actual = boundary_index_only_scan_write_first(
+            q,
+            k,
+            v,
+            log_decay,
+            beta,
+            write_idx,
+            num_experts=experts,
+            index_dim=index_dim,
+            refresh_interval=64,
+            kernel_tile_size=64,
+            use_official=True,
+        )
+        expected = boundary_index_only_scan(
+            q,
+            k,
+            v,
+            log_decay,
+            beta,
+            write_idx,
+            num_experts=experts,
+            index_dim=index_dim,
+            refresh_interval=64,
+            kernel_tile_size=64,
+            use_official=True,
+        )
+
+    assert actual.dtype == torch.float32
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual, expected, atol=3e-2, rtol=3e-2)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required for the fixed-route B prototype")

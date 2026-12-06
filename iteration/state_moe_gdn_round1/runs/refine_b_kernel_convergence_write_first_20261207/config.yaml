@@ -1,0 +1,15 @@
+run_id: refine_b_kernel_convergence_write_first_20261207
+variant: B_write_first_compact_WY_UT_boundary_Z_r4
+model_id: 2102819
+org_id: 0
+precision: BF16_IO_FP32_accumulation_gate_decay
+shape_target: B1_T4096_H8_K64_V128_E16_refresh64_tile64_r4
+secondary_gate: T8192
+transition: one_compact_write_only_WY_UT_full_value_width
+boundary_extraction: actual_compact_rank_plus_partial_chunk_U_rows
+probe_rows_in_transition: 0
+second_full_gdn_solve: false
+direct_index_adjoint: partial_rank_adapter_only
+formal_training_started: false
+local_py_compile: passed
+h20_gate_jobs: refine-b-kernel-convergence-write-first-h20-20261207-r1,refine-b-kernel-convergence-write-first-h20-20261207-r2,refine-b-kernel-convergence-write-first-h20-20261207-r3,refine-b-kernel-convergence-write-first-h20-20261207-r4,refine-b-kernel-convergence-write-first-h20-20261207-r5,refine-b-kernel-convergence-write-first-h20-20261207-r6,refine-b-kernel-convergence-write-first-h20-20261207-r7

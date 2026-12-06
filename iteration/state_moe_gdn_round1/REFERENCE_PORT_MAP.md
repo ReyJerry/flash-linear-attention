@@ -143,3 +143,20 @@ PHBA is MIT. Any directly copied compatible metadata code would need its copyrig
 The remaining unverified SDM scope is the full function-level audit of `sparse_delta_memory/cuda/phase1_cuda.py`, `phase1_bwd_cuda.py`, `mover_fx_cuda.py`, `mover_da2_cuda.py`, `gather_cuda.py`, `gather_ns_cuda.py`, `gx_pa2_cuda.py`, `gx_gds_cuda.py`, `bwd_steps_cuda.py` and related `.cuh` files. Their Python admission and launcher callers are read. Their exact thread/block arithmetic, shared-memory layout and device-specific occupancy are not yet source-backed in this map. This scope is explicitly tagged `UNVERIFIED_CUDA_DETAIL`.
 
 The SSE supplemental has no author test suite. Its debug `__main__` path contains `pdb` and is not an acceptance test. The paper's A100 measurements are not H20 evidence. PHBA's FlashAttention dependency was read at interface and test level through its caller, not treated as a separate State MoE port.
+
+## B convergence delta
+
+The B-specific write-first code is confined to `fla/ops/state_moe/boundary_index_only.py`.
+It uses the MIT FLA `chunk_gated_delta_rule_fwd_intra` and
+`chunk_gated_delta_rule_fwd_h` contracts and does not modify `sparse_plan.py`,
+`sparse_readout.py`, `write_only_core.py`, `static_chunk.py`, `exact.py`, or
+`mom.py`. The implementation is independent of the SDM CC BY-NC source.
+
+The old B path's probe backward remains available as a historical correctness
+oracle. The new path replaces its forward boundary extraction with one full
+write-only transition plus actual compact-rank local extraction. The direct
+rank adapter is intentionally partial pending compact dK/dG/dU injection.
+The first H20 gate was attempted with source hashes recorded in
+`runs/refine_b_kernel_convergence_write_first_20261207/raw_results.json`, but
+the Pod's mixed FLA runtime failed before import/compile. This is an environment
+blocker, not accepted operator evidence.

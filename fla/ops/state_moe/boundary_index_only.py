@@ -18,15 +18,146 @@ import torch
 import triton
 import triton.language as tl
 
+from fla.ops.common.chunk_delta_h import chunk_gated_delta_rule_fwd_h
 from fla.ops.gated_delta_rule import chunk_gated_delta_rule
 from fla.ops.gated_delta_rule import naive_recurrent_gated_delta_rule
+try:
+    from fla.ops.gated_delta_rule.chunk_fwd_intra import chunk_gated_delta_rule_fwd_intra
+except ModuleNotFoundError:  # pragma: no cover - compatibility with older FLA checkouts
+    from fla.ops.gated_delta_rule.chunk_fwd import chunk_gated_delta_rule_fwd_intra
 from fla.ops.state_moe.boundary import (
     _build_compact_write_events,
     _compact_initial_state,
     _compact_inputs,
     _restore_state,
 )
-from fla.ops.state_moe.static_chunk import static_state_moe_write_only
+from fla.ops.state_moe.static_chunk import (
+    _build_static_write_stream,
+    _static_write_only_reference,
+    static_state_moe_write_only,
+)
+from fla.ops.utils import chunk_local_cumsum, prepare_chunk_indices
+from fla.ops.utils.constant import RCP_LN2
+
+
+@triton.jit
+def _write_first_boundary_z_kernel(
+    event_k_ptr,
+    event_u_ptr,
+    event_g_ptr,
+    chunk_state_ptr,
+    final_state_ptr,
+    initial_state_ptr,
+    cu_seqlens_ptr,
+    chunk_base_ptr,
+    boundary_rank_ptr,
+    output_ptr,
+    num_boundaries,
+    heads,
+    experts,
+    key_dim,
+    index_dim,
+    value_dim,
+    chunk_size,
+    BLOCK_K: tl.constexpr,
+    BLOCK_R: tl.constexpr,
+    MAX_CHUNK: tl.constexpr,
+):
+    """Extract pre-write boundary Z directly from one compact write scan.
+
+    The write transition has already produced chunk-entry H and actual
+    correction U.  A boundary is represented by its compact write rank, so
+    this kernel replays at most the remainder of one write chunk for the
+    first ``index_dim`` value columns.  It never appends probes or performs a
+    second triangular solve.
+    """
+    pid = tl.program_id(0).to(tl.int64)
+    head = pid % heads
+    owner = pid // heads
+    boundary = owner % num_boundaries
+    stream = owner // num_boundaries
+    batch = stream // experts
+    expert = stream % experts
+
+    rank = tl.load(boundary_rank_ptr + stream * num_boundaries + boundary).to(tl.int64)
+    stream_start = tl.load(cu_seqlens_ptr + stream).to(tl.int64)
+    stream_end = tl.load(cu_seqlens_ptr + stream + 1).to(tl.int64)
+    stream_count = stream_end - stream_start
+
+    key_offsets = tl.arange(0, BLOCK_K)
+    rank_offsets = tl.arange(0, BLOCK_R)
+    key_mask = key_offsets < key_dim
+    rank_mask = rank_offsets < index_dim
+
+    state = tl.zeros((BLOCK_K, BLOCK_R), dtype=tl.float32)
+    use_initial = stream_count == 0
+    use_final = (stream_count > 0) & (rank >= stream_count)
+    use_chunk = (stream_count > 0) & (rank < stream_count)
+
+    initial_base = ((stream * heads + head) * key_dim) * value_dim
+    final_base = ((stream * heads + head) * key_dim) * value_dim
+    state = tl.where(
+        use_initial,
+        tl.load(
+            initial_state_ptr + initial_base + key_offsets[:, None] * value_dim + rank_offsets[None, :],
+            mask=key_mask[:, None] & rank_mask[None, :],
+            other=0.0,
+        ).to(tl.float32),
+        state,
+    )
+    state = tl.where(
+        use_final,
+        tl.load(
+            final_state_ptr + final_base + key_offsets[:, None] * value_dim + rank_offsets[None, :],
+            mask=key_mask[:, None] & rank_mask[None, :],
+            other=0.0,
+        ).to(tl.float32),
+        state,
+    )
+
+    chunk_local_rank = rank % chunk_size
+    chunk_id = tl.load(chunk_base_ptr + stream) + rank // chunk_size
+    chunk_base = (chunk_id * heads + head) * key_dim * value_dim
+    state = tl.where(
+        use_chunk,
+        tl.load(
+            chunk_state_ptr + chunk_base + key_offsets[:, None] * value_dim + rank_offsets[None, :],
+            mask=use_chunk & key_mask[:, None] & rank_mask[None, :],
+            other=0.0,
+        ).to(tl.float32),
+        state,
+    )
+
+    has_local_writes = use_chunk & (chunk_local_rank > 0)
+    last_event = stream_start + (rank // chunk_size) * chunk_size + chunk_local_rank - 1
+    safe_stream_start = tl.where(stream_count > 0, stream_start, 0)
+    safe_last_event = tl.where(has_local_writes, last_event, safe_stream_start)
+    end_g = tl.load(event_g_ptr + safe_last_event * heads + head).to(tl.float32)
+
+    for local in range(MAX_CHUNK):
+        active = has_local_writes & (local < chunk_local_rank)
+        event_id = stream_start + (rank // chunk_size) * chunk_size + local
+        safe_event = tl.where(active, event_id, safe_stream_start)
+        g_i = tl.load(event_g_ptr + safe_event * heads + head).to(tl.float32)
+        decay = tl.exp2(end_g - g_i)
+        k_value = tl.load(
+            event_k_ptr + (safe_event * heads + head) * key_dim + key_offsets,
+            mask=key_mask & active,
+            other=0.0,
+        ).to(tl.float32)
+        u_value = tl.load(
+            event_u_ptr + (safe_event * heads + head) * value_dim + rank_offsets,
+            mask=rank_mask & active,
+            other=0.0,
+        ).to(tl.float32)
+        state += decay * k_value[:, None] * u_value[None, :]
+
+    output_base = ((((batch * num_boundaries + boundary) * heads + head) * experts + expert) * key_dim) * index_dim
+    tl.store(
+        output_ptr + output_base + key_offsets[:, None] * index_dim + rank_offsets[None, :],
+        state,
+        mask=key_mask[:, None] & rank_mask[None, :],
+    )
 
 
 @triton.jit
@@ -658,6 +789,345 @@ def boundary_index_only_scan(
     return torch.stack(boundary_states, dim=1)
 
 
+def _compact_write_inputs_for_write_first(
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_decay: torch.Tensor,
+    beta: torch.Tensor,
+    event_tokens: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Gather only write-side inputs for one shared compact transition."""
+    batch, length, heads, key_dim = k.shape
+    value_dim = v.shape[-1]
+    k_flat = k.reshape(batch * length, heads, key_dim)
+    v_flat = v.reshape(batch * length, heads, value_dim)
+    g_flat = log_decay.reshape(batch * length, heads)
+    beta_flat = beta.reshape(batch * length, heads)
+    return (
+        k_flat.index_select(0, event_tokens).unsqueeze(0).contiguous(),
+        v_flat.index_select(0, event_tokens).unsqueeze(0).contiguous(),
+        g_flat.index_select(0, event_tokens).unsqueeze(0).contiguous(),
+        beta_flat.index_select(0, event_tokens).unsqueeze(0).contiguous(),
+    )
+
+
+def _write_first_boundary_ranks(
+    write_idx: torch.Tensor,
+    event_tokens: torch.Tensor,
+    cu_seqlens: torch.Tensor,
+    num_experts: int,
+    refresh_interval: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Build GPU-only original-time-to-compact-rank metadata."""
+    batch, length = write_idx.shape
+    num_boundaries = (length + refresh_interval - 1) // refresh_interval
+    token_batch = event_tokens // length
+    token_time = event_tokens.remainder(length)
+    write_stream = token_batch * num_experts + write_idx.reshape(-1).index_select(0, event_tokens).long()
+    sort_keys = write_stream * (length + 1) + token_time
+    boundary_time = (
+        torch.arange(num_boundaries, device=write_idx.device, dtype=torch.long)
+        * refresh_interval
+    )
+    stream_grid = torch.arange(
+        batch * num_experts, device=write_idx.device, dtype=torch.long
+    ).reshape(batch, 1, num_experts).expand(batch, num_boundaries, num_experts)
+    boundary_grid = boundary_time.reshape(1, num_boundaries, 1).expand_as(stream_grid)
+    boundary_keys = stream_grid * (length + 1) + boundary_grid
+    positions = torch.searchsorted(sort_keys, boundary_keys.reshape(-1), right=False)
+    counts = cu_seqlens[1:] - cu_seqlens[:-1]
+    ranks = positions - cu_seqlens.index_select(0, stream_grid.reshape(-1))
+    ranks = torch.minimum(ranks, counts.index_select(0, stream_grid.reshape(-1)))
+    return (
+        ranks.reshape(batch, num_boundaries, num_experts).contiguous(),
+        stream_grid.contiguous(),
+        counts.contiguous(),
+        sort_keys.contiguous(),
+    )
+
+
+def _write_first_boundary_z_reference(
+    event_k: torch.Tensor,
+    event_u: torch.Tensor,
+    event_g_cumsum: torch.Tensor,
+    chunk_states: torch.Tensor,
+    compact_final: torch.Tensor,
+    compact_initial: torch.Tensor,
+    cu_seqlens: torch.Tensor,
+    chunk_base: torch.Tensor,
+    ranks: torch.Tensor,
+    *,
+    num_experts: int,
+    index_dim: int,
+    chunk_size: int,
+) -> torch.Tensor:
+    """Independent FP32 reference for write-first boundary extraction."""
+    batch, num_boundaries, _ = ranks.shape
+    heads = event_k.shape[2]
+    key_dim = event_k.shape[-1]
+    output = torch.empty(
+        batch,
+        num_boundaries,
+        heads,
+        num_experts,
+        key_dim,
+        index_dim,
+        device=event_k.device,
+        dtype=torch.float32,
+    )
+    counts = (cu_seqlens[1:] - cu_seqlens[:-1]).detach().cpu().tolist()
+    rank_rows = ranks.detach().cpu().tolist()
+    for stream in range(batch * num_experts):
+        stream_batch, expert = divmod(stream, num_experts)
+        start = int(cu_seqlens[stream].item())
+        for boundary in range(num_boundaries):
+            rank = int(rank_rows[stream_batch][boundary][expert])
+            for head in range(heads):
+                if counts[stream] == 0:
+                    state = compact_initial[stream, head, :, :index_dim].float().clone()
+                elif rank >= counts[stream]:
+                    state = compact_final[stream, head, :, :index_dim].float().clone()
+                else:
+                    chunk = rank // chunk_size
+                    local_rank = rank % chunk_size
+                    state = chunk_states[0, int(chunk_base[stream].item()) + chunk, head, :, :index_dim].float().clone()
+                    if local_rank:
+                        end_event = start + chunk * chunk_size + local_rank - 1
+                        end_g = event_g_cumsum[0, end_event, head].float()
+                        for local in range(local_rank):
+                            event = start + chunk * chunk_size + local
+                            weight = torch.exp2(end_g - event_g_cumsum[0, event, head].float())
+                            state = state + weight * (
+                                event_k[0, event, head].float().unsqueeze(-1)
+                                * event_u[0, event, head, :index_dim].float().unsqueeze(0)
+                            )
+                output[stream_batch, boundary, head, expert] = state
+    return output
+
+
+def boundary_index_only_scan_write_first(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_decay: torch.Tensor,
+    beta: torch.Tensor,
+    write_idx: torch.Tensor,
+    *,
+    num_experts: int,
+    index_dim: int = 4,
+    refresh_interval: int = 64,
+    kernel_tile_size: int = 64,
+    initial_state: torch.Tensor | None = None,
+    use_official: bool = True,
+    return_plan: bool = False,
+) -> torch.Tensor | tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    """Extract B's pre-write boundary Z after one full write-only transition.
+
+    The compact write WY/UT solve and state scan run once for the full value
+    width.  Boundary states are then obtained from the actual compact rank by
+    reading the chunk-entry H and applying only the already-computed U rows in
+    the partial chunk.  This removes the old low-dimensional probe stream and
+    does not build a second GDN solve.
+
+    ``return_plan`` exposes only bounded route metadata and the compact rank
+    mapping.  The returned plan is an adapter for a future shared transition
+    adjoint, not a claim that this path has a complete training backward.
+    """
+    if torch.is_grad_enabled():
+        raise RuntimeError(
+            "boundary_index_only_scan_write_first is inference-only until "
+            "the direct compact transition adjoint is integrated."
+        )
+    if q.ndim != 4 or k.shape != q.shape or v.shape[:3] != q.shape[:3]:
+        raise ValueError("q/k must be [B,T,H,K] and v must share [B,T,H].")
+    batch, length, heads, key_dim = q.shape
+    value_dim = v.shape[-1]
+    if log_decay.shape != (batch, length, heads) or beta.shape != log_decay.shape:
+        raise ValueError("log_decay and beta must be [B,T,H].")
+    if write_idx.shape != (batch, length):
+        raise ValueError("write_idx must be [B,T].")
+    if not 1 <= index_dim <= value_dim:
+        raise ValueError("index_dim must be in [1, value_dim].")
+    if kernel_tile_size not in (16, 32, 64) and q.is_cuda:
+        raise ValueError("official write-first transition requires chunk size 16, 32, or 64 on CUDA.")
+
+    if initial_state is None:
+        state = torch.zeros(
+            batch,
+            heads,
+            num_experts,
+            key_dim,
+            value_dim,
+            device=q.device,
+            dtype=torch.float32,
+        )
+    else:
+        expected = (batch, heads, num_experts, key_dim, value_dim)
+        if initial_state.shape != expected:
+            raise ValueError(f"initial_state must have shape {expected}.")
+        state = initial_state.float()
+
+    event_tokens, _, cu_seqlens = _build_static_write_stream(write_idx, num_experts)
+    event_k, event_v, event_g, event_beta = _compact_write_inputs_for_write_first(
+        k, v, log_decay, beta, event_tokens
+    )
+    compact_initial = state.permute(0, 2, 1, 3, 4).reshape(
+        batch * num_experts, heads, key_dim, value_dim
+    ).contiguous()
+    official = use_official and q.is_cuda and kernel_tile_size in (16, 32, 64)
+    if official:
+        chunk_indices = prepare_chunk_indices(cu_seqlens, kernel_tile_size)
+        event_g_cumsum = chunk_local_cumsum(
+            g=event_g,
+            chunk_size=kernel_tile_size,
+            scale=RCP_LN2,
+            cu_seqlens=cu_seqlens,
+            chunk_indices=chunk_indices,
+            output_dtype=torch.float32,
+            use_graph=False,
+        )
+        w, u, _ = chunk_gated_delta_rule_fwd_intra(
+            k=event_k,
+            v=event_v,
+            g=event_g_cumsum,
+            beta=event_beta,
+            cu_seqlens=cu_seqlens,
+            chunk_indices=chunk_indices,
+            chunk_size=kernel_tile_size,
+            use_graph=False,
+        )
+        chunk_states, event_u, compact_final = chunk_gated_delta_rule_fwd_h(
+            k=event_k,
+            w=w,
+            u=u,
+            g=event_g_cumsum,
+            initial_state=compact_initial,
+            output_final_state=True,
+            save_new_value=True,
+            state_v_first=False,
+            cu_seqlens=cu_seqlens,
+            chunk_size=kernel_tile_size,
+            chunk_indices=chunk_indices,
+        )
+    else:
+        chunk_states, event_u, event_g_cumsum, compact_final = _static_write_only_reference(
+            event_k,
+            event_v,
+            event_g,
+            event_beta,
+            compact_initial,
+            cu_seqlens,
+            kernel_tile_size,
+        )
+
+    ranks, stream_grid, counts, sort_keys = _write_first_boundary_ranks(
+        write_idx,
+        event_tokens,
+        cu_seqlens,
+        num_experts,
+        refresh_interval,
+    )
+    chunk_counts = (counts + kernel_tile_size - 1) // kernel_tile_size
+    chunk_base = torch.cat((counts.new_zeros(1), chunk_counts.cumsum(0)[:-1]))
+    num_boundaries = ranks.shape[1]
+    if q.is_cuda and official:
+        block_k = 1 << (key_dim - 1).bit_length()
+        block_r = 1 << (index_dim - 1).bit_length()
+        output = torch.empty(
+            batch,
+            num_boundaries,
+            heads,
+            num_experts,
+            key_dim,
+            index_dim,
+            device=q.device,
+            dtype=torch.float32,
+        )
+        _write_first_boundary_z_kernel[(batch * num_boundaries * num_experts * heads,)](
+            event_k,
+            event_u,
+            event_g_cumsum,
+            chunk_states,
+            compact_final,
+            compact_initial,
+            cu_seqlens,
+            chunk_base,
+            ranks,
+            output,
+            num_boundaries,
+            heads,
+            num_experts,
+            key_dim,
+            index_dim,
+            value_dim,
+            kernel_tile_size,
+            BLOCK_K=block_k,
+            BLOCK_R=block_r,
+            MAX_CHUNK=kernel_tile_size,
+            num_warps=4,
+            num_stages=2,
+        )
+    else:
+        output = _write_first_boundary_z_reference(
+            event_k,
+            event_u,
+            event_g_cumsum,
+            chunk_states,
+            compact_final,
+            compact_initial,
+            cu_seqlens,
+            chunk_base,
+            ranks,
+            num_experts=num_experts,
+            index_dim=index_dim,
+            chunk_size=kernel_tile_size,
+        )
+    if not return_plan:
+        return output
+    plan = {
+        "boundary_rank": ranks,
+        "boundary_stream": stream_grid,
+        "stream_counts": counts,
+        "chunk_base": chunk_base,
+        "chunk_size": torch.tensor(kernel_tile_size, device=q.device, dtype=torch.int32),
+        "sort_keys": sort_keys,
+    }
+    return output, plan
+
+
+def boundary_index_write_first_adjoint(
+    grad_boundary_z: torch.Tensor,
+    plan: dict[str, torch.Tensor],
+) -> dict[str, torch.Tensor]:
+    """Return a direct-rank adapter for the future shared transition VJP.
+
+    Each row remains attached to its original `(stream, boundary, rank)`.
+    A shared transition backward can consume this adapter by injecting the
+    gradient at `chunk_base + rank // chunk_size` and replaying only the
+    preceding local writes.  No probe events or selected full States are
+    generated here.  The adapter deliberately stops before dK/dG/dU because
+    that production transition extension is a separate gate.
+    """
+    required = {"boundary_rank", "boundary_stream", "stream_counts", "chunk_base", "chunk_size"}
+    missing = required.difference(plan)
+    if missing:
+        raise KeyError(f"write-first plan is missing {sorted(missing)}")
+    ranks = plan["boundary_rank"]
+    if grad_boundary_z.ndim != 6 or tuple(grad_boundary_z.shape[:2]) != tuple(ranks.shape[:2]):
+        raise ValueError("grad_boundary_z must have shape [B, boundaries, H, E, K, R].")
+    counts = plan["stream_counts"].reshape(1, 1, -1).expand_as(ranks)
+    chunk_size = plan["chunk_size"].to(device=ranks.device, dtype=ranks.dtype)
+    valid = ranks < counts
+    return {
+        "grad_boundary_z": grad_boundary_z.contiguous(),
+        "boundary_rank": ranks.contiguous(),
+        "boundary_stream": plan["boundary_stream"].contiguous(),
+        "boundary_chunk": torch.div(ranks, chunk_size, rounding_mode="floor").contiguous(),
+        "boundary_local_rank": torch.remainder(ranks, chunk_size).contiguous(),
+        "valid_boundary": valid.contiguous(),
+    }
+
+
 def boundary_state_moe_write_only(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -710,4 +1180,9 @@ def boundary_state_moe_write_only(
     )
 
 
-__all__ = ["boundary_index_only_scan", "boundary_state_moe_write_only"]
+__all__ = [
+    "boundary_index_only_scan",
+    "boundary_index_only_scan_write_first",
+    "boundary_index_write_first_adjoint",
+    "boundary_state_moe_write_only",
+]

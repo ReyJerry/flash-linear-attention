@@ -346,6 +346,7 @@ def _prune_bwd_dhu_configs(configs, named_args, **kwargs):
     'USE_GK': lambda args: args['gk'] is not None,
     'USE_INITIAL_STATE': lambda args: args['dh0'] is not None,
     'USE_FINAL_STATE_GRADIENT': lambda args: args['dht'] is not None,
+    'USE_CHUNK_STATE_GRADIENT': lambda args: args['dht_chunks'] is not None,
     'IS_VARLEN': lambda args: args['cu_seqlens'] is not None,
 })
 @fla_cache_autotune(
@@ -367,6 +368,7 @@ def chunk_gated_delta_rule_bwd_kernel_dhu_blockdim64(
     g,
     gk,
     dht,
+    dht_chunks,
     dh0,
     do,
     dh,
@@ -386,6 +388,7 @@ def chunk_gated_delta_rule_bwd_kernel_dhu_blockdim64(
     USE_GK: tl.constexpr,
     USE_INITIAL_STATE: tl.constexpr,
     USE_FINAL_STATE_GRADIENT: tl.constexpr,
+    USE_CHUNK_STATE_GRADIENT: tl.constexpr,
     STATE_V_FIRST: tl.constexpr,
     IS_VARLEN: tl.constexpr,
 ):
@@ -427,6 +430,8 @@ def chunk_gated_delta_rule_bwd_kernel_dhu_blockdim64(
         dh0 += i_nh * K*V
     if USE_FINAL_STATE_GRADIENT:
         dht += i_nh * K*V
+    if USE_CHUNK_STATE_GRADIENT:
+        dht_chunks += (boh * HV + i_h).to(tl.int64) * K*V
 
     o_v = i_v * BV + tl.arange(0, BV)
     m_v = o_v < V
@@ -479,6 +484,22 @@ def chunk_gated_delta_rule_bwd_kernel_dhu_blockdim64(
         i_t_int64 = i_t.to(tl.int64)
         o_t = i_t_int64 * BT + tl.arange(0, BT)
         m_t = o_t < T
+        if USE_CHUNK_STATE_GRADIENT:
+            p_dht_chunk1 = dht_chunks + i_t_int64 * HV*K*V + o_v[:, None] * K + o_k1[None, :]
+            m_dht_chunk1 = m_v[:, None] & m_k1[None, :]
+            b_dh1 += tl.trans(tl.load(p_dht_chunk1, mask=m_dht_chunk1, other=0.0)).to(tl.float32)
+            if K > 64:
+                p_dht_chunk2 = dht_chunks + i_t_int64 * HV*K*V + o_v[:, None] * K + o_k2[None, :]
+                m_dht_chunk2 = m_v[:, None] & m_k2[None, :]
+                b_dh2 += tl.trans(tl.load(p_dht_chunk2, mask=m_dht_chunk2, other=0.0)).to(tl.float32)
+            if K > 128:
+                p_dht_chunk3 = dht_chunks + i_t_int64 * HV*K*V + o_v[:, None] * K + o_k3[None, :]
+                m_dht_chunk3 = m_v[:, None] & m_k3[None, :]
+                b_dh3 += tl.trans(tl.load(p_dht_chunk3, mask=m_dht_chunk3, other=0.0)).to(tl.float32)
+            if K > 192:
+                p_dht_chunk4 = dht_chunks + i_t_int64 * HV*K*V + o_v[:, None] * K + o_k4[None, :]
+                m_dht_chunk4 = m_v[:, None] & m_k4[None, :]
+                b_dh4 += tl.trans(tl.load(p_dht_chunk4, mask=m_dht_chunk4, other=0.0)).to(tl.float32)
         if STATE_V_FIRST:
             p_dh1 = dh + i_t_int64*HV*K*V + o_v[:, None] * K + o_k1[None, :]
             m_dh1 = m_v[:, None] & m_k1[None, :]
@@ -719,6 +740,7 @@ def chunk_gated_delta_rule_bwd_dhu(
     gk: torch.Tensor | None = None,
     h0: torch.Tensor | None = None,
     dht: torch.Tensor | None = None,
+    dht_chunks: torch.Tensor | None = None,
     scale: float | None = None,
     state_v_first: bool = False,
     cu_seqlens: torch.LongTensor | None = None,
@@ -764,6 +786,7 @@ def chunk_gated_delta_rule_bwd_dhu(
         g=g,
         gk=gk,
         dht=dht,
+        dht_chunks=dht_chunks,
         dh0=dh0,
         do=do,
         dh=dh,

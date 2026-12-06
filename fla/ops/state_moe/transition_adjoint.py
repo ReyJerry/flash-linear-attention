@@ -14,9 +14,10 @@ derivation of the write recurrence:
     u_t = beta_t (v_t - k_t.T @ h_t)
     s_t = h_t + k_t outer u_t
 
-The implementation is deliberately CPU/FP32 for this milestone.  It is a
-reference adjoint and a composable ABI for the future FLA WY/UT backward.  It
-does not silently move CUDA inputs to a slow reference path.
+The CPU/FP32 reverse scan remains an independent oracle.  The production
+backend composes the official FLA chunkwise WY/UT backward with explicit
+cotangents for compact ``U`` and chunk-entry ``H`` buffers.  It does not
+silently move CUDA inputs to a slow reference path.
 """
 
 from __future__ import annotations
@@ -118,7 +119,7 @@ class TransitionAdjointPlan:
 
 @dataclass(frozen=True)
 class TransitionAdjointResult:
-    """Raw compact-input gradients produced by the CPU reference adjoint."""
+    """Raw compact-input gradients produced by an explicit backend."""
 
     d_event_k: torch.Tensor
     d_event_v: torch.Tensor
@@ -131,7 +132,7 @@ class TransitionAdjointResult:
 
     @property
     def transition_input_gradients_ready(self) -> bool:
-        return self.readiness == "cpu_fp32_reference"
+        return self.readiness in {"cpu_fp32_reference", "bf16_fla_wy_ut_cuda"}
 
 
 def triton_transition_adjoint_shape_gate(
@@ -147,10 +148,10 @@ def triton_transition_adjoint_shape_gate(
     The gate is intentionally stricter than the CPU oracle.  It describes the
     production target currently being wired to the FLA WY/UT backward: CUDA,
     BF16 event/state I/O, FP32 gate inputs or BF16 gates, H2/H8, dk=64,
-    dv=128, and compact chunks of 32 or 64.  ``implemented`` remains false
-    until the kernel consumes the compact FLA W/U/H buffers.  Returning a
-    status instead of falling through makes the missing production kernel
-    observable to schedulers and training callers.
+    dv=128, and compact chunks of 32 or 64.  ``implemented`` is true when
+    the connected path consumes the compact FLA W/U/H buffers.  Returning a
+    status instead of falling through makes unsupported shapes observable to
+    schedulers and training callers.
     """
     event_k = _compact_events(event_k, "event_k")
     event_v = _compact_events(event_v, "event_v")
@@ -185,8 +186,8 @@ def triton_transition_adjoint_shape_gate(
     return TransitionAdjointBackendStatus(
         backend="triton",
         shape_supported=shape_supported,
-        implemented=False,
-        reason=("; ".join(reasons) if reasons else "admitted shape, FLA WY/UT VJP kernel not connected"),
+        implemented=not reasons,
+        reason=("; ".join(reasons) if reasons else "admitted BF16 FLA WY/UT transition VJP"),
         device=device,
         dtype=dtype,
         heads=heads,
@@ -211,8 +212,188 @@ def _raise_unavailable_triton_backend(
         raise TransitionAdjointBackendError(
             "triton transition adjoint rejected by shape/device gate: " + status.reason
         )
-    raise TransitionAdjointBackendError(
-        "triton transition adjoint admitted but not implemented: " + status.reason
+    raise TransitionAdjointBackendError("triton transition adjoint unavailable: " + status.reason)
+
+
+def _compact_transition_adjoint_triton(
+    event_k: torch.Tensor,
+    event_v: torch.Tensor,
+    event_g: torch.Tensor,
+    event_beta: torch.Tensor,
+    compact_initial: torch.Tensor,
+    write_plan: WritePlan,
+    *,
+    d_event_k: torch.Tensor | None,
+    d_event_v_new: torch.Tensor | None,
+    d_event_g_cumsum: torch.Tensor | None,
+    d_chunk_state: torch.Tensor | None,
+    d_initial_state: torch.Tensor | None,
+    d_final_state: torch.Tensor | None,
+) -> TransitionAdjointResult:
+    """Run compact transition VJP through the official FLA chunk kernels."""
+
+    event_k = _compact_events(event_k, "event_k")
+    event_v = _compact_events(event_v, "event_v")
+    event_g = _compact_events(event_g, "event_g")
+    event_beta = _compact_events(event_beta, "event_beta")
+    if event_k.ndim != 3 or event_v.ndim != 3 or event_g.ndim != 2 or event_beta.ndim != 2:
+        raise TransitionAdjointBackendError(
+            "triton transition adjoint requires compact event tensors with rank 3/3/2/2"
+        )
+    events, heads, key_dim = event_k.shape
+    value_dim = event_v.shape[-1]
+    if events != write_plan.num_events or event_v.shape[:2] != (events, heads):
+        raise ValueError("event tensors do not match WritePlan compact event count")
+    if event_g.shape != (events, heads) or event_beta.shape != (events, heads):
+        raise ValueError("event_g and event_beta must match [N,H]")
+    initial_view, had_batch_axis = _compact_initial(compact_initial, write_plan)
+    if tuple(initial_view.shape[1:]) != (heads, key_dim, value_dim):
+        raise ValueError("compact_initial head/key/value dimensions do not match event tensors")
+
+    d_k = _validate_event_cotangent(
+        d_event_k, (events, heads, key_dim), name="d_event_k", device=event_k.device
+    )
+    d_u = _validate_event_cotangent(
+        d_event_v_new,
+        (events, heads, value_dim),
+        name="d_event_v_new",
+        device=event_k.device,
+    )
+    d_g_external = _validate_event_cotangent(
+        d_event_g_cumsum,
+        (events, heads),
+        name="d_event_g_cumsum",
+        device=event_k.device,
+    )
+    d_h = _chunk_like_cotangent(
+        d_chunk_state,
+        name="d_chunk_state",
+        write_plan=write_plan,
+        heads=heads,
+        key_dim=key_dim,
+        value_dim=value_dim,
+    )
+    d_initial_direct = _state_like_cotangent(
+        d_initial_state,
+        name="d_initial_state",
+        write_plan=write_plan,
+        heads=heads,
+        key_dim=key_dim,
+        value_dim=value_dim,
+    )
+    d_final = _state_like_cotangent(
+        d_final_state,
+        name="d_final_state",
+        write_plan=write_plan,
+        heads=heads,
+        key_dim=key_dim,
+        value_dim=value_dim,
+    )
+
+    from fla.ops.common.chunk_delta_h import (
+        chunk_gated_delta_rule_bwd_dhu,
+        chunk_gated_delta_rule_fwd_h,
+    )
+    from fla.ops.common.gate import chunk_gate_cumsum_bwd
+    from fla.ops.gated_delta_rule.chunk_bwd_wy import chunk_gated_delta_rule_bwd_wy_dqkg
+    from fla.ops.gated_delta_rule.chunk_fwd_intra import chunk_gated_delta_rule_fwd_intra
+    from fla.ops.utils import chunk_local_cumsum, prepare_chunk_indices
+    from fla.ops.utils.constant import RCP_LN2
+
+    event_k_b = event_k.unsqueeze(0).contiguous()
+    event_v_b = event_v.unsqueeze(0).contiguous()
+    event_g_b = event_g.unsqueeze(0).contiguous()
+    event_beta_b = event_beta.unsqueeze(0).contiguous()
+    cu_seqlens = write_plan.stream_offsets.to(device=event_k.device, dtype=torch.long).contiguous()
+    chunk_indices = prepare_chunk_indices(cu_seqlens, write_plan.chunk_size)
+    event_g_cumsum = chunk_local_cumsum(
+        g=event_g_b,
+        chunk_size=write_plan.chunk_size,
+        scale=RCP_LN2,
+        cu_seqlens=cu_seqlens,
+        chunk_indices=chunk_indices,
+        output_dtype=torch.float32,
+        use_gate=False,
+    )
+    w, u, A = chunk_gated_delta_rule_fwd_intra(
+        k=event_k_b,
+        v=event_v_b,
+        g=event_g_cumsum,
+        beta=event_beta_b,
+        cu_seqlens=cu_seqlens,
+        chunk_indices=chunk_indices,
+        chunk_size=write_plan.chunk_size,
+    )
+    h, event_v_new_b, _ = chunk_gated_delta_rule_fwd_h(
+        k=event_k_b,
+        w=w,
+        u=u,
+        g=event_g_cumsum,
+        initial_state=initial_view,
+        output_final_state=False,
+        chunk_size=write_plan.chunk_size,
+        cu_seqlens=cu_seqlens,
+        chunk_indices=chunk_indices,
+    )
+
+    zero_q = torch.zeros_like(event_k_b)
+    zero_do = torch.zeros_like(event_v_b)
+    d_u_b = d_u.unsqueeze(0).to(dtype=event_v_b.dtype).contiguous()
+    d_final_b = d_final.contiguous() if d_final_state is not None else None
+    d_chunk_b = d_h.unsqueeze(0).contiguous() if d_chunk_state is not None else None
+    dh, d_initial_fla, dv_new = chunk_gated_delta_rule_bwd_dhu(
+        q=zero_q,
+        k=event_k_b,
+        w=w,
+        do=zero_do,
+        dv=d_u_b,
+        g=event_g_cumsum,
+        h0=initial_view,
+        dht=d_final_b,
+        dht_chunks=d_chunk_b,
+        scale=1.0,
+        cu_seqlens=cu_seqlens,
+        chunk_size=write_plan.chunk_size,
+        chunk_indices=chunk_indices,
+    )
+    _, dk, dv_raw, dbeta, dg = chunk_gated_delta_rule_bwd_wy_dqkg(
+        q=zero_q,
+        k=event_k_b,
+        v=event_v_b,
+        v_new=event_v_new_b,
+        g=event_g_cumsum,
+        beta=event_beta_b,
+        A=A,
+        h=h,
+        do=zero_do,
+        dh=dh,
+        dv=dv_new,
+        scale=1.0,
+        cu_seqlens=cu_seqlens,
+        chunk_size=write_plan.chunk_size,
+        chunk_indices=chunk_indices,
+    )
+    dg, _, _ = chunk_gate_cumsum_bwd(
+        dg=dg + d_g_external.unsqueeze(0).to(dtype=dg.dtype),
+        g=event_g_b,
+        scale=RCP_LN2,
+        cu_seqlens=cu_seqlens,
+        chunk_indices=chunk_indices,
+        chunk_size=write_plan.chunk_size,
+        use_gate=False,
+    )
+    d_initial = d_initial_fla + d_initial_direct
+    if had_batch_axis:
+        d_initial = d_initial.unsqueeze(0)
+    return TransitionAdjointResult(
+        d_event_k=(dk.squeeze(0) + d_k.to(dk.dtype)).to(event_k.dtype),
+        d_event_v=dv_raw.squeeze(0).to(event_v.dtype),
+        d_event_g=dg.squeeze(0).to(event_g.dtype),
+        d_event_beta=dbeta.squeeze(0).to(event_beta.dtype),
+        d_initial=d_initial.to(compact_initial.dtype),
+        readiness="bf16_fla_wy_ut_cuda",
+        backend="fla_chunkwise_wy_ut_transition_vjp",
+        unimplemented=("write_gate_parameterization_chain_above_effective_beta",),
     )
 
 
@@ -364,15 +545,32 @@ def compact_transition_adjoint(
 
     The function returns gradients with respect to the raw compact inputs.
     ``backend="cpu_reference"`` performs the independent FP32 oracle.
-    ``backend="triton"`` is an explicit admission path and currently raises
-    ``TransitionAdjointBackendError`` after its BF16/shape gate.  CUDA inputs
+    ``backend="triton"`` is an explicit BF16 FLA WY/UT path.  CUDA inputs
     never silently fall back to the CPU oracle.
     """
     if backend not in ("cpu_reference", "triton"):
         raise ValueError(f"unsupported transition adjoint backend: {backend!r}")
     if backend == "triton":
-        _raise_unavailable_triton_backend(
+        status = triton_transition_adjoint_shape_gate(
             event_k, event_v, event_g, event_beta, compact_initial, write_plan
+        )
+        if not status.shape_supported:
+            raise TransitionAdjointBackendError(
+                "triton transition adjoint rejected by shape/device gate: " + status.reason
+            )
+        return _compact_transition_adjoint_triton(
+            event_k,
+            event_v,
+            event_g,
+            event_beta,
+            compact_initial,
+            write_plan,
+            d_event_k=d_event_k,
+            d_event_v_new=d_event_v_new,
+            d_event_g_cumsum=d_event_g_cumsum,
+            d_chunk_state=d_chunk_state,
+            d_initial_state=d_initial_state,
+            d_final_state=d_final_state,
         )
     _validate_cpu(
         event_k,

@@ -203,11 +203,10 @@ def fixed_route_write_backward_bridge(
 ) -> tuple[TransitionAdjointResult, tuple[torch.Tensor, ...] | None]:
     """Compose fixed-route sparse readout VJP with the transition adjoint.
 
-    The current implementation is CPU/FP32 reference-only.  Keeping this
-    bridge beside the write-only forward gives M2/S/B/D one explicit handoff
-    contract while the CUDA/Triton WY/UT backward is developed separately.
-    The function raises on CUDA through ``compact_transition_adjoint`` rather
-    than silently falling back to a reference path.
+    The CPU backend remains an independent FP32 oracle.  The explicit
+    ``backend="triton"`` path composes the official BF16 FLA WY/UT backward
+    with the same handoff contract.  Unsupported CUDA shapes raise through
+    ``compact_transition_adjoint`` rather than silently falling back.
     """
     return compact_transition_adjoint_from_readout(
         grad_output=grad_output,

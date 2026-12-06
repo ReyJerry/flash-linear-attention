@@ -87,3 +87,13 @@ The D H20 convergence attempts are preserved in
 `runs/refine_d_kernel_convergence_20261206/raw_results.json`. The attached
 Pod loaded an older mixed FLA tree and one run used pre-fix D code, so no
 current-source D H20 timing or backward result is accepted from those jobs.
+
+The shared core now also contains `transition_adjoint.py`, an independent
+CPU/FP32 reverse recurrence that consumes sparse readout `dU/dH/dG` and final
+State cotangents and returns raw compact `dK/dV/dG/dBeta` plus initial-State
+gradients. The source and test cover dY, dFinal, combined cotangents, empty
+experts, nondivisible chunks, multi-head and rank=-1. CUDA/Triton execution
+and the gate-parameterization chain remain unimplemented. Its execution raw
+record is `runs/refine_shared_transition_adjoint_cpu_20261206/raw_results.json`.
+The existing sparse-readout integration path still exposes a dimension error,
+so this reference has not been promoted to a production backward gate.

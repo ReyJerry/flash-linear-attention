@@ -2150,7 +2150,9 @@ def _exact_triton_route_metadata(
             )
             reference_state = reference_result[1]
             reference_selected_states.append(reference_result[2])
-        selected_state = torch.cat(reference_selected_states, dim=1).float()
+        selected_state = torch.cat(reference_selected_states, dim=1).permute(
+            0, 1, 3, 2, 4, 5
+        ).contiguous().float()
         selected_address = address_work.index_select(
             0, read_expert.reshape(-1).to(torch.long)
         ).reshape(batch, length, read_topk, key_dim)

@@ -841,6 +841,7 @@ def _run_transition_first_chunk_triton(
     forced_read_rank: torch.Tensor | None = None,
     forced_read_has_write: torch.Tensor | None = None,
     return_selected_state: bool = False,
+    compact_write_layout: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
 ) -> tuple[torch.Tensor, ...]:
     """Run D with Triton compact transitions and selected full-state reads.
 
@@ -856,8 +857,7 @@ def _run_transition_first_chunk_triton(
     value_dim = v.shape[-1]
     experts = address.shape[0]
     if not _triton_transition_supported(state, q, index_dim, length):
-        compact_write_layout = None
-        if return_compact_metadata:
+        if return_compact_metadata and compact_write_layout is None:
             compact_write_layout = _build_chunk_write_layout(write_expert, experts)
         result = _run_transition_first_chunk(
             state,
@@ -897,7 +897,10 @@ def _run_transition_first_chunk_triton(
         return (*result, *extra)
 
     state_boundary = state.permute(0, 2, 1, 3, 4).contiguous()
-    event_tokens, event_mask, rank_by_token = _build_chunk_write_layout(write_expert, experts)
+    if compact_write_layout is None:
+        event_tokens, event_mask, rank_by_token = _build_chunk_write_layout(write_expert, experts)
+    else:
+        event_tokens, event_mask, rank_by_token = compact_write_layout
     rank_by_token = rank_by_token.to(torch.long)
     event_k = _gather_compact_events(k, event_tokens).contiguous()
     event_v = _gather_compact_events(v, event_tokens).contiguous()
@@ -1392,6 +1395,7 @@ class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
                     forced_read_rank=ctx.selected_rank,
                     forced_read_has_write=ctx.selected_has_write,
                     return_selected_state=True,
+                    compact_write_layout=ctx.compact_write_layout,
                 )
                 selected_state = recomputed[7]
                 d_q, d_address, d_index_proj, d_gamma, _ = _sparse_readout_partial_backward(

@@ -180,7 +180,7 @@ def test_exact_bfloat16_backward_is_finite_without_fp64_state():
 
 def test_exact_sparse_readout_partial_backward_matches_reference_adjoint():
     torch.manual_seed(20261206)
-    batch, length, heads, key_dim, value_dim, experts, read_topk, index_dim = 1, 5, 2, 4, 6, 3, 2
+    batch, length, heads, key_dim, value_dim, experts, read_topk, index_dim = 1, 5, 2, 4, 6, 3, 2, 2
     q = torch.randn(batch, length, heads, key_dim)
     address = torch.randn(experts, key_dim)
     index_proj = torch.randn(key_dim, index_dim)

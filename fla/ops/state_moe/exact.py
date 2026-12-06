@@ -448,6 +448,7 @@ def _run_exact_chunk(
     tie_break_epsilon: float,
     return_metadata: bool,
     forced_read_expert: torch.Tensor | None = None,
+    return_selected_state: bool = False,
 ) -> tuple[torch.Tensor, ...]:
     """Run one causal chunk from a boundary state without state inversion."""
 
@@ -455,6 +456,7 @@ def _run_exact_chunk(
     value_dim = v.shape[-1]
     experts = state.shape[2]
     outputs: list[torch.Tensor] = []
+    selected_states: list[torch.Tensor] = []
     read_experts: list[torch.Tensor] = []
     read_weights: list[torch.Tensor] = []
     read_scores: list[torch.Tensor] = []
@@ -508,6 +510,8 @@ def _run_exact_chunk(
         output_t = (read_value * selected_weights[:, None, :, None]).sum(dim=2)
 
         outputs.append(output_t)
+        if return_selected_state:
+            selected_states.append(selected_state)
         if return_metadata:
             read_experts.append(selected)
             read_weights.append(selected_weights)
@@ -517,16 +521,20 @@ def _run_exact_chunk(
 
     output = torch.stack(outputs, dim=1)
     if not return_metadata:
-        return output, state
-    return (
-        output,
-        state,
-        torch.stack(read_experts, dim=1),
-        torch.stack(read_weights, dim=1),
-        torch.stack(read_scores, dim=1),
-        torch.stack(static_scores, dim=1),
-        torch.stack(dynamic_scores, dim=1),
-    )
+        result: tuple[torch.Tensor, ...] = (output, state)
+    else:
+        result = (
+            output,
+            state,
+            torch.stack(read_experts, dim=1),
+            torch.stack(read_weights, dim=1),
+            torch.stack(read_scores, dim=1),
+            torch.stack(static_scores, dim=1),
+            torch.stack(dynamic_scores, dim=1),
+        )
+    if return_selected_state:
+        result = (*result, torch.stack(selected_states, dim=1))
+    return result
 
 
 def _gather_compact_events(x: torch.Tensor, event_tokens: torch.Tensor) -> torch.Tensor:
@@ -638,6 +646,7 @@ def _run_transition_first_chunk(
     forced_read_rank: torch.Tensor | None = None,
     forced_read_has_write: torch.Tensor | None = None,
     compact_write_layout: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+    return_selected_state: bool = False,
 ) -> tuple[torch.Tensor, ...]:
     """Run one chunk as compact write transition followed by vectorized reads.
 
@@ -776,16 +785,20 @@ def _run_transition_first_chunk(
 
     final_state = state_stream.permute(0, 2, 1, 3, 4).contiguous()
     if not return_metadata:
-        return output, final_state
-    return (
-        output,
-        final_state,
-        selected,
-        selected_weights,
-        shared_scores,
-        static_scores.mean(dim=2),
-        dynamic_scores.mean(dim=2),
-    )
+        result: tuple[torch.Tensor, ...] = (output, final_state)
+    else:
+        result = (
+            output,
+            final_state,
+            selected,
+            selected_weights,
+            shared_scores,
+            static_scores.mean(dim=2),
+            dynamic_scores.mean(dim=2),
+        )
+    if return_selected_state:
+        result = (*result, selected_state)
+    return result
 
 
 def _triton_transition_supported(
@@ -824,6 +837,10 @@ def _run_transition_first_chunk_triton(
     tie_break_epsilon: float,
     return_metadata: bool,
     return_compact_metadata: bool = False,
+    forced_read_expert: torch.Tensor | None = None,
+    forced_read_rank: torch.Tensor | None = None,
+    forced_read_has_write: torch.Tensor | None = None,
+    return_selected_state: bool = False,
 ) -> tuple[torch.Tensor, ...]:
     """Run D with Triton compact transitions and selected full-state reads.
 
@@ -859,15 +876,25 @@ def _run_transition_first_chunk_triton(
             read_topk,
             tie_break_epsilon,
             return_metadata or return_compact_metadata,
+            forced_read_expert=forced_read_expert,
+            forced_read_rank=forced_read_rank,
+            forced_read_has_write=forced_read_has_write,
             compact_write_layout=compact_write_layout,
+            return_selected_state=return_selected_state,
         )
-        if not return_compact_metadata:
+        if not return_compact_metadata and not return_selected_state:
             return result
-        selected = result[2]
-        event_tokens, event_mask, rank_by_token = compact_write_layout
-        selected_rank = rank_by_token.to(torch.long).gather(-1, selected.to(torch.long))
-        selected_has_write = selected_rank >= 0
-        return (*result, event_tokens, event_mask, rank_by_token, selected_rank, selected_has_write)
+        selected = forced_read_expert if forced_read_expert is not None else result[2]
+        extra: tuple[torch.Tensor, ...] = ()
+        if return_compact_metadata:
+            event_tokens, event_mask, rank_by_token = compact_write_layout
+            selected_rank = rank_by_token.to(torch.long).gather(-1, selected.to(torch.long))
+            selected_has_write = selected_rank >= 0
+            extra = (event_tokens, event_mask, rank_by_token, selected_rank, selected_has_write)
+        if return_selected_state:
+            extra = (*extra, result[-1])
+            result = result[:-1]
+        return (*result, *extra)
 
     state_boundary = state.permute(0, 2, 1, 3, 4).contiguous()
     event_tokens, event_mask, rank_by_token = _build_chunk_write_layout(write_expert, experts)
@@ -929,11 +956,22 @@ def _run_transition_first_chunk_triton(
     combined_scores = static_scores + dynamic_scores
     shared_scores = combined_scores.mean(dim=2)
     selected_scores = _stable_selection_scores(shared_scores, tie_break_epsilon)
-    selected = torch.topk(selected_scores, k=read_topk, dim=-1, sorted=True).indices
+    if forced_read_expert is None:
+        selected = torch.topk(selected_scores, k=read_topk, dim=-1, sorted=True).indices
+    else:
+        selected = forced_read_expert.to(device=q.device, dtype=torch.long)
     selected_weights = torch.softmax(shared_scores.gather(-1, selected), dim=-1)
 
-    selected_rank = rank_by_token.gather(-1, selected)
-    selected_has_write = selected_rank >= 0
+    if forced_read_rank is None:
+        selected_rank = rank_by_token.gather(-1, selected)
+        selected_has_write = selected_rank >= 0
+    else:
+        selected_rank = forced_read_rank.to(device=q.device, dtype=torch.long)
+        selected_has_write = (
+            selected_rank >= 0
+            if forced_read_has_write is None
+            else forced_read_has_write.to(device=q.device, dtype=torch.bool)
+        )
     selected_rank_for_kernel = selected_rank.clamp_min(0).to(torch.int32).contiguous()
     selected_expert_for_kernel = selected.to(torch.int32).contiguous()
     selected_state = torch.empty(
@@ -986,6 +1024,8 @@ def _run_transition_first_chunk_triton(
         selected_rank = rank_by_token.gather(-1, selected.to(torch.long))
         selected_has_write = selected_rank >= 0
         result = (*result, event_tokens, event_mask, rank_by_token, selected_rank, selected_has_write)
+    if return_selected_state:
+        result = (*result, selected_state)
     return result
 
 
@@ -1127,15 +1167,118 @@ def _official_compact_final_state_backward(
     )
 
 
-class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
-    """Use Triton for forward and the validated reference graph for backward.
+def _sparse_readout_partial_backward(
+    q: torch.Tensor,
+    address: torch.Tensor,
+    index_proj: torch.Tensor,
+    gamma: torch.Tensor,
+    selected_expert: torch.Tensor,
+    selected_state: torch.Tensor,
+    grad_output: torch.Tensor,
+    scale: float,
+    index_dim: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return explicit adjoints for D's sparse output and selected scores.
 
-    This keeps the forward transition gate independently measurable while the
-    full fused backward is still under development.  Backward recomputes one
-    compact chunk with the exact forward route and differentiates it with
-    normal PyTorch autograd, so it does not introduce an unverified gradient
-    kernel.  The compact write layout and causal selected ranks are replayed
-    from forward instead of being reconstructed during backward.
+    The forward route is discrete, so selected expert IDs are treated as
+    constants.  The selected read weights are recomputed from the continuous
+    static and projected-state scores.  This helper covers the output-side
+    adjoints for ``q``, the address matrix, ``index_proj`` and ``gamma``.  It
+    also returns the sparse selected-state adjoint for a future transition
+    backward.  The latter is deliberately not folded into the write-stream
+    gradient here, which makes this a composable partial backward instead of
+    silently using a PyTorch reference graph.
+    """
+
+    batch, length, heads, key_dim = q.shape
+    read_topk = selected_expert.shape[-1]
+    q_float = q.float()
+    address_float = address.float()
+    index_proj_float = index_proj.float()
+    selected_state = selected_state.float()
+    selected_address = address_float.index_select(
+        0, selected_expert.reshape(-1).to(torch.long)
+    ).reshape(batch, length, read_topk, key_dim)
+    selected_state_index = selected_state[..., :index_dim]
+
+    projected_query = torch.einsum(
+        'bthk,kj->bthj', q_float, index_proj_float[:, :index_dim]
+    )
+    projected_query_state = torch.einsum(
+        'bthk,btrhkj->bthrj', q_float, selected_state_index
+    )
+    dynamic_base = torch.einsum(
+        'bthj,bthrj->bthr', projected_query, projected_query_state
+    )
+    static_selected = torch.einsum(
+        'bthk,btrk->bthr', q_float, selected_address
+    ) * scale
+    gamma_heads = gamma_float = gamma.float().reshape(-1)
+    if gamma_heads.numel() == 1:
+        gamma_by_head = gamma_heads.reshape(1, 1, 1, 1)
+    else:
+        gamma_by_head = gamma_heads.reshape(1, 1, heads, 1)
+    dynamic_selected = dynamic_base * gamma_by_head
+    selected_scores = (static_selected + dynamic_selected).mean(dim=2)
+    read_weights = torch.softmax(selected_scores, dim=-1)
+
+    read_value = torch.einsum(
+        'bthk,btrhkv->bthrv', q_float * scale, selected_state
+    )
+    grad_output = grad_output.float()
+    d_read_value = grad_output.unsqueeze(3) * read_weights[:, :, None, :, None]
+    d_selected_state = torch.einsum(
+        'bthrv,bthk->btrhkv', d_read_value, q_float * scale
+    )
+    d_read_weight = (grad_output.unsqueeze(3) * read_value).sum(dim=(2, 4))
+    d_selected_score = read_weights * (
+        d_read_weight - (d_read_weight * read_weights).sum(dim=-1, keepdim=True)
+    )
+    d_shared_per_head = d_selected_score.unsqueeze(2) / heads
+
+    d_q = torch.einsum(
+        'bthrv,btrhkv->bthk', d_read_value, selected_state
+    ) * scale
+    d_q = d_q + torch.einsum(
+        'bthr,btrk->bthk', d_shared_per_head, selected_address
+    ) * scale
+    d_dynamic = d_shared_per_head * gamma_by_head
+    d_q = d_q + torch.einsum(
+        'bthr,btrhkj->bthk', d_dynamic, selected_state_index
+    )
+    d_projected_query = d_dynamic.unsqueeze(-1) * projected_query_state
+    d_q = d_q + torch.einsum(
+        'bthj,kj->bthk', d_projected_query.sum(dim=3), index_proj_float[:, :index_dim]
+    )
+    d_index_proj_used = torch.einsum(
+        'bthj,bthk->kj', d_projected_query.sum(dim=3), q_float
+    )
+    d_index_proj = torch.zeros_like(index_proj_float)
+    d_index_proj[:, :index_dim] = d_index_proj_used
+    d_address = torch.zeros_like(address_float)
+    d_address.index_add_(
+        0,
+        selected_expert.reshape(-1).to(torch.long),
+        (d_shared_per_head * scale).unsqueeze(-1).mul(q_float.unsqueeze(3)).sum(dim=2).reshape(-1, key_dim),
+    )
+    if gamma_heads.numel() == 1:
+        d_gamma = (d_shared_per_head * dynamic_base).sum().reshape_as(gamma)
+    else:
+        d_gamma = (d_shared_per_head * dynamic_base).sum(dim=(0, 1, 3)).reshape_as(gamma)
+    d_selected_state = d_selected_state + torch.einsum(
+        'bthr,bthj,bthk->btrhkj', d_dynamic, projected_query, q_float
+    )
+    return d_q, d_address, d_index_proj, d_gamma, d_selected_state
+
+
+class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
+    """Use Triton for forward and explicit sparse-readout partial backward.
+
+    The partial backward recomputes only the bounded selected state buffer and
+    continuous read weights.  It uses the official GDN WY/UT backward for an
+    optional final-state adjoint and explicit tensor adjoints for the sparse
+    output.  Write-stream gradients from sparse state reads remain an explicit
+    follow-up composition point.
     """
 
     @staticmethod
@@ -1203,76 +1346,83 @@ class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad_output, grad_final_state):
-        saved = ctx.saved_tensors
-        recomputed = []
-        differentiable = []
-        for position, tensor in enumerate(saved):
-            value = tensor.detach()
-            if tensor.is_floating_point() or tensor.is_complex():
-                value.requires_grad_(tensor.requires_grad)
-            recomputed.append(value)
-            if value.requires_grad:
-                differentiable.append(position)
-        if not differentiable:
-            return (None,) * 15
+        state, q, k, v, log_decay, beta, write_expert, write_gate, address, index_proj, gamma = ctx.saved_tensors
+        result: list[torch.Tensor | None] = [None] * 15
+
+        dstate = dk = dv = dlog_decay = dbeta = dwrite_gate = None
         if (
-            grad_output is None
-            and grad_final_state is not None
-            and _triton_transition_supported(
-                recomputed[0],
-                recomputed[1],
-                ctx.index_dim,
-                recomputed[1].shape[1],
-            )
+            grad_final_state is not None
+            and _triton_transition_supported(state, q, ctx.index_dim, q.shape[1])
         ):
             dstate, dk, dv, dlog_decay, dbeta, dwrite_gate = _official_compact_final_state_backward(
-                recomputed[0],
-                recomputed[2],
-                recomputed[3],
-                recomputed[4],
-                recomputed[5],
-                recomputed[7],
+                state,
+                k,
+                v,
+                log_decay,
+                beta,
+                write_gate,
                 grad_final_state,
                 ctx.compact_write_layout,
             )
-            result = [None] * 15
-            result[0] = dstate.to(recomputed[0]) if recomputed[0].requires_grad else None
-            result[2] = dk.to(recomputed[2]) if recomputed[2].requires_grad else None
-            result[3] = dv.to(recomputed[3]) if recomputed[3].requires_grad else None
-            result[4] = dlog_decay.to(recomputed[4]) if recomputed[4].requires_grad else None
-            result[5] = dbeta.to(recomputed[5]) if recomputed[5].requires_grad else None
-            result[7] = dwrite_gate.to(recomputed[7]) if recomputed[7].requires_grad else None
-            return tuple(result)
-        with torch.enable_grad():
-            reference_output, reference_state = _run_transition_first_chunk(
-                *recomputed,
-                ctx.scale,
-                ctx.index_dim,
-                ctx.read_topk,
-                ctx.tie_break_epsilon,
-                False,
-                forced_read_expert=ctx.selected_expert,
-                forced_read_rank=ctx.selected_rank,
-                forced_read_has_write=ctx.selected_has_write,
-                compact_write_layout=ctx.compact_write_layout,
-            )[:2]
-            outputs = []
-            gradients = []
-            if grad_output is not None:
-                outputs.append(reference_output)
-                gradients.append(grad_output)
-            if grad_final_state is not None:
-                outputs.append(reference_state)
-                gradients.append(grad_final_state)
-            input_gradients = torch.autograd.grad(
-                outputs,
-                [recomputed[position] for position in differentiable],
-                grad_outputs=gradients,
-                allow_unused=True,
-            )
-        result = [None] * 15
-        for position, gradient in zip(differentiable, input_gradients):
-            result[position] = gradient
+
+        d_q = d_address = d_index_proj = d_gamma = None
+        if grad_output is not None:
+            # Recompute only the selected sparse state buffer.  The forward
+            # selected IDs and causal ranks are replayed exactly from ctx.
+            with torch.no_grad():
+                recomputed = _run_transition_first_chunk_triton(
+                    state,
+                    q,
+                    k,
+                    v,
+                    log_decay,
+                    beta,
+                    write_expert,
+                    write_gate,
+                    address,
+                    index_proj,
+                    gamma,
+                    ctx.scale,
+                    ctx.index_dim,
+                    ctx.read_topk,
+                    ctx.tie_break_epsilon,
+                    True,
+                    False,
+                    forced_read_expert=ctx.selected_expert,
+                    forced_read_rank=ctx.selected_rank,
+                    forced_read_has_write=ctx.selected_has_write,
+                    return_selected_state=True,
+                )
+                selected_state = recomputed[7]
+                d_q, d_address, d_index_proj, d_gamma, _ = _sparse_readout_partial_backward(
+                    q,
+                    address,
+                    index_proj,
+                    gamma,
+                    ctx.selected_expert,
+                    selected_state,
+                    grad_output,
+                    ctx.scale,
+                    ctx.index_dim,
+                )
+
+        def assign(position: int, gradient: torch.Tensor | None, source: torch.Tensor) -> None:
+            if not source.requires_grad:
+                return
+            if gradient is None:
+                gradient = torch.zeros_like(source)
+            result[position] = gradient.to(dtype=source.dtype)
+
+        assign(0, dstate, state)
+        assign(1, d_q, q)
+        assign(2, dk, k)
+        assign(3, dv, v)
+        assign(4, dlog_decay, log_decay)
+        assign(5, dbeta, beta)
+        assign(7, dwrite_gate, write_gate)
+        assign(8, d_address, address)
+        assign(9, d_index_proj, index_proj)
+        assign(10, d_gamma, gamma)
         return tuple(result)
 
 
@@ -1731,7 +1881,7 @@ def benchmark_exact_projected_state_routing(
     median_seconds = statistics.median(elapsed_ms) / 1000
     return {
         'variant': (
-            'exact_projected_state_routing_transition_first_triton_forward_reference_backward'
+            'exact_projected_state_routing_transition_first_triton_partial_sparse_readout_backward'
             if use_triton_transition
             else 'exact_projected_state_routing_transition_first_pytorch'
         ),
@@ -1748,6 +1898,7 @@ def benchmark_exact_projected_state_routing(
         'backward': int(backward),
         'triton_transition_forward': int(use_triton_transition),
         'triton_formal_backward_gate': 0,
+        'triton_sparse_readout_partial_backward_gate': int(use_triton_transition and backward),
         'transition_first': 1,
         'triton_formal_gate': 0,
         'metadata_backend': 'triton_fixed_capacity' if triton is not None else 'torch_reference',

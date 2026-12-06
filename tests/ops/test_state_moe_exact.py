@@ -15,6 +15,7 @@ from fla.layers.state_moe_exact import ExactProjectedStateRouting
 from fla.ops.state_moe.exact import (
     _build_chunk_write_layout,
     _build_chunk_write_layout_reference,
+    _sparse_readout_partial_backward,
     exact_projected_state_routing,
     exact_projected_state_routing_reference,
 )
@@ -177,6 +178,50 @@ def test_exact_bfloat16_backward_is_finite_without_fp64_state():
         assert torch.isfinite(tensor.grad.float()).all()
 
 
+def test_exact_sparse_readout_partial_backward_matches_reference_adjoint():
+    torch.manual_seed(20261206)
+    batch, length, heads, key_dim, value_dim, experts, read_topk, index_dim = 1, 5, 2, 4, 6, 3, 2
+    q = torch.randn(batch, length, heads, key_dim)
+    address = torch.randn(experts, key_dim)
+    index_proj = torch.randn(key_dim, index_dim)
+    gamma = torch.randn(heads)
+    selected_expert = torch.tensor(
+        [[[0, 2], [1, 2], [2, 0], [0, 1], [1, 2]]], dtype=torch.int32
+    )
+    selected_state = torch.randn(batch, length, read_topk, heads, key_dim, value_dim)
+    grad_output = torch.randn(batch, length, heads, value_dim)
+    scale = key_dim**-0.5
+
+    explicit = _sparse_readout_partial_backward(
+        q, address, index_proj, gamma, selected_expert, selected_state, grad_output, scale, index_dim
+    )
+
+    q_ref = q.detach().clone().requires_grad_()
+    address_ref = address.detach().clone().requires_grad_()
+    index_ref = index_proj.detach().clone().requires_grad_()
+    gamma_ref = gamma.detach().clone().requires_grad_()
+    state_ref = selected_state.detach().clone().requires_grad_()
+    selected_address = address_ref.index_select(0, selected_expert.reshape(-1).long()).reshape(
+        batch, length, read_topk, key_dim
+    )
+    projected_query = torch.einsum('bthk,kj->bthj', q_ref, index_ref)
+    projected_state = state_ref[..., :index_dim]
+    projected_query_state = torch.einsum('bthk,btrhkj->bthrj', q_ref, projected_state)
+    dynamic = torch.einsum('bthj,bthrj->bthr', projected_query, projected_query_state)
+    dynamic = dynamic * gamma_ref.reshape(1, 1, heads, 1)
+    static = torch.einsum('bthk,btrk->bthr', q_ref, selected_address) * scale
+    weights = torch.softmax((static + dynamic).mean(dim=2), dim=-1)
+    values = torch.einsum('bthk,btrhkv->bthrv', q_ref * scale, state_ref)
+    reference_output = (values * weights[:, :, None, :, None]).sum(dim=3)
+    reference_loss = (reference_output * grad_output).sum()
+    reference_grads = torch.autograd.grad(
+        reference_loss, (q_ref, address_ref, index_ref, gamma_ref, state_ref)
+    )
+
+    for actual, expected in zip(explicit, reference_grads):
+        torch.testing.assert_close(actual, expected, rtol=2e-5, atol=2e-6)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason='D2 transition kernel requires H20/CUDA')
 def test_exact_d2_triton_transition_matches_bf16_reference():
     torch.manual_seed(20261205)
@@ -292,6 +337,38 @@ def test_exact_d2_saved_route_backward_is_finite():
     assert torch.isfinite(output.float()).all()
     assert torch.isfinite(final_state).all()
     for tensor in (q, k, v, log_decay, beta, address, index_proj, gamma):
+        assert tensor.grad is not None
+        assert torch.isfinite(tensor.grad.float()).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='D3 sparse-readout partial backward requires H20/CUDA')
+def test_exact_d3_sparse_readout_partial_backward_bf16_h20():
+    torch.manual_seed(20261206)
+    batch, length, heads, key_dim, value_dim, experts, index_dim = 1, 128, 2, 64, 32, 4, 4
+    dtype = torch.bfloat16
+    inputs = (
+        torch.randn(batch, length, heads, key_dim, device='cuda', dtype=dtype, requires_grad=True),
+        torch.randn(batch, length, heads, key_dim, device='cuda', dtype=dtype, requires_grad=True),
+        torch.randn(batch, length, heads, value_dim, device='cuda', dtype=dtype, requires_grad=True),
+        torch.full((batch, length, heads), -0.05, device='cuda', dtype=dtype, requires_grad=True),
+        torch.full((batch, length, heads), 0.2, device='cuda', dtype=dtype, requires_grad=True),
+        torch.randn(experts, key_dim, device='cuda', dtype=dtype, requires_grad=True),
+        torch.randn(key_dim, index_dim, device='cuda', dtype=dtype, requires_grad=True),
+        torch.full((heads,), 0.1, device='cuda', dtype=dtype, requires_grad=True),
+    )
+    output, final_state, _ = exact_projected_state_routing(
+        *inputs,
+        read_topk=2,
+        index_dim=index_dim,
+        chunk_size=64,
+        use_checkpoint=False,
+        return_final_state=True,
+        _use_triton_transition=True,
+    )
+    (output.float().square().mean() + 0.1 * final_state.float().square().mean()).backward()
+    assert torch.isfinite(output.float()).all()
+    assert torch.isfinite(final_state.float()).all()
+    for tensor in inputs:
         assert tensor.grad is not None
         assert torch.isfinite(tensor.grad.float()).all()
 

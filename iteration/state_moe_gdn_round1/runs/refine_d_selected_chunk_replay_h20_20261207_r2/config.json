@@ -1,0 +1,14 @@
+{
+  "run_id": "refine_d_selected_chunk_replay_h20_20261207_r2_994b0334",
+  "job_id": "refine-d-selected-chunk-replay-h20-20261207-994b0334",
+  "source_sha": "994b03345a3383ee11d9351d06017ea657413fe9",
+  "variant": "D bounded selected-state chunk replay current H20 benchmark",
+  "device": "NVIDIA H20",
+  "dtype": "bfloat16",
+  "shape": "H8 K64 V128 E16 T4096 and H2 K64 V128 probes",
+  "warmup": 1,
+  "repeats": 2,
+  "status": "PASS_CURRENT_SOURCE_CHUNK_REPLAY_GATE",
+  "formal_path": "Triton transition-first forward, bounded selected-state replay, explicit compact Triton backward",
+  "raw_results": "iteration/state_moe_gdn_round1/runs/refine_d_selected_chunk_replay_h20_20261207_r2/raw_results.json"
+}

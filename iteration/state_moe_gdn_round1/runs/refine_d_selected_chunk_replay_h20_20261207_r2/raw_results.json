@@ -1,0 +1,199 @@
+{
+  "run_id": "refine_d_selected_chunk_replay_h20_20261207_r2_994b0334",
+  "variant": "D transition-first fixed-route sparse-readout partial backward",
+  "git_code_sha": "994b03345a3383ee11d9351d06017ea657413fe9",
+  "source_file_sha256": "c6096d44653ae5c2dfaa0686175451c44b2e4de1c7eaaa94b29e43163ffd5caf",
+  "device": "NVIDIA H20",
+  "precision": "BF16 I/O with FP32 state and accumulation",
+  "shape": {
+    "heads": 8,
+    "key_dim": 64,
+    "value_dim": 128,
+    "experts": 16,
+    "read_topk": 2,
+    "index_dim": 4
+  },
+  "formal_path": {
+    "forward": "_compact_transition_kernel + _selected_state_kernel",
+    "backward": "fixed selected IDs + explicit sparse-readout VJP",
+    "final_state": "official GDN chunkwise WY/UT backward when d_final is present",
+    "reference_backward": false,
+    "full_state_snapshot": false,
+    "fp64": false
+  },
+  "cases": [
+    {
+      "length": 4096,
+      "chunk_size": 64,
+      "include_final_state_loss": false,
+      "cold": {
+        "seconds": 1.9001820161938667,
+        "tokens_per_second": 2155.582973153507,
+        "loss": 1.2162623534095474e-05,
+        "grads_finite": true,
+        "peak_allocated_bytes": 5001205248,
+        "peak_reserved_bytes": 5062524928,
+        "output_finite": true,
+        "final_state_finite": true
+      },
+      "warmup": [
+        {
+          "seconds": 1.2260905429720879,
+          "tokens_per_second": 3340.6994479144646,
+          "loss": 1.2162623534095474e-05,
+          "grads_finite": true,
+          "peak_allocated_bytes": 5001338368,
+          "peak_reserved_bytes": 5062524928,
+          "output_finite": true,
+          "final_state_finite": true
+        }
+      ],
+      "samples": [
+        {
+          "seconds": 1.2243572808802128,
+          "tokens_per_second": 3345.428711017515,
+          "loss": 1.2162623534095474e-05,
+          "grads_finite": true,
+          "peak_allocated_bytes": 5001338368,
+          "peak_reserved_bytes": 5062524928,
+          "output_finite": true,
+          "final_state_finite": true
+        },
+        {
+          "seconds": 1.2242409437894821,
+          "tokens_per_second": 3345.7466202048045,
+          "loss": 1.2162623534095474e-05,
+          "grads_finite": true,
+          "peak_allocated_bytes": 5001338368,
+          "peak_reserved_bytes": 5062524928,
+          "output_finite": true,
+          "final_state_finite": true
+        }
+      ],
+      "p50_seconds": 1.2242991123348475,
+      "p90_seconds": 1.2243456471711398,
+      "p50_tokens_per_second": 3345.587658058955,
+      "all_finite": true
+    },
+    {
+      "length": 512,
+      "chunk_size": 32,
+      "include_final_state_loss": true,
+      "cold": {
+        "seconds": 0.1859939992427826,
+        "tokens_per_second": 2752.776982507235,
+        "loss": 0.0001628424652153626,
+        "grads_finite": true,
+        "peak_allocated_bytes": 1059001344,
+        "peak_reserved_bytes": 5062524928,
+        "output_finite": true,
+        "final_state_finite": true
+      },
+      "warmup": [
+        {
+          "seconds": 0.16708460822701454,
+          "tokens_per_second": 3064.3157705128397,
+          "loss": 0.0001628424652153626,
+          "grads_finite": true,
+          "peak_allocated_bytes": 1059001344,
+          "peak_reserved_bytes": 5062524928,
+          "output_finite": true,
+          "final_state_finite": true
+        }
+      ],
+      "samples": [
+        {
+          "seconds": 0.16865073889493942,
+          "tokens_per_second": 3035.859809182035,
+          "loss": 0.0001628424652153626,
+          "grads_finite": true,
+          "peak_allocated_bytes": 1059001344,
+          "peak_reserved_bytes": 5062524928,
+          "output_finite": true,
+          "final_state_finite": true
+        },
+        {
+          "seconds": 0.16770429909229279,
+          "tokens_per_second": 3052.992694708624,
+          "loss": 0.0001628424652153626,
+          "grads_finite": true,
+          "peak_allocated_bytes": 1059001344,
+          "peak_reserved_bytes": 5062524928,
+          "output_finite": true,
+          "final_state_finite": true
+        }
+      ],
+      "p50_seconds": 0.1681775189936161,
+      "p90_seconds": 0.16855609491467477,
+      "p50_tokens_per_second": 3044.402147586891,
+      "all_finite": true
+    },
+    {
+      "length": 512,
+      "chunk_size": 64,
+      "include_final_state_loss": true,
+      "cold": {
+        "seconds": 0.15490513294935226,
+        "tokens_per_second": 3305.248769047591,
+        "loss": 0.0001629204925848171,
+        "grads_finite": true,
+        "peak_allocated_bytes": 2775392768,
+        "peak_reserved_bytes": 5062524928,
+        "output_finite": true,
+        "final_state_finite": true
+      },
+      "warmup": [
+        {
+          "seconds": 0.15522168204188347,
+          "tokens_per_second": 3298.5082577693433,
+          "loss": 0.0001629204925848171,
+          "grads_finite": true,
+          "peak_allocated_bytes": 2775392768,
+          "peak_reserved_bytes": 5062524928,
+          "output_finite": true,
+          "final_state_finite": true
+        }
+      ],
+      "samples": [
+        {
+          "seconds": 0.15502256527543068,
+          "tokens_per_second": 3302.7449848370316,
+          "loss": 0.0001629204925848171,
+          "grads_finite": true,
+          "peak_allocated_bytes": 2775392768,
+          "peak_reserved_bytes": 5062524928,
+          "output_finite": true,
+          "final_state_finite": true
+        },
+        {
+          "seconds": 0.15489961951971054,
+          "tokens_per_second": 3305.366414633765,
+          "loss": 0.0001629204925848171,
+          "grads_finite": true,
+          "peak_allocated_bytes": 2775392768,
+          "peak_reserved_bytes": 5062524928,
+          "output_finite": true,
+          "final_state_finite": true
+        }
+      ],
+      "p50_seconds": 0.1549610923975706,
+      "p90_seconds": 0.15501027069985868,
+      "p50_tokens_per_second": 3304.0551797763837,
+      "all_finite": true
+    }
+  ],
+  "tile_invariance": {
+    "output_max_abs": 7.62939453125e-06,
+    "output_rms": 4.252121144077137e-08,
+    "final_state_max_abs": 0.0,
+    "final_state_rms": 0.0,
+    "finite": true
+  },
+  "future_perturbation": {
+    "prefix_output_max_abs": 0.0,
+    "prefix_ids_equal": true,
+    "prefix_weights_max_abs": 0.0,
+    "rank_minus_one": -1,
+    "future_changes_suffix": false
+  }
+}

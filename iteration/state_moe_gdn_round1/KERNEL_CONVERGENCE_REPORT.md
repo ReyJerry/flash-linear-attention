@@ -23,6 +23,12 @@ The existing static write-only entry consumes this shared ABI. Its raw-input
 transition backward is still an explicit bridge and is not a formal training
 pass.
 
+`write_only_core.py` now exposes `fixed_route_write_backward_bridge`, which
+composes the fixed-route sparse-readout VJP with the CPU compact transition
+adjoint through one explicit handoff. CUDA inputs still raise instead of
+silently falling back, and the bridge remains reference-only until the FLA
+WY/UT backward accepts event-state seeds.
+
 ## Current validation state
 
 - Python compilation and whitespace checks are run locally.

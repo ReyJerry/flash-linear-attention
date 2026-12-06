@@ -18,6 +18,11 @@ import torch
 
 from fla.ops.state_moe.sparse_plan import ReadPlan, SequencePlan, WritePlan
 from fla.ops.state_moe.sparse_readout import owner_major_sparse_readout
+from fla.ops.state_moe.transition_adjoint import (
+    TransitionAdjointPlan,
+    TransitionAdjointResult,
+    compact_transition_adjoint_from_readout,
+)
 
 
 def build_state_moe_plans(
@@ -173,4 +178,60 @@ def fixed_route_write_only_bridge(
     )
 
 
-__all__ = ["build_state_moe_plans", "compact_write_transition", "fixed_route_write_only_bridge"]
+def fixed_route_write_backward_bridge(
+    grad_output: torch.Tensor | None,
+    q: torch.Tensor,
+    event_k: torch.Tensor,
+    event_v_new: torch.Tensor,
+    event_g_cumsum: torch.Tensor,
+    chunk_states: torch.Tensor,
+    initial_state: torch.Tensor,
+    read_weight: torch.Tensor,
+    write_plan: WritePlan,
+    read_plan: ReadPlan,
+    raw_event_k: torch.Tensor,
+    raw_event_v: torch.Tensor,
+    raw_event_g: torch.Tensor,
+    raw_event_beta: torch.Tensor,
+    compact_initial: torch.Tensor,
+    *,
+    grad_final_state: torch.Tensor | None = None,
+    scale: float | None = None,
+    plan: TransitionAdjointPlan | None = None,
+) -> tuple[TransitionAdjointResult, tuple[torch.Tensor, ...] | None]:
+    """Compose fixed-route sparse readout VJP with the transition adjoint.
+
+    The current implementation is CPU/FP32 reference-only.  Keeping this
+    bridge beside the write-only forward gives M2/S/B/D one explicit handoff
+    contract while the CUDA/Triton WY/UT backward is developed separately.
+    The function raises on CUDA through ``compact_transition_adjoint`` rather
+    than silently falling back to a reference path.
+    """
+    return compact_transition_adjoint_from_readout(
+        grad_output=grad_output,
+        q=q,
+        event_k=event_k,
+        event_v_new=event_v_new,
+        event_g_cumsum=event_g_cumsum,
+        chunk_states=chunk_states,
+        initial_state=initial_state,
+        read_weight=read_weight,
+        write_plan=write_plan,
+        read_plan=read_plan,
+        raw_event_k=raw_event_k,
+        raw_event_v=raw_event_v,
+        raw_event_g=raw_event_g,
+        raw_event_beta=raw_event_beta,
+        compact_initial=compact_initial,
+        grad_final_state=grad_final_state,
+        scale=scale,
+        plan=plan,
+    )
+
+
+__all__ = [
+    "build_state_moe_plans",
+    "compact_write_transition",
+    "fixed_route_write_only_bridge",
+    "fixed_route_write_backward_bridge",
+]

@@ -1,0 +1,13 @@
+run_id: refine_m1_kernel_convergence_h20_20261206_r1
+variant: M1_strict_write1_read1_varlen
+model_shape: B1_B2_T4096_hidden1024_H8_dk64_dv128_E16
+dtype: bf16_io_fp32_accumulation
+route_semantics: write_top1_equals_read_top1_post_write
+chunk_size: 64
+warmup_steps: 2
+measure_steps: 5
+full_model_warm_measure_steps: 3
+formal_training: false
+optimizer_step: false
+job_id: m1-kernel-convergence-profile-20261206-r1
+test_job_id: m1-kernel-convergence-tests-20261206-r2

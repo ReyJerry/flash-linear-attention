@@ -1,0 +1,137 @@
+{
+  "baseline": {
+    "global_tokens_per_second": 258801.68,
+    "name": "G64 warmed 8xH20",
+    "p50_seconds": 0.506457,
+    "source": "refine_g64_fineweb_warm_entry_20261206_r1/raw_results.json"
+  },
+  "execution": {
+    "nicedata_job_id": "m1-kernel-convergence-profile-20261206-r1",
+    "optimizer_step": false,
+    "test_job_id": "m1-kernel-convergence-tests-20261206-r2"
+  },
+  "formal_training": false,
+  "full_model_profile": {
+    "cold_seconds": 0.2509346678853035,
+    "global_tokens_per_second_single_gpu": 20590.63673545733,
+    "loss_last": 10.542763710021973,
+    "optimizer_included": false,
+    "p50_seconds": 0.19892536848783493,
+    "p90_seconds": 0.2014222487807274,
+    "parameter_count": 374854016,
+    "peak_allocated_gib": 6.2694621086120605,
+    "peak_reserved_gib": 6.375,
+    "samples_seconds": [
+      0.2020464688539505,
+      0.1971757411956787,
+      0.19892536848783493
+    ],
+    "status": "passed"
+  },
+  "hardware": {
+    "cuda_visible_devices": null,
+    "device": "NVIDIA H20",
+    "device_index": 0
+  },
+  "layer_profile": {
+    "p50_seconds": 0.01160120964050293,
+    "p90_seconds": 0.012731942534446716,
+    "parameter_count": 4235408,
+    "peak_allocated_gib": 0.2558879852294922,
+    "peak_reserved_gib": 0.306640625,
+    "samples_seconds": [
+      0.01160120964050293,
+      0.013049900531768799,
+      0.011188335716724396,
+      0.012255005538463593,
+      0.01139405369758606
+    ],
+    "status": "passed",
+    "tokens_per_second": 353066.6307157977
+  },
+  "operator_profiles": {
+    "B1_T4096": {
+      "cold_seconds": 39.636291563510895,
+      "cuda_kernel_event_count": 372,
+      "metadata": {
+        "candidate_rows": 4096,
+        "chunk_size": 64,
+        "cu_seqlens_bytes": 68,
+        "empty_streams": 0,
+        "event_rows": 4096,
+        "inverse_bytes": 16384,
+        "nonempty_streams": 16,
+        "padded_rows": 0,
+        "read_edges": 4096,
+        "sorted_token_bytes": 32768,
+        "write_rows": 4096
+      },
+      "p50_seconds": 0.006284825503826141,
+      "p90_seconds": 0.020201317965984344,
+      "peak_allocated_gib": 0.12199020385742188,
+      "peak_reserved_gib": 0.146484375,
+      "samples_seconds": [
+        0.028471149504184723,
+        0.006272926926612854,
+        0.007796570658683777,
+        0.006215393543243408,
+        0.006284825503826141
+      ],
+      "status": "passed"
+    },
+    "B2_T4096": {
+      "cold_seconds": 0.00773225724697113,
+      "cuda_kernel_event_count": 385,
+      "metadata": {
+        "candidate_rows": 8192,
+        "chunk_size": 64,
+        "cu_seqlens_bytes": 132,
+        "empty_streams": 0,
+        "event_rows": 8192,
+        "inverse_bytes": 32768,
+        "nonempty_streams": 32,
+        "padded_rows": 0,
+        "read_edges": 8192,
+        "sorted_token_bytes": 65536,
+        "write_rows": 8192
+      },
+      "p50_seconds": 0.007636204361915588,
+      "p90_seconds": 0.007769034802913665,
+      "peak_allocated_gib": 0.2439708709716797,
+      "peak_reserved_gib": 0.330078125,
+      "samples_seconds": [
+        0.007832057774066925,
+        0.007603742182254791,
+        0.007636204361915588,
+        0.007619678974151611,
+        0.007674500346183777
+      ],
+      "status": "passed"
+    }
+  },
+  "provenance": {
+    "controller_git_branch": "research/state_moe_gdn_round1",
+    "controller_git_sha": "37c2e3443e076f27593f9b0377ad21557cf7951a",
+    "runtime_source_root": "/workspace/flash-linear-attention",
+    "runtime_source_sha256": {
+      "fla/layers/state_moe_mom.py": "ead7dba0ed52689d5f8041534d10dc337a7c02099efad90ef7962494aca58fed",
+      "fla/ops/state_moe/mom.py": "7eb735fcd997ec3f8f716542d50a9efe2c7daaf47bb0caa3382627ff575faed2",
+      "fla/ops/state_moe/mom_m1.py": "fa7996fce8f418bf2e90ad8d7e662b3fd8873acc57c626fe098fb180cf036193",
+      "iteration/state_moe_gdn_round1/profiling/benchmark_m1_kernel_convergence_h20.py": "38d87eee9740ecc103ba7ea1657cc04cdbb3f7b35f1cc5ec38b6a7655c96fe7e"
+    }
+  },
+  "run_id": "refine_m1_kernel_convergence_h20_20261206_r1",
+  "schema_version": 1,
+  "shape": {
+    "chunk_size": 64,
+    "dtype": "BF16 inputs with official GDN FP32 accumulation",
+    "experts": 16,
+    "heads": 8,
+    "key_dim": 64,
+    "read_topk": 1,
+    "sequence_length": 4096,
+    "value_dim": 128,
+    "write_topk": 1
+  },
+  "status": "passed_operator_layer_full_model_profile"
+}

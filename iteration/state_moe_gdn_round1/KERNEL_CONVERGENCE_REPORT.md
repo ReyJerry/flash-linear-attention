@@ -140,6 +140,10 @@ with CUDA/Triton transition VJP and BF16 production backward still open.
 - CPU transition adjoint and sparse-readout VJP modules are test oracles and
   ABI bridges. They are excluded from production H20 throughput and formal
   training acceptance.
+- The existing `fla/ops/state_moe/recurrent.py` Triton backward was reviewed
+  and remains a decode/correctness prototype. Its reverse loop reconstructs
+  previous State with subtraction and division by decay, so it is rejected as
+  the formal training backward under the current convergence contract.
 
 ## Explicit transition-adjoint backend contract
 

@@ -584,6 +584,8 @@ def _run_exact_chunk(
     tie_break_epsilon: float,
     return_metadata: bool,
     forced_read_expert: torch.Tensor | None = None,
+    forced_read_rank: torch.Tensor | None = None,
+    forced_read_has_write: torch.Tensor | None = None,
     return_selected_state: bool = False,
 ) -> tuple[torch.Tensor, ...]:
     """Run one causal chunk from a boundary state without state inversion."""

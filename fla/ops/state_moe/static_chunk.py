@@ -39,13 +39,11 @@ import torch
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
-from fla.ops.common.chunk_delta_h import chunk_gated_delta_rule_fwd_h
-try:
-    from fla.ops.gated_delta_rule.chunk_fwd_intra import chunk_gated_delta_rule_fwd_intra
-except ModuleNotFoundError:  # pragma: no cover - compatibility with older FLA checkouts
-    from fla.ops.gated_delta_rule.chunk_fwd import chunk_gated_delta_rule_fwd_intra
-from fla.ops.utils.constant import RCP_LN2
-from fla.ops.utils import chunk_local_cumsum, prepare_chunk_indices
+from fla.ops.state_moe.write_only_core import (
+    build_state_moe_plans,
+    compact_write_transition,
+    fixed_route_write_only_bridge,
+)
 
 
 def _validate_inputs(
@@ -489,7 +487,15 @@ def static_state_moe_write_only(
     else:
         state = initial_state.float()
 
-    event_tokens, _, cu_seqlens = _build_static_write_stream(write_idx, int(num_experts))
+    write_plan, read_plan = build_state_moe_plans(
+        write_idx=write_idx,
+        read_idx=read_idx,
+        read_weight=read_weight,
+        num_experts=int(num_experts),
+        chunk_size=chunk_size,
+    )
+    event_tokens = write_plan.sorted_token_ids
+    cu_seqlens = write_plan.stream_offsets
     _, event_k, event_v, event_g, event_beta = _compact_static_writes(
         q, k, v, g, beta, event_tokens
     )
@@ -497,54 +503,25 @@ def static_state_moe_write_only(
         batch * int(num_experts), heads, key_dim, value_dim
     ).contiguous()
 
-    if q.is_cuda:
-        chunk_indices = prepare_chunk_indices(cu_seqlens, chunk_size)
-        event_g_cumsum = chunk_local_cumsum(
-            g=event_g,
-            chunk_size=chunk_size,
-            scale=RCP_LN2,
-            cu_seqlens=cu_seqlens,
-            chunk_indices=chunk_indices,
-            output_dtype=torch.float32,
-            use_gate=False,
-        )
-        w, u, _ = chunk_gated_delta_rule_fwd_intra(
-            k=event_k,
-            v=event_v,
-            g=event_g_cumsum,
-            beta=event_beta,
-            cu_seqlens=cu_seqlens,
-            chunk_indices=chunk_indices,
-            chunk_size=chunk_size,
-        )
-        chunk_states, event_v_new, compact_final = chunk_gated_delta_rule_fwd_h(
-            k=event_k,
-            w=w,
-            u=u,
-            g=event_g_cumsum,
-            initial_state=compact_initial,
-            output_final_state=True,
-            chunk_size=chunk_size,
-            cu_seqlens=cu_seqlens,
-            chunk_indices=chunk_indices,
-        )
-    else:
-        chunk_states, event_v_new, event_g_cumsum, compact_final = _static_write_only_reference(
-            event_k, event_v, event_g, event_beta, compact_initial, cu_seqlens, chunk_size
-        )
+    chunk_states, event_v_new, event_g_cumsum, compact_final = compact_write_transition(
+        event_k=event_k,
+        event_v=event_v,
+        event_g=event_g,
+        event_beta=event_beta,
+        compact_initial=compact_initial,
+        write_plan=write_plan,
+    )
 
-    output = static_state_moe_sparse_readout(
+    output = fixed_route_write_only_bridge(
         q=q,
         event_k=event_k,
-        read_idx=read_idx,
         read_weight=read_weight,
-        event_tokens=event_tokens,
-        cu_seqlens=cu_seqlens,
         chunk_states=chunk_states,
         event_v_new=event_v_new,
         event_g_cumsum=event_g_cumsum,
         initial_state=state,
-        chunk_size=chunk_size,
+        write_plan=write_plan,
+        read_plan=read_plan,
         scale=float(scale),
     )
     final_state = compact_final.reshape(batch, int(num_experts), heads, key_dim, value_dim).permute(

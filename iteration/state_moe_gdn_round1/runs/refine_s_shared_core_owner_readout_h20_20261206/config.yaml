@@ -1,0 +1,10 @@
+run_id: refine_s_shared_core_owner_readout_h20_20261206
+variant: S_shared_write_only_wy_ut_owner_major_sparse_readout
+status: not_run
+reason: H20 execution deferred until the shared-core CPU gate and remote source synchronization complete
+source_sha: pending_shared_core_commit
+hardware: H20
+dtype: BF16 IO with FP32 accumulation and gate/decay
+shape: B1_T4096_H8_dk64_dv128_E16_Kw1_Kr2_chunk64
+formal_backward: sparse-readout analytic VJP only; upstream WY transition bridge remains partial
+benchmark_command: python3 iteration/state_moe_gdn_round1/profiling/benchmark_s_shared_core_owner_readout_h20.py

@@ -1,0 +1,8 @@
+{
+  "run_id": "refine_s_shared_core_owner_readout_h20_20261206",
+  "status": "not_run",
+  "reason": "H20 benchmark intentionally held until CPU and source-synchronization gates complete",
+  "source_sha": "pending_shared_core_commit",
+  "hardware": "H20",
+  "metrics": null
+}

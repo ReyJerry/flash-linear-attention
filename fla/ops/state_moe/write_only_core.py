@@ -1,0 +1,176 @@
+# Copyright (c) 2026, State MoE GDN Round 1 contributors
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Shared compact write transition and fixed-route sparse-readout bridge.
+
+The transition owns only real write events.  Read events are represented by
+``ReadPlan`` and are consumed after the official FLA WY/UT intermediates have
+been produced.  Upstream gradients through the official exported transition
+are intentionally named as a bridge until the corresponding FLA adjoint is
+connected to this ABI.
+"""
+
+from __future__ import annotations
+
+import torch
+
+from fla.ops.state_moe.sparse_plan import ReadPlan, SequencePlan, WritePlan
+from fla.ops.state_moe.sparse_readout import owner_major_sparse_readout
+
+
+def build_state_moe_plans(
+    write_idx: torch.Tensor,
+    read_idx: torch.Tensor,
+    read_weight: torch.Tensor,
+    *,
+    num_experts: int,
+    chunk_size: int = 64,
+    sequence: SequencePlan | None = None,
+) -> tuple[WritePlan, ReadPlan]:
+    """Build the stable compact write and owner-major read plans once per route."""
+    write_plan = WritePlan.build(write_idx, num_experts, chunk_size, sequence)
+    read_plan = ReadPlan.build(read_idx, read_weight, write_idx, write_plan)
+    return write_plan, read_plan
+
+
+def compact_write_transition(
+    event_k: torch.Tensor,
+    event_v: torch.Tensor,
+    event_g: torch.Tensor,
+    event_beta: torch.Tensor,
+    compact_initial: torch.Tensor,
+    write_plan: WritePlan,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Run the official FLA write-only WY/UT transition.
+
+    Inputs use compact event order.  The returned tensors are
+    ``(chunk_entry_state, event_v_new, cumulative_log2_decay, final_state)``.
+    The CPU path is an independent recurrence oracle.  The CUDA path reuses
+    FLA's intra-chunk WY and chunk-state kernels, with no read rows in the
+    solve.
+    """
+    if event_k.ndim != 4 or event_v.ndim != 4:
+        raise ValueError("event_k/event_v must have a leading singleton batch dimension")
+    if event_g.ndim != 3 or event_beta.ndim != 3:
+        raise ValueError("event_g/event_beta must have a leading singleton batch dimension")
+    if compact_initial.ndim == 4:
+        compact_initial = compact_initial.unsqueeze(0)
+    if compact_initial.ndim != 5:
+        raise ValueError("compact_initial must have shape [1, Nstream, H, K, V]")
+    cu_seqlens = write_plan.stream_offsets
+    if event_k.shape[1] != write_plan.num_events:
+        raise ValueError("event tensors are not in WritePlan compact order")
+
+    if event_k.is_cuda:
+        from fla.ops.common.chunk_delta_h import chunk_gated_delta_rule_fwd_h
+        try:
+            from fla.ops.gated_delta_rule.chunk_fwd_intra import chunk_gated_delta_rule_fwd_intra
+        except ModuleNotFoundError:  # pragma: no cover - compatibility path
+            from fla.ops.gated_delta_rule.chunk_fwd import chunk_gated_delta_rule_fwd_intra
+        from fla.ops.utils import chunk_local_cumsum, prepare_chunk_indices
+        from fla.ops.utils.constant import RCP_LN2
+
+        chunk_indices = prepare_chunk_indices(cu_seqlens, write_plan.chunk_size)
+        event_g_cumsum = chunk_local_cumsum(
+            g=event_g,
+            chunk_size=write_plan.chunk_size,
+            scale=RCP_LN2,
+            cu_seqlens=cu_seqlens,
+            chunk_indices=chunk_indices,
+            output_dtype=torch.float32,
+            use_gate=False,
+        )
+        w, u, _ = chunk_gated_delta_rule_fwd_intra(
+            k=event_k,
+            v=event_v,
+            g=event_g_cumsum,
+            beta=event_beta,
+            cu_seqlens=cu_seqlens,
+            chunk_indices=chunk_indices,
+            chunk_size=write_plan.chunk_size,
+        )
+        chunk_states, event_v_new, final_state = chunk_gated_delta_rule_fwd_h(
+            k=event_k,
+            w=w,
+            u=u,
+            g=event_g_cumsum,
+            initial_state=compact_initial,
+            output_final_state=True,
+            chunk_size=write_plan.chunk_size,
+            cu_seqlens=cu_seqlens,
+            chunk_indices=chunk_indices,
+        )
+        return chunk_states, event_v_new, event_g_cumsum, final_state
+
+    # The independent CPU recurrence is kept here rather than calling the S
+    # reference operator, so plan/readout tests do not share the same core.
+    event_g_cumsum = torch.empty_like(event_g, dtype=torch.float32)
+    event_v_new = torch.empty_like(event_v)
+    chunk_states: list[torch.Tensor] = []
+    finals: list[torch.Tensor] = []
+    ln2 = torch.tensor(2.0, device=event_g.device, dtype=torch.float32).log()
+    for stream in range(write_plan.num_streams):
+        start = int(write_plan.stream_offsets[stream].item())
+        end = int(write_plan.stream_offsets[stream + 1].item())
+        state = compact_initial[0, stream].float()
+        for chunk_start in range(start, end, write_plan.chunk_size):
+            chunk_end = min(chunk_start + write_plan.chunk_size, end)
+            chunk_states.append(state.to(event_k.dtype))
+            cumulative = torch.zeros(state.shape[0], device=event_k.device, dtype=torch.float32)
+            for event in range(chunk_start, chunk_end):
+                cumulative = cumulative + event_g[0, event].float() / ln2
+                event_g_cumsum[0, event] = cumulative
+                key = event_k[0, event].float()
+                value = event_v[0, event].float()
+                state = state * event_g[0, event].float().exp()[:, None, None]
+                correction = torch.einsum("hk,hkv->hv", key, state)
+                residual = event_beta[0, event].float()[:, None] * (value - correction)
+                event_v_new[0, event] = residual.to(event_v_new.dtype)
+                state = state + key[:, :, None] * residual[:, None, :]
+        finals.append(state)
+    if chunk_states:
+        chunk_states_tensor = torch.stack(chunk_states, dim=0).unsqueeze(0)
+    else:
+        chunk_states_tensor = torch.empty(
+            1, 0, compact_initial.shape[2], compact_initial.shape[3], compact_initial.shape[4],
+            device=event_k.device, dtype=event_k.dtype,
+        )
+    final_state = torch.stack(finals, dim=0).unsqueeze(0)
+    return chunk_states_tensor, event_v_new, event_g_cumsum, final_state
+
+
+def fixed_route_write_only_bridge(
+    q: torch.Tensor,
+    event_k: torch.Tensor,
+    event_v_new: torch.Tensor,
+    event_g_cumsum: torch.Tensor,
+    chunk_states: torch.Tensor,
+    initial_state: torch.Tensor,
+    read_weight: torch.Tensor,
+    write_plan: WritePlan,
+    read_plan: ReadPlan,
+    scale: float | None = None,
+) -> torch.Tensor:
+    """Sparse readout bridge for already-produced write-only intermediates.
+
+    The sparse readout has an analytic fixed-route VJP.  The upstream mapping
+    from raw K/V/g/beta through FLA's WY/UT intermediates remains a separately
+    named bridge until its shared transition adjoint is connected.
+    """
+    return owner_major_sparse_readout(
+        q=q,
+        event_k=event_k,
+        event_v_new=event_v_new,
+        event_g_cumsum=event_g_cumsum,
+        chunk_states=chunk_states,
+        initial_state=initial_state,
+        read_weight=read_weight,
+        write_plan=write_plan,
+        read_plan=read_plan,
+        scale=scale,
+    )
+
+
+__all__ = ["build_state_moe_plans", "compact_write_transition", "fixed_route_write_only_bridge"]

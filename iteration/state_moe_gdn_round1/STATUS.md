@@ -11,10 +11,12 @@
 - Historical `ROUND1_REPORT.md`: retained as prior-round evidence
 - Current acceptance: `iteration/state_moe_gdn_round1/REFINEMENT_ACCEPTANCE.csv`
 - Current report: `iteration/state_moe_gdn_round1/REFINEMENT_REPORT.md`
+- Kernel convergence report: `iteration/state_moe_gdn_round1/KERNEL_CONVERGENCE_REPORT.md`
+- Reference port map: `iteration/state_moe_gdn_round1/REFERENCE_PORT_MAP.md`
 
 ## Guidance and code state
 
-The five required guidance files were read in full and their SHA-256 values are recorded in `docs/REFINEMENT_GUIDANCE_SHA256SUMS.txt`. The branch was clean at `60b4f7d6` at the start of this refinement review. New M, B, and D changes are recorded as separate refinement evidence and have not been used to relabel historical checkpoints.
+The current Goal and seven technical guidance files were read in full and their SHA-256 values are recorded in `docs/REFINEMENT_GUIDANCE_SHA256SUMS.txt`. The branch was clean at `60b4f7d6` at the start of this refinement review. New M1, M2, B, D, G, and shared-kernel changes are recorded as separate convergence evidence and have not been used to relabel historical checkpoints.
 
 ## Candidate status
 
@@ -23,6 +25,7 @@ The five required guidance files were read in full and their SHA-256 values are 
 - S: historical aligned 250M evidence exists, but 12/24 layers have `E_eff < 2` and 9/24 have `p_max >= .90`. Softmax_top1 FineWeb smoke is about 0.53 G64 warm throughput. S is reopened and not selected.
 - B: the optimized index-only scan now guards empty expert streams, removes the event-by-boundary nested loop, and bounds work by the longest compact stream. Normalized H20 correctness is max abs `1.27e-7`, warm operator P50 improved `16.74x`, and an 8-GPU 24-layer T4096 BF16 stack completed five DDP steps without illegal memory at `6.67s/step` and `6.926 GiB`. This closes the known stack-safety failure. The full 340M FineWeb harness, fused backward, route health, and common G64 e2e ratio remain open.
 - D: D2 transition-forward H20 evidence exists. The selected-state rank=-1 causal regression now passes on H20 after the mask patch. The custom backward now fixes saved selected IDs and the actual fused/compact backward gate remains pending.
+- Kernel convergence: source-backed SSE, SDM, PHBA, and FLA reading is recorded in `REFERENCE_PORT_MAP.md`. M1 has a strict varlen operator/layer profile. S has a shared-plan/readout bridge under integration, and B has a write-first boundary-index prototype under integration. Both remain partial until H20 correctness, raw profiling, and production backward evidence are integrated.
 
 ## Latest refinements
 

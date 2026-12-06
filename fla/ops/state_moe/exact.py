@@ -2002,7 +2002,9 @@ def exact_projected_state_routing_fixed_route(
         scale=scale,
         backend=backend,
     )
-    final_state = final_compact[0].reshape(batch, experts, heads, key_dim, value_dim).permute(
+    if final_compact.ndim == 5 and final_compact.shape[0] == 1:
+        final_compact = final_compact[0]
+    final_state = final_compact.reshape(batch, experts, heads, key_dim, value_dim).permute(
         0, 2, 1, 3, 4
     ).contiguous()
     return output, final_state, write_plan, read_plan

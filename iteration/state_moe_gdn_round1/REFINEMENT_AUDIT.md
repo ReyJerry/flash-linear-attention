@@ -15,7 +15,7 @@ This audit records the current evidence against the active Refinement Goal. It d
 | S route calibration | `softmax_top1` source, route-only and real-shape layer smokes | PARTIAL | Trained route-health evidence, collapse repair, e2e profile and aligned training |
 | B checkpoint gradients | Public caller and no-grad branch fixed, isolated H20 equivalence passed | PASS_ISOLATED | Full production path and low-dimensional scan backward |
 | B index-only scan | CPU exact, normalized H20 correctness max abs 1.27e-7, optimized warm scan 16.74x, and 24-layer T4096 DDP stack safety | PASS_OPERATOR_AND_STACK_SAFETY | Fused/production backward, full 340M harness, route health and e2e remain open |
-| B performance | Optimized compact write scan warm P50 0.742ms vs 12.415ms old; full-model warmed profile P50 23.166s and 5,657.89 tok/s | FAIL_E2E_0.0219_G64 | B is far below the >=0.90 target. Continue algorithmic efficiency work before aligned training |
+| B performance | Chunkwise backward full-model P50 6.617s, P90 7.427s, 19,808.52 tok/s, 0.0766 G64 | FAIL_E2E_0.0766_G64 | B remains below the >=0.90 target. Continue algorithmic efficiency and route/quality work |
 | D rank=-1 causality | H20 Triton causal audit passed with zero fallback calls | PASS | None for this gate |
 | D forward/backward route consistency | Selected IDs are saved and fixed in reference recompute. H20 pytest passed | PASS_REFERENCE_RECOMPUTE | Fused compact backward |
 | D formal backward | D2 forward plus saved-route reference recompute and a one-test official final-state adjoint partial | BLOCKED/PARTIAL | Sparse readout adjoint, full fused Triton backward, and T4096 production profile |

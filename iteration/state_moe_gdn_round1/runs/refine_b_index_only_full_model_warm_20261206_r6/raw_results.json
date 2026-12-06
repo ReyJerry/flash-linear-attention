@@ -1,0 +1,124 @@
+{
+  "schema_version": 1,
+  "run_id": "refine_b_index_only_full_model_warm_20261206_r6",
+  "job_id": "refine-b-index-only-full-model-warm-20261206-r6",
+  "variant": "B_boundary_index_only_full_model_warm_chunkwise_backward",
+  "status": "passed_short_warmed_full_model",
+  "formal_training_started": false,
+  "hardware": "8x NVIDIA H20",
+  "model": {
+    "parameters": 374687936,
+    "hidden_size": 1024,
+    "num_hidden_layers": 24,
+    "num_heads": 8,
+    "head_dim": 64,
+    "value_head_dim": 128,
+    "dtype": "bfloat16",
+    "index_only_scan": true,
+    "write_gate_mode": "softmax_top1",
+    "num_experts": 16,
+    "read_topk": 2,
+    "index_dim": 4,
+    "refresh_interval": 64,
+    "kernel_tile_size": 64
+  },
+  "data": {
+    "dataset": "FineWeb-Edu sample 100BT",
+    "parquet": "000_00000.parquet",
+    "tokenizer": "TinyLlama_v1.1",
+    "pretokenized_sequences_per_rank": 44,
+    "pretokenized_tokens_per_rank": 180224
+  },
+  "training_contract": {
+    "context_length": 4096,
+    "micro_batch_size_per_rank": 1,
+    "gradient_accumulation_steps": 4,
+    "global_batch_tokens": 131072,
+    "optimizer": "AdamW(fused=True)",
+    "lr": 0.0003,
+    "betas": [
+      0.9,
+      0.95
+    ],
+    "weight_decay": 0.1,
+    "formal_training": true,
+    "long_training": false
+  },
+  "topology": {
+    "world_size": 8,
+    "distributed_backend": "nccl",
+    "ddp_find_unused_parameters": false,
+    "ddp_static_graph": false
+  },
+  "loss": {
+    "all_steps": [
+      10.55308723449707,
+      9.977872848510742,
+      9.414894104003906,
+      9.472776412963867,
+      8.966225624084473,
+      8.762062072753906,
+      8.015363693237305,
+      7.940621376037598,
+      7.724161624908447,
+      7.625884056091309,
+      7.419692516326904
+    ],
+    "finite": true,
+    "cold_step": 10.55308723449707,
+    "last_step": 7.419692516326904
+  },
+  "timing": {
+    "cold_step_seconds": 7.498782277107239,
+    "warmup_steps_excluded": 3,
+    "steady_state_steps": 7,
+    "steady_state_step_seconds": [
+      5.48008069396019,
+      5.529100187122822,
+      6.135269373655319,
+      7.081516429781914,
+      6.6169518157839775,
+      7.390943884849548,
+      7.48176846653223
+    ],
+    "steady_state_p50_seconds": 6.6169518157839775,
+    "steady_state_p90_seconds": 7.427273717522621,
+    "steady_state_global_tokens_per_second": 19808.51661747677,
+    "steady_state_global_tokens_per_second_samples": [
+      23917.895979973353,
+      23705.846442295333,
+      21363.6911466055,
+      18509.029993740558,
+      19808.51661747677,
+      17734.135455781252,
+      17518.85274000618
+    ],
+    "accepted_throughput_result": true,
+    "interpretation": "cold/JIT excluded from steady-state; chunkwise official-GDN backward enabled"
+  },
+  "memory": {
+    "peak_allocated_gib_max_rank": 12.36162805557251,
+    "peak_reserved_gib_max_rank": 12.7109375
+  },
+  "comparison": {
+    "previous_b_warm_global_tokens_per_second": 5657.8897003938555,
+    "speedup_vs_previous_b": 3.501,
+    "g64_warm_global_tokens_per_second": 258801.684147036,
+    "ratio_vs_g64": 0.076555,
+    "ratio_scope": "same 8x H20, 4K, global batch, BF16 warmed full-model schema",
+    "acceptance_target_ratio": 0.9
+  },
+  "provenance": {
+    "controller_git_sha": "e594fdec",
+    "controller_git_branch": "research/state_moe_gdn_round1",
+    "benchmark_script_sha256_remote": "bf46e2c79dbe5c6351e94a39903b8bad7fa2b4de6d0302ff91b2cab25ceaac64",
+    "runtime_source_root": "/workspace/flash-linear-attention",
+    "boundary_index_only_source_sha256": "ad333d262a3caeec3b12373ab3014428232dd95292ed324514a6df2b5ebda1e6"
+  },
+  "remaining_gates": [
+    "algorithmic efficiency optimization toward >=0.90 G64",
+    "route health",
+    "aligned validation",
+    "longer quality validation"
+  ]
+}

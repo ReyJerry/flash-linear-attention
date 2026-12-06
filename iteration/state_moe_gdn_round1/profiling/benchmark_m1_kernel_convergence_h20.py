@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import gc
 import hashlib
 import json
@@ -15,8 +16,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 import torch
+import torch.distributed as dist
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.nn.parallel import DistributedDataParallel
+from torch.optim import AdamW
 
 from fla.layers.state_moe_mom import StateMoEMoM
 from fla.modules import GatedMLP
@@ -57,6 +61,19 @@ def clear_cuda() -> None:
     gc.collect()
     torch.cuda.synchronize()
     torch.cuda.empty_cache()
+
+
+def initialize_distributed() -> tuple[int, int, int, bool]:
+    world_size = int(os.environ.get("WORLD_SIZE", "1"))
+    rank = int(os.environ.get("RANK", "0"))
+    local_rank = int(os.environ.get("LOCAL_RANK", "0"))
+    if not torch.cuda.is_available():
+        raise RuntimeError("M1 H20 benchmark requires CUDA")
+    torch.cuda.set_device(local_rank)
+    distributed = world_size > 1
+    if distributed:
+        dist.init_process_group(backend="nccl")
+    return rank, world_size, local_rank, distributed
 
 
 def route_inputs(batch: int, length: int, device: torch.device) -> tuple[torch.Tensor, ...]:
@@ -200,6 +217,58 @@ class M1Backbone(nn.Module):
         return self.lm_head(self.final_norm(x))
 
 
+def load_fineweb_batches(
+    *,
+    parquet_path: Path,
+    tokenizer_root: Path,
+    row_start: int,
+    sequence_count: int,
+    seq_len: int,
+    batch_size: int,
+    device: torch.device,
+) -> tuple[list[torch.Tensor], dict[str, Any]]:
+    """Materialize the same deterministic FineWeb contract used by G64."""
+    import pyarrow.parquet as pq
+    from transformers import AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(tokenizer_root, local_files_only=True)
+    parquet = pq.ParquetFile(parquet_path)
+    required_tokens = sequence_count * batch_size * seq_len
+    token_stream: list[int] = []
+    rows_seen = 0
+    rows_used = 0
+    for record_batch in parquet.iter_batches(columns=["text"], batch_size=32, use_threads=False):
+        for text in record_batch.column("text").to_pylist():
+            if rows_seen < row_start:
+                rows_seen += 1
+                continue
+            token_stream.extend(
+                tokenizer(text or "", add_special_tokens=False, return_attention_mask=False)["input_ids"]
+            )
+            rows_seen += 1
+            rows_used += 1
+            if len(token_stream) >= required_tokens:
+                break
+        if len(token_stream) >= required_tokens:
+            break
+    if len(token_stream) < required_tokens:
+        raise RuntimeError(
+            f"FineWeb shard did not provide enough tokens: need {required_tokens}, got {len(token_stream)}"
+        )
+    flat = torch.tensor(token_stream[:required_tokens], dtype=torch.long)
+    batches = flat.reshape(sequence_count, batch_size, seq_len).to(device=device, non_blocking=False)
+    return batches.unbind(0), {
+        "dataset": "FineWeb-Edu sample 100BT",
+        "parquet": str(parquet_path),
+        "parquet_rows_total": parquet.metadata.num_rows,
+        "parquet_row_start": row_start,
+        "parquet_rows_used": rows_used,
+        "tokenizer_root": str(tokenizer_root),
+        "tokenizer_vocab_size": tokenizer.vocab_size,
+        "pretokenized_tokens_per_rank": required_tokens,
+    }
+
+
 def time_layer(device: torch.device, length: int, warmup_steps: int, measure_steps: int) -> dict[str, Any]:
     layer = StateMoEMoM(
         hidden_size=1024,
@@ -289,17 +358,296 @@ def time_full_model(device: torch.device, length: int, warmup_steps: int, measur
     }
 
 
+def _optimizer_step(
+    model: nn.Module,
+    optimizer: AdamW,
+    batches: list[torch.Tensor],
+    first_batch: int,
+    grad_accumulation_steps: int,
+    distributed: bool,
+    *,
+    layer_mode: bool,
+) -> float:
+    optimizer.zero_grad(set_to_none=True)
+    last_loss = torch.zeros((), device=batches[0].device)
+    for micro_idx in range(grad_accumulation_steps):
+        sync_context = (
+            model.no_sync()
+            if distributed and micro_idx + 1 < grad_accumulation_steps
+            else contextlib.nullcontext()
+        )
+        with sync_context:
+            batch = batches[first_batch + micro_idx]
+            with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+                if layer_mode:
+                    output, _, _ = model(batch)
+                    loss = output.float().square().mean()
+                else:
+                    logits = model(batch)
+                    loss = F.cross_entropy(
+                        logits[:, :-1].float().reshape(-1, logits.shape[-1]),
+                        batch[:, 1:].reshape(-1),
+                    )
+            loss = loss / grad_accumulation_steps
+            if not torch.isfinite(loss):
+                raise FloatingPointError(f"non-finite M1 loss: {loss.detach().item()}")
+            loss.backward()
+            last_loss = loss.detach() * grad_accumulation_steps
+    optimizer.step()
+    return float(last_loss.item())
+
+
+def _profile_ddp_training(
+    model: nn.Module,
+    batches: list[torch.Tensor],
+    *,
+    rank: int,
+    world_size: int,
+    distributed: bool,
+    warmup_steps: int,
+    measure_steps: int,
+    grad_accumulation_steps: int,
+    layer_mode: bool,
+) -> dict[str, Any]:
+    parameter_count = sum(parameter.numel() for parameter in model.parameters())
+    wrapped = DistributedDataParallel(
+        model,
+        device_ids=[torch.cuda.current_device()],
+        output_device=torch.cuda.current_device(),
+        find_unused_parameters=False,
+    ) if distributed else model
+    optimizer = AdamW(wrapped.parameters(), lr=3e-4, betas=(0.9, 0.95), weight_decay=0.1, fused=True)
+
+    clear_cuda()
+    if distributed:
+        dist.barrier()
+    start = time.perf_counter()
+    loss_values = [_optimizer_step(
+        wrapped,
+        optimizer,
+        batches,
+        0,
+        grad_accumulation_steps,
+        distributed,
+        layer_mode=layer_mode,
+    )]
+    torch.cuda.synchronize()
+    cold_seconds = time.perf_counter() - start
+
+    cursor = grad_accumulation_steps
+    warmup_times: list[float] = []
+    for _ in range(warmup_steps):
+        start = time.perf_counter()
+        loss_values.append(_optimizer_step(
+            wrapped,
+            optimizer,
+            batches,
+            cursor,
+            grad_accumulation_steps,
+            distributed,
+            layer_mode=layer_mode,
+        ))
+        torch.cuda.synchronize()
+        warmup_times.append(time.perf_counter() - start)
+        cursor += grad_accumulation_steps
+
+    if distributed:
+        dist.barrier()
+    samples: list[float] = []
+    for _ in range(measure_steps):
+        torch.cuda.reset_peak_memory_stats()
+        start = time.perf_counter()
+        loss_values.append(_optimizer_step(
+            wrapped,
+            optimizer,
+            batches,
+            cursor,
+            grad_accumulation_steps,
+            distributed,
+            layer_mode=layer_mode,
+        ))
+        torch.cuda.synchronize()
+        samples.append(time.perf_counter() - start)
+        cursor += grad_accumulation_steps
+
+    peak_allocated = torch.tensor(torch.cuda.max_memory_allocated(), dtype=torch.float64, device=batches[0].device)
+    peak_reserved = torch.tensor(torch.cuda.max_memory_reserved(), dtype=torch.float64, device=batches[0].device)
+    if distributed:
+        dist.all_reduce(peak_allocated, op=dist.ReduceOp.MAX)
+        dist.all_reduce(peak_reserved, op=dist.ReduceOp.MAX)
+    p50 = percentile(samples, 0.5)
+    global_tokens = world_size * batches[0].shape[0] * batches[0].shape[1] * grad_accumulation_steps
+    return {
+        "status": "passed" if rank == 0 else "worker",
+        "cold_seconds": cold_seconds if rank == 0 else None,
+        "cold_includes_first_use_jit_and_optimizer_state": True,
+        "warmup_seconds": warmup_times if rank == 0 else [],
+        "samples_seconds": samples if rank == 0 else [],
+        "p50_seconds": p50 if rank == 0 else None,
+        "p90_seconds": percentile(samples, 0.9) if rank == 0 else None,
+        "global_tokens_per_second": global_tokens / p50 if rank == 0 else None,
+        "global_tokens_per_second_samples": [global_tokens / value for value in samples] if rank == 0 else [],
+        "peak_allocated_gib_max_rank": float(peak_allocated.item() / 2**30),
+        "peak_reserved_gib_max_rank": float(peak_reserved.item() / 2**30),
+        "loss_last": loss_values[-1] if rank == 0 else None,
+        "optimizer_included": True,
+        "global_batch_tokens": global_tokens,
+        "parameter_count": parameter_count,
+    }
+
+
+def run_aligned_8gpu(args: argparse.Namespace) -> None:
+    rank, world_size, local_rank, distributed = initialize_distributed()
+    if world_size != 8:
+        raise ValueError(f"M1 aligned benchmark requires exactly 8 ranks, got WORLD_SIZE={world_size}")
+    device = torch.device("cuda", local_rank)
+    torch.manual_seed(args.seed)
+    torch.cuda.manual_seed_all(args.seed)
+    total_optimizer_steps = 1 + args.warmup_steps + args.measure_steps
+    sequences_per_rank = total_optimizer_steps * args.grad_accumulation_steps * args.batch_size_per_rank
+    batches, data_meta = load_fineweb_batches(
+        parquet_path=Path(args.data_root) / args.parquet,
+        tokenizer_root=Path(args.tokenizer_root),
+        row_start=rank * 128,
+        sequence_count=sequences_per_rank,
+        seq_len=args.seq_len,
+        batch_size=args.batch_size_per_rank,
+        device=device,
+    )
+    hidden_batches = [
+        torch.randn(args.batch_size_per_rank, args.seq_len, 1024, device=device, dtype=torch.bfloat16)
+        for _ in range(sequences_per_rank)
+    ]
+    layer = StateMoEMoM(
+        hidden_size=1024,
+        head_dim=64,
+        num_heads=8,
+        num_experts=16,
+        read_topk=1,
+        use_gate=True,
+        use_short_conv=True,
+        conv_size=4,
+        chunk_size=64,
+        route_mode="m1_strict",
+    ).to(device=device, dtype=torch.bfloat16).train()
+    layer_profile = _profile_ddp_training(
+        layer,
+        hidden_batches,
+        rank=rank,
+        world_size=world_size,
+        distributed=distributed,
+        warmup_steps=args.warmup_steps,
+        measure_steps=args.measure_steps,
+        grad_accumulation_steps=args.grad_accumulation_steps,
+        layer_mode=True,
+    )
+    full_model = M1Backbone().to(device=device, dtype=torch.bfloat16).train()
+    full_model_profile = _profile_ddp_training(
+        full_model,
+        list(batches),
+        rank=rank,
+        world_size=world_size,
+        distributed=distributed,
+        warmup_steps=args.warmup_steps,
+        measure_steps=args.measure_steps,
+        grad_accumulation_steps=args.grad_accumulation_steps,
+        layer_mode=False,
+    )
+    if rank == 0:
+        source_files = [
+            "fla/layers/state_moe_mom.py",
+            "fla/ops/state_moe/mom.py",
+            "fla/ops/state_moe/mom_m1.py",
+            "iteration/state_moe_gdn_round1/profiling/benchmark_m1_kernel_convergence_h20.py",
+        ]
+        record = {
+            "schema_version": 2,
+            "run_id": f"refine_m1_aligned_8gpu_h20_{git_value(args.runtime_source_root, 'rev-parse', '--short', 'HEAD')}",
+            "variant": "M1 strict 8xH20 aligned layer and full-model training profile",
+            "status": "passed_aligned_8gpu_layer_full_model_profile",
+            "formal_training": False,
+            "hardware": {
+                "device": torch.cuda.get_device_name(device),
+                "world_size": world_size,
+                "local_rank": local_rank,
+                "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
+                "distributed_backend": "nccl",
+            },
+            "shape": {
+                "dtype": "BF16 model and inputs with official GDN FP32 accumulation",
+                "hidden_size": 1024,
+                "sequence_length": args.seq_len,
+                "heads": 8,
+                "key_dim": 64,
+                "value_dim": 128,
+                "experts": 16,
+                "write_topk": 1,
+                "read_topk": 1,
+                "chunk_size": 64,
+            },
+            "training_contract": {
+                "micro_batch_size_per_rank": args.batch_size_per_rank,
+                "gradient_accumulation_steps": args.grad_accumulation_steps,
+                "global_batch_tokens": world_size * args.batch_size_per_rank * args.seq_len * args.grad_accumulation_steps,
+                "optimizer": "AdamW(fused=True)",
+                "lr": 3e-4,
+                "betas": [0.9, 0.95],
+                "weight_decay": 0.1,
+                "seed": args.seed,
+            },
+            "baseline": {
+                "name": "G64 warmed 8xH20",
+                "p50_seconds": G64_P50_SECONDS,
+                "global_tokens_per_second": G64_GLOBAL_TOKENS_PER_SECOND,
+                "source": "refine_g64_fineweb_warm_entry_20261206_r1/raw_results.json",
+            },
+            "data": data_meta,
+            "layer_profile": layer_profile,
+            "full_model_profile": full_model_profile,
+            "provenance": {
+                "source_sha": args.source_sha or git_value(args.runtime_source_root, "rev-parse", "HEAD"),
+                "controller_git_sha": git_value(args.runtime_source_root, "rev-parse", "HEAD"),
+                "controller_git_branch": git_value(args.runtime_source_root, "rev-parse", "--abbrev-ref", "HEAD"),
+                "runtime_source_root": str(args.runtime_source_root),
+                "runtime_source_sha256": {
+                    relative: sha256_file(args.runtime_source_root / relative)
+                    for relative in source_files
+                },
+            },
+        }
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        print(json.dumps({"run_id": record["run_id"], "status": record["status"], "output": str(args.output)}))
+    dist.destroy_process_group()
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", choices=("single", "aligned_8gpu"), default="single")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--runtime-source-root", type=Path, default=Path("."))
-    parser.add_argument("--warmup-steps", type=int, default=2)
-    parser.add_argument("--measure-steps", type=int, default=5)
+    parser.add_argument("--source-sha", default=None, help="commit containing the uploaded runtime source")
+    parser.add_argument("--data-root", default="/mnt/cephfs/akseli/fineweb-edu/sample/100BT")
+    parser.add_argument("--parquet", default="000_00000.parquet")
+    parser.add_argument("--tokenizer-root", default="/mnt/cephfs/akseli/tokenizer/TinyLlama_v1.1")
+    parser.add_argument("--batch-size-per-rank", type=int, default=1)
+    parser.add_argument("--seq-len", type=int, default=4096)
+    parser.add_argument("--grad-accumulation-steps", type=int, default=4)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--warmup-steps", type=int, default=3)
+    parser.add_argument("--measure-steps", type=int, default=7)
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
+    if args.mode == "aligned_8gpu":
+        if args.seq_len != 4096 or args.batch_size_per_rank != 1 or args.grad_accumulation_steps != 4:
+            raise ValueError("aligned_8gpu is fixed at seq_len=4096, batch_size_per_rank=1, grad_accumulation_steps=4")
+        if args.warmup_steps < 1 or args.measure_steps < 2:
+            raise ValueError("aligned_8gpu requires at least one warmup step and two measured steps")
+        run_aligned_8gpu(args)
+        return
     if not torch.cuda.is_available():
         raise RuntimeError("H20 benchmark requires CUDA")
     torch.manual_seed(20261206)

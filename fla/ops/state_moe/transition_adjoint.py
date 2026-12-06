@@ -386,10 +386,14 @@ def _compact_transition_adjoint_triton(
         chunk_size=write_plan.chunk_size,
         chunk_indices=chunk_indices,
     )
+    # FLA's WY backward emits the decay cotangent in the natural-log gate
+    # convention used by the public GDN API.  The sparse readout cotangent is
+    # with respect to the stored cumulative log2 gate, so convert only that
+    # external term before reversing the raw per-event prefix.
     dg, _, _ = chunk_gate_cumsum_bwd(
-        dg=dg + d_g_external.unsqueeze(0).to(dtype=dg.dtype),
+        dg=dg + d_g_external.unsqueeze(0).to(dtype=dg.dtype) * RCP_LN2,
         g=event_g_b,
-        scale=RCP_LN2,
+        scale=1.0,
         cu_seqlens=cu_seqlens,
         chunk_indices=chunk_indices,
         chunk_size=write_plan.chunk_size,

@@ -11,6 +11,7 @@ from fla.ops.state_moe.transition_adjoint import (
     compact_transition_adjoint_from_readout,
     triton_transition_adjoint_shape_gate,
 )
+from fla.ops.state_moe.sparse_readout import selected_state_vjp
 
 
 def _manual_write_plan(write_idx: torch.Tensor, experts: int, chunk_size: int) -> WritePlan:
@@ -196,6 +197,71 @@ def _case(seed: int = 20261206):
 def _errors(actual, expected):
     delta = actual.float() - expected.float()
     return float(delta.abs().max()), float(delta.square().mean().sqrt())
+
+
+def test_selected_state_vjp_matches_fixed_route_state_reference():
+    write_plan, read_plan, event_k, event_u, event_g, event_beta, initial, q, initial_public, _ = _case(seed=20261220)
+    _, event_g_cumsum, chunk_states, _, _ = _direct_transition(
+        event_k.detach(), event_u.detach(), event_g.detach(), event_beta.detach(), initial.detach(), write_plan
+    )
+    d_selected = torch.randn(
+        read_plan.batch,
+        read_plan.length,
+        read_plan.topk,
+        q.shape[2],
+        event_k.shape[-1],
+        event_u.shape[-1],
+    )
+
+    k_ref = event_k.detach().clone().requires_grad_()
+    u_ref = event_u.detach().clone().requires_grad_()
+    g_ref = event_g_cumsum.detach().clone().requires_grad_()
+    chunk_ref = chunk_states.detach().clone().requires_grad_()
+    initial_ref = initial_public.detach().clone().requires_grad_()
+    selected_states = []
+    for batch_id in range(read_plan.batch):
+        row = []
+        for time in range(read_plan.length):
+            slots = []
+            for slot in range(read_plan.topk):
+                edge = (batch_id * read_plan.length + time) * read_plan.topk + slot
+                event = int(read_plan.event_ids[edge])
+                expert = int(read_plan.experts[edge])
+                if event < 0:
+                    state = initial_ref[batch_id, :, expert]
+                else:
+                    owner = int(read_plan.owner_chunk[edge])
+                    local = int(read_plan.owner_local_rank[edge])
+                    start = int(write_plan.chunk_offsets[owner])
+                    end_g = g_ref[event]
+                    state = chunk_ref[owner] * torch.exp2(end_g)[:, None, None]
+                    for current in range(start, start + local + 1):
+                        decay = torch.exp2(end_g - g_ref[current])
+                        state = state + decay[:, None, None] * k_ref[current, :, :, None] * u_ref[current, :, None, :]
+                slots.append(state)
+            row.append(torch.stack(slots, dim=0))
+        selected_states.append(torch.stack(row, dim=0))
+    selected_states = torch.stack(selected_states, dim=0)
+    (selected_states * d_selected).sum().backward()
+    expected = (k_ref.grad, u_ref.grad, g_ref.grad, chunk_ref.grad, initial_ref.grad)
+
+    actual = selected_state_vjp(
+        d_selected,
+        q.detach(),
+        event_k.detach(),
+        event_u.detach(),
+        event_g_cumsum.detach(),
+        chunk_states.detach(),
+        initial_public.detach(),
+        write_plan,
+        read_plan,
+    )
+    for candidate, reference in zip((actual[1], actual[2], actual[3], actual[4], actual[5]), expected):
+        max_error, rms_error = _errors(candidate, reference)
+        assert max_error < 3e-5
+        assert rms_error < 5e-6
+    assert torch.count_nonzero(actual[0]) == 0
+    assert torch.count_nonzero(actual[6]) == 0
 
 
 def test_write_plan_builder_handles_batch_expert_chunk_geometry():

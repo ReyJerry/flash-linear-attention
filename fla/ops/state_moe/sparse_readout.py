@@ -430,6 +430,109 @@ def sparse_readout_vjp(
     )
 
 
+def selected_state_vjp(
+    d_selected_state: torch.Tensor,
+    q: torch.Tensor,
+    event_k: torch.Tensor,
+    event_v_new: torch.Tensor,
+    event_g_cumsum: torch.Tensor,
+    chunk_states: torch.Tensor,
+    initial_state: torch.Tensor,
+    write_plan: WritePlan,
+    read_plan: ReadPlan,
+) -> tuple[torch.Tensor, ...]:
+    """CPU/reference VJP for fixed-route selected-state cotangents.
+
+    ``d_selected_state`` has shape ``[B, T, Kr, H, K, V]`` and follows the
+    original query/slot order of ``ReadPlan``.  The returned tuple uses the
+    same ABI as :func:`sparse_readout_vjp`.
+
+    The implementation consumes owner-major tasks from ``ReadPlan`` and only
+    walks the selected compact write prefix for each edge.  It does not build
+    a state history or rerun route selection.  CUDA inputs are rejected until
+    the owner-major reduction is lowered to Triton.
+    """
+    tensors = (d_selected_state, q, event_k, event_v_new, event_g_cumsum, chunk_states, initial_state)
+    if any(tensor.is_cuda for tensor in tensors):
+        raise NotImplementedError("selected_state_vjp is currently a CPU/reference backend")
+
+    event_k_in, event_v_in, event_g_in, chunk_states_in = _validate_readout_inputs(
+        q,
+        event_k,
+        event_v_new,
+        event_g_cumsum,
+        chunk_states,
+        initial_state,
+        read_plan.read_weight,
+        write_plan,
+        read_plan,
+    )
+    batch, length, heads, key_dim = q.shape
+    value_dim = event_v_in.shape[-1]
+    expected = (batch, length, read_plan.topk, heads, key_dim, value_dim)
+    if tuple(d_selected_state.shape) != expected:
+        raise ValueError(f"d_selected_state has shape {tuple(d_selected_state.shape)}, expected {expected}")
+
+    dq = torch.zeros_like(q, dtype=torch.float32)
+    devent_k = torch.zeros_like(event_k_in, dtype=torch.float32)
+    devent_v = torch.zeros_like(event_v_in, dtype=torch.float32)
+    devent_g = torch.zeros_like(event_g_in, dtype=torch.float32)
+    dchunk = torch.zeros_like(chunk_states_in, dtype=torch.float32)
+    dinitial = torch.zeros_like(initial_state, dtype=torch.float32)
+    dread = torch.zeros_like(read_plan.read_weight, dtype=torch.float32)
+
+    d_selected_flat = d_selected_state.reshape(batch * length * read_plan.topk, heads, key_dim, value_dim).float()
+    task_edges = read_plan.task_edge_ids.to(torch.long)
+    d_tasks = d_selected_flat.index_select(0, task_edges)
+    task_batch = read_plan.task_query_batch.to(torch.long)
+    task_expert = read_plan.task_experts.to(torch.long)
+    task_chunk = read_plan.task_owner_chunk.to(torch.long)
+    task_local = read_plan.task_owner_local_rank.to(torch.long)
+    task_event = read_plan.task_event_ids.to(torch.long)
+    log2 = math.log(2.0)
+
+    for task in range(read_plan.num_tasks):
+        d_state = d_tasks[task]
+        batch_id = int(task_batch[task])
+        expert = int(task_expert[task])
+        chunk_id = int(task_chunk[task])
+        if chunk_id < 0:
+            dinitial[batch_id, :, expert] += d_state
+            continue
+
+        local = int(task_local[task])
+        end_event = int(task_event[task])
+        start_event = int(write_plan.chunk_offsets[chunk_id])
+        end_g = event_g_in[end_event].float()
+        end_decay = torch.exp2(end_g)
+        dchunk[chunk_id] += end_decay[:, None, None] * d_state
+
+        boundary_dot = (d_state * chunk_states_in[chunk_id].float()).sum(dim=(1, 2))
+        devent_g[end_event] += log2 * end_decay * boundary_dot
+        for offset in range(local + 1):
+            event_id = start_event + offset
+            gate = torch.exp2(end_g - event_g_in[event_id].float())
+            key = event_k_in[event_id].float()
+            value = event_v_in[event_id].float()
+            d_value = torch.einsum("hkv,hk->hv", d_state, key)
+            d_key = torch.einsum("hkv,hv->hk", d_state, value)
+            local_dot = (d_state * key[:, :, None] * value[:, None, :]).sum(dim=(1, 2))
+            devent_v[event_id] += gate[:, None] * d_value
+            devent_k[event_id] += gate[:, None] * d_key
+            devent_g[event_id] -= log2 * gate * local_dot
+            devent_g[end_event] += log2 * gate * local_dot
+
+    return (
+        dq.to(q.dtype),
+        devent_k.to(event_k_in.dtype),
+        devent_v.to(event_v_in.dtype),
+        devent_g.to(event_g_in.dtype),
+        dchunk.to(chunk_states_in.dtype),
+        dinitial.to(initial_state.dtype),
+        dread.to(read_plan.read_weight.dtype),
+    )
+
+
 class _SparseReadoutFunction(torch.autograd.Function):
     @staticmethod
     def forward(ctx, q, event_k, event_v_new, event_g_cumsum, chunk_states, initial_state, read_weight, write_plan, read_plan, scale):
@@ -484,4 +587,4 @@ def owner_major_sparse_readout(
     )
 
 
-__all__ = ["owner_major_sparse_readout", "sparse_readout_vjp"]
+__all__ = ["owner_major_sparse_readout", "sparse_readout_vjp", "selected_state_vjp"]

@@ -153,6 +153,37 @@ def _probe_existing_sparse_readout_gate(helpers):
     return {"status": "passed"}
 
 
+def _probe_write_plan_builder_gate():
+    from fla.ops.state_moe.sparse_plan import WritePlan
+
+    write_idx = torch.tensor(
+        [[0, 0, 1, 0, 3, 1, 0], [2, 2, 2, 2, 2, 2, 2]],
+        dtype=torch.int32,
+    )
+    try:
+        write_plan = WritePlan.build(write_idx, num_experts=4, chunk_size=3)
+    except Exception as exc:  # noqa: BLE001 - preserve an environment/source gate failure
+        return {
+            "status": "failed",
+            "input_shape": list(write_idx.shape),
+            "num_experts": 4,
+            "chunk_size": 3,
+            "error_type": type(exc).__name__,
+            "error": str(exc),
+        }
+    return {
+        "status": "passed",
+        "input_shape": list(write_idx.shape),
+        "num_experts": 4,
+        "chunk_size": 3,
+        "num_events": int(write_plan.num_events),
+        "num_chunks": int(write_plan.num_chunks),
+        "stream_counts": write_plan.stream_counts.tolist(),
+        "chunk_offsets": write_plan.chunk_offsets.tolist(),
+        "historical_error": "stream_offsets length streams+1 was used as a streams-sized grid",
+    }
+
+
 def main() -> None:
     helpers = _load_cpu_modules()
     write_plan, read_plan, event_k, event_v, event_g, event_beta, initial, q, _, _ = helpers._case()
@@ -192,6 +223,7 @@ def main() -> None:
         },
         "cases": results,
         "existing_sparse_readout_integration": _probe_existing_sparse_readout_gate(helpers),
+        "write_plan_builder_integration": _probe_write_plan_builder_gate(),
         "bridge_readiness": {
             "status": "cpu_fp32_reference",
             "transition_raw_dK_dV_dG_dBeta_dInitial": "implemented_and_checked",

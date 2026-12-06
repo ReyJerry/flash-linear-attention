@@ -149,6 +149,7 @@ def time_operator(
             "sorted_token_bytes": int(plan["sorted_token_ids"].numel() * plan["sorted_token_ids"].element_size()),
             "chunk_size": 64,
             "padded_rows": 0,
+            "metadata_backend": plan["metadata_backend"],
         },
     }
 

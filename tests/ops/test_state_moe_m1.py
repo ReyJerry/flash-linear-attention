@@ -24,6 +24,7 @@ def test_m1_write_plan_is_stable_int32_and_lossless_for_empty_streams():
     assert int(plan['stream_counts'][4]) == 0
     assert int(plan['stream_counts'][5]) == 0
     assert plan['write_rows'] == write_idx.numel()
+    assert plan['metadata_backend'] == 'torch_stable_sort'
 
 
 def test_m1_rejects_read_routes_that_are_not_strict_write_routes():

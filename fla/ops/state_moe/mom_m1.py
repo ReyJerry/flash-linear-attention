@@ -6,8 +6,35 @@ from __future__ import annotations
 
 import torch
 
+try:
+    import triton
+    import triton.language as tl
+except ModuleNotFoundError:  # pragma: no cover - CPU-only environments
+    triton = None
+    tl = None
+
 from fla.ops.gated_delta_rule import chunk_gated_delta_rule
 from fla.ops.state_moe.mom import _validate_inputs
+
+
+if triton is not None:
+
+    @triton.jit
+    def _m1_write_keys_kernel(
+        sort_keys,
+        write_idx,
+        total_tokens,
+        sequence_length,
+        num_experts,
+        BLOCK_SIZE: tl.constexpr,
+    ):
+        token_id = tl.program_id(0) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+        valid = token_id < total_tokens
+        batch_id = token_id // sequence_length
+        local_token = token_id - batch_id * sequence_length
+        expert = tl.load(write_idx + token_id, mask=valid, other=0).to(tl.int64)
+        stream = batch_id * num_experts + expert
+        tl.store(sort_keys + token_id, stream * sequence_length + local_token, mask=valid)
 
 
 def build_m1_write_plan(write_idx: torch.Tensor, num_experts: int) -> dict[str, torch.Tensor | int]:
@@ -19,9 +46,22 @@ def build_m1_write_plan(write_idx: torch.Tensor, num_experts: int) -> dict[str, 
     total_tokens = batch * length
     token_ids = torch.arange(total_tokens, device=device, dtype=torch.long)
     batch_ids = token_ids // length
-    local_tokens = token_ids.remainder(length)
     stream_ids = batch_ids * num_experts + write_idx.reshape(-1).long()
-    sort_keys = stream_ids * length + local_tokens
+    if write_idx.is_cuda and triton is not None:
+        sort_keys = torch.empty(total_tokens, device=device, dtype=torch.int64)
+        _m1_write_keys_kernel[(triton.cdiv(total_tokens, 256),)](
+            sort_keys,
+            write_idx.reshape(-1),
+            total_tokens,
+            length,
+            num_experts,
+            BLOCK_SIZE=256,
+        )
+        metadata_backend = "triton_write_key_kernel"
+    else:
+        local_tokens = token_ids.remainder(length)
+        sort_keys = stream_ids * length + local_tokens
+        metadata_backend = "torch_stable_sort"
     sorted_keys, sorted_token_ids = torch.sort(sort_keys, stable=True)
     sorted_stream_ids = sorted_keys.div(length, rounding_mode="floor")
     stream_counts = torch.bincount(stream_ids, minlength=batch * num_experts).to(torch.int32)
@@ -36,6 +76,7 @@ def build_m1_write_plan(write_idx: torch.Tensor, num_experts: int) -> dict[str, 
         "cu_seqlens": cu_seqlens,
         "write_rows": total_tokens,
         "nonempty_streams": int((stream_counts > 0).sum().item()),
+        "metadata_backend": metadata_backend,
     }
 
 

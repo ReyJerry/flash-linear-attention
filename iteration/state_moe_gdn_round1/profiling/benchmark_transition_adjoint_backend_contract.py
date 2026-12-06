@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Record the explicit transition-adjoint backend contract.
 
-This is a CPU-only contract gate.  It proves that the CPU reference remains
-callable and that a requested Triton backend fails explicitly after admission,
-without silently executing the reference path.  It does not claim a CUDA
-kernel result.
+This is a CPU-only contract gate. It proves that the CPU reference remains
+callable and that a CPU request for the Triton backend fails at the device
+gate, without silently executing the reference path. The production CUDA
+source path is recorded separately and remains pending H20 execution.
 """
 
 from __future__ import annotations
@@ -42,6 +42,7 @@ def main() -> None:
     compile_files = [
         REPO / "fla" / "ops" / "state_moe" / "transition_adjoint.py",
         REPO / "fla" / "ops" / "state_moe" / "write_only_core.py",
+        REPO / "fla" / "ops" / "common" / "chunk_delta_h.py",
         REPO / "tests" / "ops" / "test_state_moe_transition_adjoint.py",
     ]
     compile_run = subprocess.run(
@@ -77,7 +78,7 @@ def main() -> None:
         )
     except TransitionAdjointBackendError as exc:
         triton_request = {
-            "status": "explicit_blocker",
+            "status": "explicit_cpu_shape_gate_blocker",
             "error_type": type(exc).__name__,
             "error": str(exc),
         }
@@ -105,9 +106,17 @@ def main() -> None:
         "triton_shape_gate": status.as_dict(),
         "triton_request": triton_request,
         "cuda_available": bool(torch.cuda.is_available()),
-        "formal_status": "PARTIAL_EXPLICIT_BACKEND_NO_PRODUCTION_TRITON_KERNEL",
+        "formal_status": "SOURCE_CONNECTED_PENDING_H20_BF16_GATE",
+        "production_path_source_audit": {
+            "status": "source_connected_unverified_h20",
+            "chunk_state_seed": "dht_chunks is consumed by official bwd_dhu reverse scan",
+            "event_u_seed": "d_event_v_new is injected before official bwd_dhu",
+            "event_gate_seed": "d_event_g_cumsum is added before official reverse prefix",
+            "direct_event_key_seed": "d_event_k is added after official WY/UT dk",
+            "h20_execution": "not_run_local_cuda_unavailable",
+        },
         "blockers": [
-            "FLA WY/UT compact transition VJP kernel is not connected",
+            "current-source H20 BF16 correctness and performance gate is pending",
             "NiceData H20 gate was not retried in this CPU-only contract run",
         ],
     }

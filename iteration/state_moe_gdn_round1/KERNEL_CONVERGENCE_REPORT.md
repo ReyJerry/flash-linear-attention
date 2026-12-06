@@ -19,20 +19,20 @@ decay, chunk-entry state, initial state, and read weights. The readout does not
 insert read events into WY/UT. `write_only_core.py` calls the official FLA
 write-only WY/UT forward on CUDA and an independent CPU recurrence oracle.
 
-The existing static write-only entry consumes this shared ABI. Its raw-input
-transition backward is still an explicit bridge and is not a formal training
-pass.
+The existing static write-only entry consumes this shared ABI. Its CPU raw-input
+transition backward remains an explicit oracle, while the source now contains
+an explicit BF16 FLA WY/UT CUDA adapter. The adapter remains pending current-
+source H20 correctness and performance gates.
 
-`write_only_core.py` now exposes `fixed_route_write_backward_bridge`, which
-composes the fixed-route sparse-readout VJP with the CPU compact transition
-adjoint through one explicit handoff. CUDA inputs still raise instead of
-silently falling back, and the bridge remains reference-only until the FLA
-WY/UT backward accepts event-state seeds.
+`write_only_core.py` exposes `fixed_route_write_backward_bridge`, which
+composes the fixed-route sparse-readout VJP with either the CPU compact
+transition oracle or the explicit FLA WY/UT CUDA adapter. Unsupported CUDA
+shapes raise instead of silently falling back.
 
 The transition backend contract now exposes explicit `cpu_reference` and
-`triton` admission paths. A Triton request reports a machine-readable shape
-status and raises `TransitionAdjointBackendError` while the WY/UT VJP kernel is
-absent. The CPU contract raw record is
+`triton` paths. A Triton request reports a machine-readable shape status and
+dispatches only admitted CUDA shapes to the FLA WY/UT adapter. The CPU contract
+raw record is
 `runs/refine_transition_adjoint_backend_contract_20261206/raw_results.json`.
 
 ## Current validation state
@@ -120,16 +120,17 @@ The D H20 convergence attempts are preserved in
 Pod loaded an older mixed FLA tree and one run used pre-fix D code, so no
 current-source D H20 timing or backward result is accepted from those jobs.
 
-The shared core now also contains `transition_adjoint.py`, an independent
+The shared core also contains `transition_adjoint.py`, an independent
 CPU/FP32 reverse recurrence that consumes sparse readout `dU/dH/dG` and final
 State cotangents and returns raw compact `dK/dV/dG/dBeta` plus initial-State
 gradients. The source and test cover dY, dFinal, combined cotangents, empty
-experts, nondivisible chunks, multi-head and rank=-1. CUDA/Triton execution
-and the gate-parameterization chain remain unimplemented. Its execution raw
-record is `runs/refine_shared_transition_adjoint_cpu_20261206/raw_results.json`.
-The sparse-readout to transition-adjoint CPU integration gate now passes after
-the shared readout shape fix. This remains a CPU/FP32 reference milestone,
-with CUDA/Triton transition VJP and BF16 production backward still open.
+experts, nondivisible chunks, multi-head and rank=-1. The source-connected
+CUDA path uses official `chunk_gated_delta_rule_fwd_intra`, `fwd_h`,
+`bwd_dhu`, `bwd_wy_dqkg`, and `chunk_gate_cumsum_bwd`, with an explicit
+per-chunk `dht_chunks` seed extension. Its execution raw record is
+`runs/refine_shared_transition_adjoint_cpu_20261206/raw_results.json`. The
+CPU integration gate passes, while H20 BF16 correctness, gradient parity, and
+performance remain open.
 
 ## Formal path audit
 
@@ -141,9 +142,9 @@ with CUDA/Triton transition VJP and BF16 production backward still open.
 - D transition-first requests reject unsupported Triton shapes instead of
   entering the Python reference recurrence. The independent reference entry
   remains explicit through its separate flag.
-- CPU transition adjoint and sparse-readout VJP modules are test oracles and
-  ABI bridges. They are excluded from production H20 throughput and formal
-  training acceptance.
+- CPU transition adjoint and sparse-readout VJP modules remain test oracles
+  and ABI bridges. The source-connected CUDA adapter is excluded from formal
+  training acceptance until its current-source H20 gate passes.
 - The existing `fla/ops/state_moe/recurrent.py` Triton backward was reviewed
   and remains a decode/correctness prototype. Its reverse loop reconstructs
   previous State with subtraction and division by decay, so it is rejected as
@@ -151,16 +152,18 @@ with CUDA/Triton transition VJP and BF16 production backward still open.
 
 ## Explicit transition-adjoint backend contract
 
-`transition_adjoint.py` now exposes an explicit `backend` argument with
+`transition_adjoint.py` exposes an explicit `backend` argument with
 `"cpu_reference"` and `"triton"` values. The default remains the independent
 CPU/FP32 oracle for compatibility. The Triton request path performs a strict
 admission check for CUDA, BF16 event/state I/O, H2/H8, `dk=64`, `dv=128`, and
-compact chunk sizes 32/64, then raises `TransitionAdjointBackendError` while
-the FLA WY/UT VJP kernel is not connected. CUDA callers therefore cannot
-silently execute the CPU reference.
+compact chunk sizes 32/64, then uses the FLA WY/UT adapter. The adapter seeds
+the official `dhu` reverse scan with compact `d_event_v_new`, final-state
+cotangents, and per-chunk `d_chunk_state`, and adds direct event-key and
+cumulative-gate cotangents at their corresponding output stages. CUDA callers
+therefore cannot silently execute the CPU reference.
 
 The contract gate and `py_compile` evidence are in
 `runs/refine_transition_adjoint_backend_contract_20261206/raw_results.json`.
-The CPU reference remains passing, while the formal status is
-`PARTIAL_EXPLICIT_BACKEND_NO_PRODUCTION_TRITON_KERNEL`. This is an ABI and
-shape-gate milestone, not BF16 production-backward acceptance.
+The CPU reference remains passing. The current formal status is
+`SOURCE_CONNECTED_PENDING_H20_BF16_GATE`. This is a source and ABI milestone,
+not BF16 production-backward acceptance.

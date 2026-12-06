@@ -18,6 +18,7 @@ from fla.ops.state_moe.exact import (
     _sparse_readout_partial_backward,
     build_exact_shared_plans,
     exact_projected_state_routing,
+    exact_projected_state_routing_fixed_route,
     exact_projected_state_routing_reference,
 )
 
@@ -49,6 +50,43 @@ def test_exact_shared_plan_mapping_checks_selected_rank():
         selected_rank=selected_rank,
     )
     assert torch.equal(checked.latest_rank.reshape_as(selected_rank), selected_rank)
+
+
+def test_exact_fixed_route_shared_autograd_cpu_entry():
+    torch.manual_seed(741)
+    batch, length, heads, key_dim, value_dim, experts, read_topk = 2, 7, 2, 4, 6, 3, 2
+    q = torch.randn(batch, length, heads, key_dim, requires_grad=True)
+    k = torch.randn_like(q, requires_grad=True)
+    v = torch.randn(batch, length, heads, value_dim, requires_grad=True)
+    log_decay = torch.full((batch, length, heads), -0.05, requires_grad=True)
+    beta = torch.full((batch, length, heads), 0.2, requires_grad=True)
+    write_expert = torch.tensor([[0, 1, 0, 1, 0, 2, 0], [2, 2, 1, 0, 1, 0, 2]], dtype=torch.int32)
+    read_expert = torch.tensor(
+        [
+            [[0, 1], [1, 2], [0, 2], [1, 0], [2, 0], [0, 2], [1, 2]],
+            [[2, 1], [2, 0], [1, 0], [0, 1], [1, 2], [0, 2], [2, 1]],
+        ],
+        dtype=torch.int32,
+    )
+    read_weight = torch.full((batch, length, read_topk), 0.5, requires_grad=True)
+    write_gate = torch.full((batch, length), 0.8, requires_grad=True)
+    output, final_state, _, _ = exact_projected_state_routing_fixed_route(
+        q,
+        k,
+        v,
+        log_decay,
+        beta,
+        write_expert,
+        read_expert,
+        read_weight,
+        write_gate=write_gate,
+        chunk_size=4,
+        backend="cpu_reference",
+    )
+    (output.float().square().mean() + final_state.float().square().mean()).backward()
+    for tensor in (q, k, v, log_decay, beta, read_weight, write_gate):
+        assert tensor.grad is not None
+        assert torch.isfinite(tensor.grad).all()
 
 
 def _inputs(dtype: torch.dtype = torch.float32, requires_grad: bool = True):

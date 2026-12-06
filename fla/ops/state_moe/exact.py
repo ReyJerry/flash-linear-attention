@@ -34,6 +34,7 @@ import torch
 import torch.nn.functional as F
 
 from fla.ops.state_moe.sparse_plan import ReadPlan, WritePlan
+from fla.ops.state_moe.write_only_core import fixed_route_write_readout
 
 try:
     import triton
@@ -1898,6 +1899,113 @@ def exact_projected_state_routing(
     return output, final_state, metadata
 
 
+def exact_projected_state_routing_fixed_route(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_decay: torch.Tensor,
+    beta: torch.Tensor,
+    write_expert: torch.Tensor,
+    read_expert: torch.Tensor,
+    read_weight: torch.Tensor,
+    *,
+    write_gate: torch.Tensor | None = None,
+    initial_state: torch.Tensor | None = None,
+    chunk_size: int = 64,
+    scale: float | None = None,
+    backend: str = "triton",
+) -> tuple[torch.Tensor, torch.Tensor, WritePlan, ReadPlan]:
+    """Run exact projected-state data through the shared fixed-route ABI.
+
+    This entry point consumes route IDs produced by exact routing and owns the
+    official compact write/read transition.  It is useful for validating the
+    production transition independently from route-score selection while the
+    dynamic projected-state route is being connected to the same intermediates.
+    """
+
+    if q.ndim != 4 or k.shape != q.shape:
+        raise ValueError("q and k must have the same shape [B,T,H,K]")
+    if v.ndim != 4 or v.shape[:3] != q.shape[:3]:
+        raise ValueError("v must have shape [B,T,H,V]")
+    batch, length, heads, key_dim = q.shape
+    value_dim = v.shape[-1]
+    if log_decay.shape != (batch, length, heads) or beta.shape != log_decay.shape:
+        raise ValueError("log_decay and beta must have shape [B,T,H]")
+    if write_expert.shape != (batch, length):
+        raise ValueError("write_expert must have shape [B,T]")
+    if read_expert.ndim != 3 or read_expert.shape[:2] != (batch, length):
+        raise ValueError("read_expert must have shape [B,T,Kr]")
+    if read_weight.shape != read_expert.shape:
+        raise ValueError("read_weight must match read_expert")
+    max_route_expert = max(
+        int(write_expert.max().item()) if write_expert.numel() else -1,
+        int(read_expert.max().item()) if read_expert.numel() else -1,
+    )
+    experts = max_route_expert + 1
+    if experts < 1:
+        raise ValueError("read_expert must contain at least one expert")
+    if write_gate is None:
+        write_gate = torch.ones_like(log_decay[..., 0])
+    if write_gate.shape != (batch, length):
+        raise ValueError("write_gate must have shape [B,T]")
+    if scale is None:
+        scale = key_dim ** -0.5
+
+    write_plan, read_plan = build_exact_shared_plans(
+        write_expert.to(torch.int32),
+        read_expert.to(torch.int32),
+        read_weight,
+        num_experts=experts,
+        chunk_size=chunk_size,
+    )
+    sorted_tokens = write_plan.sorted_token_ids.to(torch.long)
+    flat_k = k.reshape(batch * length, heads, key_dim)
+    flat_v = v.reshape(batch * length, heads, value_dim)
+    flat_g = log_decay.reshape(batch * length, heads)
+    flat_beta = beta.reshape(batch * length, heads)
+    flat_gate = write_gate.reshape(batch * length)
+    raw_event_k = flat_k.index_select(0, sorted_tokens).unsqueeze(0)
+    raw_event_v = flat_v.index_select(0, sorted_tokens).unsqueeze(0)
+    raw_event_g = flat_g.index_select(0, sorted_tokens).unsqueeze(0)
+    raw_event_beta = flat_beta.index_select(0, sorted_tokens).unsqueeze(0)
+    raw_event_gate = flat_gate.index_select(0, sorted_tokens)
+
+    if backend == "triton":
+        raw_event_k = raw_event_k.to(torch.bfloat16)
+        raw_event_v = raw_event_v.to(torch.bfloat16)
+    if initial_state is None:
+        initial_state = torch.zeros(
+            batch,
+            heads,
+            experts,
+            key_dim,
+            value_dim,
+            device=q.device,
+            dtype=torch.float32 if backend == "triton" else q.dtype,
+        )
+    compact_initial = initial_state.permute(0, 2, 1, 3, 4).reshape(
+        1, batch * experts, heads, key_dim, value_dim
+    ).contiguous()
+    output, final_compact = fixed_route_write_readout(
+        q,
+        raw_event_k,
+        raw_event_v,
+        raw_event_g,
+        raw_event_beta,
+        compact_initial,
+        read_weight,
+        write_plan,
+        read_plan,
+        raw_event_gate=raw_event_gate,
+        scale=scale,
+        backend=backend,
+    )
+    final_state = final_compact[0].reshape(batch, experts, heads, key_dim, value_dim).permute(
+        0, 2, 1, 3, 4
+    ).contiguous()
+    return output, final_state, write_plan, read_plan
+
+
 def exact_projected_state_routing_reference(*args: Any, **kwargs: Any):
     """Reference entry point without checkpointing or chunk-size dependence."""
 
@@ -2066,5 +2174,6 @@ __all__ = [
     'build_exact_shared_plans',
     'benchmark_exact_projected_state_routing',
     'exact_projected_state_routing',
+    'exact_projected_state_routing_fixed_route',
     'exact_projected_state_routing_reference',
 ]

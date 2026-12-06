@@ -23,7 +23,8 @@ from typing import Any
 import torch
 
 
-RUNTIME_SOURCE_ROOT = Path(os.environ.get("FLA_RUNTIME_SOURCE_ROOT", "/workspace/flash-linear-attention"))
+DEFAULT_SOURCE_ROOT = Path(__file__).resolve().parents[3]
+RUNTIME_SOURCE_ROOT = Path(os.environ.get("FLA_RUNTIME_SOURCE_ROOT", DEFAULT_SOURCE_ROOT))
 if str(RUNTIME_SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(RUNTIME_SOURCE_ROOT))
 

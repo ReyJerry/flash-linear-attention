@@ -1,0 +1,10 @@
+{
+  "run_id": "refine_d_exact_layer_h20_20261207_attempt_1",
+  "job_id": "refine-d-exact-layer-h20-20261207-6f48d7d1",
+  "source_sha": "6f48d7d1e72bd2779aff7988db02faa690cca8f1",
+  "status": "FAILED_BEFORE_GPU_EXECUTION",
+  "failure": "ModuleNotFoundError: No module named 'fla.layers.state_moe_exact'",
+  "cause": "The runner imported the package before applying its command-line runtime-source-root argument.",
+  "recovery": "Use the script directory as the default repository root and submit a fresh job.",
+  "log_path": "/data/codex-nicedata-jobs/refine-d-exact-layer-h20-20261207-6f48d7d1/task-0000.log"
+}

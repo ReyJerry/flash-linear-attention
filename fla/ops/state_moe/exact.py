@@ -1152,7 +1152,7 @@ def _official_compact_final_state_backward(
         dims=(1,),
     )
     d_beta_eff = dcompact_beta
-    dcompact_beta = d_beta_eff * compact_gate
+    dcompact_beta = d_beta_eff * compact_gate[..., None]
     dcompact_gate = (d_beta_eff * compact_beta).sum(dim=2)
     dcompact_k = dcompact_k.reshape(batch, experts, length, heads, key_dim)
     dcompact_v = dcompact_v.reshape(batch, experts, length, heads, value_dim)

@@ -5,7 +5,10 @@ from __future__ import annotations
 import torch
 
 from fla.ops.state_moe.sparse_plan import ReadPlan, SequencePlan, WorkspacePlan, WritePlan
-from fla.ops.state_moe.transition_adjoint import compact_transition_adjoint
+from fla.ops.state_moe.transition_adjoint import (
+    compact_transition_adjoint,
+    compact_transition_adjoint_from_readout,
+)
 
 
 def _manual_write_plan(write_idx: torch.Tensor, experts: int, chunk_size: int) -> WritePlan:
@@ -265,3 +268,72 @@ def test_compact_transition_adjoint_matches_dy_dfinal_and_combined_reference():
             assert max_error < 3e-5
             assert rms_error < 5e-6
         assert (read_plan.event_ids < 0).any()
+
+
+def test_compact_transition_adjoint_from_readout_small_shape_integration():
+    """Exercise the production sparse-readout VJP before the transition bridge."""
+    write_plan, read_plan, event_k, event_v, event_g, event_beta, initial, q, initial_public, read_weight = _case(
+        seed=20261210
+    )
+    event_u, event_g_cumsum, chunk_states, _, _ = _direct_transition(
+        event_k, event_v, event_g, event_beta, initial, write_plan
+    )
+    scale = event_k.shape[-1] ** -0.5
+    grad_output = torch.randn(q.shape[0], q.shape[1], q.shape[2], event_v.shape[-1])
+
+    q_ref = q.detach().clone().requires_grad_()
+    k_ref = event_k.detach().clone().requires_grad_()
+    u_ref = event_u.detach().clone().requires_grad_()
+    g_ref = event_g_cumsum.detach().clone().requires_grad_()
+    h_ref = chunk_states.detach().clone().requires_grad_()
+    initial_ref = initial_public.detach().clone().requires_grad_()
+    weight_ref = read_weight.detach().clone().requires_grad_()
+    reference_output = _direct_owner_readout(
+        q_ref,
+        k_ref,
+        u_ref,
+        g_ref,
+        h_ref,
+        initial_ref,
+        weight_ref,
+        read_plan,
+        write_plan,
+        scale,
+    )
+    reference_grads = torch.autograd.grad(
+        (reference_output * grad_output).sum(),
+        (q_ref, k_ref, u_ref, g_ref, h_ref, initial_ref, weight_ref),
+    )
+
+    result, readout_grads = compact_transition_adjoint_from_readout(
+        grad_output,
+        q.detach(),
+        event_k.detach(),
+        event_u.detach(),
+        event_g_cumsum.detach(),
+        chunk_states.detach(),
+        initial_public.detach(),
+        read_weight.detach(),
+        write_plan,
+        read_plan,
+        event_k.detach(),
+        event_v.detach(),
+        event_g.detach(),
+        event_beta.detach(),
+        initial.detach(),
+        scale=scale,
+    )
+    assert readout_grads is not None
+    for actual, expected in zip(readout_grads, reference_grads):
+        max_error, rms_error = _errors(actual, expected)
+        assert max_error < 3e-5
+        assert rms_error < 5e-6
+    for gradient in (
+        result.d_event_k,
+        result.d_event_v,
+        result.d_event_g,
+        result.d_event_beta,
+        result.d_initial,
+    ):
+        assert torch.isfinite(gradient.float()).all()
+    assert result.readiness == "cpu_fp32_reference"

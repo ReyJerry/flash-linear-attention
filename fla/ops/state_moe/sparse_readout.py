@@ -123,9 +123,12 @@ def _readout_terms(
     keys = event_k.index_select(0, event_ids.reshape(-1)).reshape(n_tasks, write_plan.chunk_size, heads, key_dim)
     values = event_v_new.index_select(0, event_ids.reshape(-1)).reshape(n_tasks, write_plan.chunk_size, heads, value_dim)
     gates = event_g_cumsum.index_select(0, event_ids.reshape(-1)).reshape(n_tasks, write_plan.chunk_size, heads)
-    qk = torch.einsum("nhk,nlhk->nhl", q_task, keys)
+    # Keep the local-event axis before the head axis.  ``decay`` and
+    # ``valid_local`` use [task, local, head], so the same layout must be used
+    # for the query-key contraction in both forward and VJP.
+    qk = torch.einsum("nhk,nlhk->nlh", q_task, keys)
     decay = torch.exp2(end_g[:, None, :] - gates)
-    local = torch.einsum("nhl,nlhv->nhv", qk * decay * valid_local[:, :, None], values)
+    local = torch.einsum("nlh,nlhv->nhv", qk * decay * valid_local[:, :, None], values)
     response = base + local
     task_weight = read_weight.reshape(-1).index_select(0, task_edge).float()
     edge_output = response * (task_weight[:, None, None] * float(scale))
@@ -335,7 +338,11 @@ def sparse_readout_vjp(
     devent_v = torch.zeros_like(event_v_in, dtype=torch.float32)
     devent_g = torch.zeros_like(event_g_in, dtype=torch.float32)
     dchunk = torch.zeros_like(chunk_states_in, dtype=torch.float32)
-    dinitial = torch.zeros_like(initial_state, dtype=torch.float32)
+    # Public initial states are commonly [B,H,E,K,V] views of a compact
+    # [B,E,H,K,V] layout.  Allocate a contiguous destination before flattening
+    # the [B,H,E] owner axes, otherwise ``reshape`` can return a copy and lose
+    # all rank=-1 contributions.
+    dinitial = torch.zeros(initial_state.shape, device=initial_state.device, dtype=torch.float32)
     dread = torch.zeros_like(read_weight, dtype=torch.float32)
     if n_tasks == 0:
         return dq.reshape_as(q).to(dtype_q), devent_k.to(dtype_k), devent_v.to(dtype_v), devent_g.to(dtype_g), dchunk.to(dtype_h), dinitial.to(dtype_i), dread.to(read_weight.dtype)
@@ -358,7 +365,7 @@ def sparse_readout_vjp(
     ev = event_v_in.index_select(0, event_ids_flat.reshape(-1)).reshape(n_tasks, write_plan.chunk_size, heads, value_dim).float()
     eg = event_g_in.index_select(0, event_ids_flat.reshape(-1)).reshape(n_tasks, write_plan.chunk_size, heads).float()
     decay = torch.exp2(end_g[:, None, :] - eg) * valid[:, :, None]
-    qk = torch.einsum("nhk,nlhk->nhl", q_task, ek)
+    qk = torch.einsum("nhk,nlhk->nlh", q_task, ek)
     ud = torch.einsum("nlhv,nhv->nlh", ev, d)
     local_scalar = decay * qk * ud
     dq_task = torch.einsum("nhv,nhkv->nhk", d * torch.exp2(end_g)[:, :, None], state.float())
@@ -367,7 +374,11 @@ def sparse_readout_vjp(
 
     dchunk_task = torch.einsum("nhk,nhv->nhkv", q_task, d) * torch.exp2(end_g)[:, :, None, None]
     dchunk.index_add_(0, safe_chunk, dchunk_task * (~is_initial)[:, None, None, None])
-    init_index = (task_batch * heads + torch.arange(heads, device=q.device)[None, :]) * write_plan.num_experts + task_expert[:, None]
+    init_index = (
+        (task_batch[:, None] * heads + torch.arange(heads, device=q.device)[None, :])
+        * write_plan.num_experts
+        + task_expert[:, None]
+    )
     init_index = init_index.reshape(-1)
     init_grad = torch.einsum("nhk,nhv->nhkv", q_task, d).reshape(-1, key_dim, value_dim)
     init_mask = is_initial[:, None].expand(-1, heads).reshape(-1)
@@ -378,11 +389,26 @@ def sparse_readout_vjp(
     dk = decay[:, :, :, None] * ud[:, :, :, None] * q_task[:, None, :, :]
     event_ids_expanded = event_ids_flat[:, :, None].expand(-1, -1, heads)
     valid_event = valid[:, :, None].expand(-1, -1, heads)
-    devent_v.index_add_(0, event_ids_expanded.reshape(-1)[valid_event.reshape(-1)], du.reshape(-1, value_dim)[valid_event.reshape(-1)])
-    devent_k.index_add_(0, event_ids_expanded.reshape(-1)[valid_event.reshape(-1)], dk.reshape(-1, key_dim)[valid_event.reshape(-1)])
+    event_heads = torch.arange(heads, device=q.device, dtype=torch.long)[None, None, :]
+    event_owner = event_ids_expanded * heads + event_heads
+    devent_v_flat = devent_v.reshape(-1, value_dim)
+    devent_k_flat = devent_k.reshape(-1, key_dim)
+    devent_v_flat.index_add_(
+        0,
+        event_owner.reshape(-1)[valid_event.reshape(-1)],
+        du.reshape(-1, value_dim)[valid_event.reshape(-1)],
+    )
+    devent_k_flat.index_add_(
+        0,
+        event_owner.reshape(-1)[valid_event.reshape(-1)],
+        dk.reshape(-1, key_dim)[valid_event.reshape(-1)],
+    )
 
     boundary_dot = torch.einsum("nhv,nhv->nh", torch.einsum("nhk,nhkv->nhv", q_task, state.float()), d) * torch.exp2(end_g)
-    end_adj = boundary_dot + local_scalar.sum(dim=1)
+    # event_g_cumsum is stored in log2 units, so every exp2 derivative carries
+    # the natural-log conversion factor.
+    log2_factor = math.log(2.0)
+    end_adj = (boundary_dot + local_scalar.sum(dim=1)) * log2_factor
     devent_g_flat = devent_g.reshape(-1)
     task_heads = torch.arange(heads, device=q.device, dtype=torch.long)[None, :].expand(n_tasks, -1)
     end_g_index = task_event.clamp_min(0)[:, None] * heads + task_heads
@@ -390,7 +416,11 @@ def sparse_readout_vjp(
     devent_g_flat.index_add_(0, end_g_index.reshape(-1)[end_g_mask.reshape(-1)], end_adj.reshape(-1)[end_g_mask.reshape(-1)])
     local_g_index = event_ids_expanded * heads + task_heads[:, None, :]
     local_g_mask = valid_event
-    devent_g_flat.index_add_(0, local_g_index.reshape(-1)[local_g_mask.reshape(-1)], (-local_scalar).reshape(-1)[local_g_mask.reshape(-1)])
+    devent_g_flat.index_add_(
+        0,
+        local_g_index.reshape(-1)[local_g_mask.reshape(-1)],
+        (-local_scalar * log2_factor).reshape(-1)[local_g_mask.reshape(-1)],
+    )
 
     read_grad = float(scale) * (response * dy_task).sum(dim=(1, 2))
     dread.reshape(-1).index_add_(0, task_edge, read_grad)

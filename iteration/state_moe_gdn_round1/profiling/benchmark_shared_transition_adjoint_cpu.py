@@ -144,7 +144,8 @@ def _probe_existing_sparse_readout_gate(helpers):
             event_k, event_v, event_g, event_beta, initial, write_plan
         )
         sparse_readout_vjp(
-            torch.randn_like(q[..., : event_v.shape[-1]]), q, event_k, event_u, event_g_cumsum,
+            torch.randn(q.shape[0], q.shape[1], q.shape[2], event_v.shape[-1]),
+            q, event_k, event_u, event_g_cumsum,
             chunk_states, initial_public, read_weight, write_plan, read_plan, event_k.shape[-1] ** -0.5,
         )
     except Exception as exc:  # noqa: BLE001 - evidence must preserve the exact environment error

@@ -1,0 +1,9 @@
+{
+  "run_id": "refine_m1_aligned_8gpu_h20_20261207_566ec0a7_r3_attempt_1",
+  "job_id": "refine-m1-aligned-8gpu-h20-20261207-566ec0a7",
+  "source_sha": "566ec0a776c3fddffb54f4c45fdf872f685218c9",
+  "status": "CANCELLED_BEFORE_COMPUTATION",
+  "failure": "torchrun c10d rendezvous repeatedly failed to resolve the platform worker hostname pytorch-1863942247-worker-1.",
+  "scope": "No raw performance result was produced. The previously accepted M1 8-GPU profile remains authoritative.",
+  "log_path": "/data/codex-nicedata-jobs/refine-m1-aligned-8gpu-h20-20261207-566ec0a7/task-0000.log"
+}

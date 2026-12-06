@@ -1,0 +1,6 @@
+run_id: refine_runtime_verifier_source_sync_20261207
+variant: current-source H20 runtime verifier
+model_id: 2102819
+org_id: 0
+source_commit: 4c4e67df
+status: blocked_pod_network_before_source_sync

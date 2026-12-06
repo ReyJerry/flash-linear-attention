@@ -1,0 +1,12 @@
+{
+  "run_id": "refine_runtime_verifier_source_sync_20261207",
+  "status": "blocked_pod_network_before_source_sync",
+  "model_id": 2102819,
+  "org_id": 0,
+  "requested_source_commit": "4c4e67df",
+  "job_id": "runtime-verifier-source-sync-4c4e67df-20261207",
+  "error": "git clone failed because Pod could not connect to github.com:443 after 129 seconds",
+  "h20_operator_numbers_accepted": false,
+  "training_started": false,
+  "next_valid_path": "run the same verifier after a source upload or restored Pod network path"
+}

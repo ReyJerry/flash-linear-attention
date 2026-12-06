@@ -1,0 +1,9 @@
+run_id: refine_b_index_only_full_model_warm_20261206_r8
+job_id: refine-b-index-only-full-model-warm-20261206-r8
+variant: B_boundary_index_only_full_model_warm_probe_compressed_latest
+parameters: 374687936
+context_length: 4096
+global_batch_tokens: 131072
+world_size: 8
+dtype: bfloat16
+status: passed_short_warmed_full_model_ratio_010048

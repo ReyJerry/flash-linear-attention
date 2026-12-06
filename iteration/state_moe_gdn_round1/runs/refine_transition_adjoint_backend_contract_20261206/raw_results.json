@@ -1,6 +1,6 @@
 {
   "blockers": [
-    "FLA WY/UT compact transition VJP kernel is not connected",
+    "current-source H20 BF16 correctness and performance gate is pending",
     "NiceData H20 gate was not retried in this CPU-only contract run"
   ],
   "cpu_reference": {
@@ -15,9 +15,18 @@
     "status": "passed",
     "transition_input_gradients_ready": true
   },
-  "created_at_utc": "2026-12-06T07:36:41.369071+00:00",
+  "created_at_utc": "2026-12-06T12:01:10.333147+00:00",
   "cuda_available": false,
-  "formal_status": "PARTIAL_EXPLICIT_BACKEND_NO_PRODUCTION_TRITON_KERNEL",
+  "formal_status": "SOURCE_CONNECTED_PENDING_H20_BF16_GATE",
+  "production_path_source_audit": {
+    "chunk_state_layout": "dht_chunks validates K-major/V-major state layout and WritePlan chunk count",
+    "chunk_state_seed": "dht_chunks is consumed by official bwd_dhu reverse scan",
+    "direct_event_key_seed": "d_event_k is added after official WY/UT dk",
+    "event_gate_seed": "d_event_g_cumsum is added before official reverse prefix",
+    "event_u_seed": "d_event_v_new is the ungated fwd_h.v_new cotangent and is injected before official bwd_dhu",
+    "h20_execution": "not_run_local_cuda_unavailable",
+    "status": "source_connected_unverified_h20"
+  },
   "py_compile": {
     "returncode": 0,
     "status": "passed",
@@ -25,15 +34,16 @@
   },
   "run_id": "refine_transition_adjoint_backend_contract_20261206",
   "source_files": {
-    "fla/ops/state_moe/transition_adjoint.py": "7eed9d93e9be9294fcc2aba3d9167ef37a162003d95d12ef5f64b10e39353693",
-    "fla/ops/state_moe/write_only_core.py": "a3e68ed7df1402cb659f2d2fe9e2e434314395da4912e95f4fb3a4ea92ab5fbd",
+    "fla/ops/common/chunk_delta_h.py": "4de8180e8c057f2e644930d22b0e5b8387db34658460dda75bd8d443d0a05e02",
+    "fla/ops/state_moe/transition_adjoint.py": "0d64ac4881865d7ba11d32e07aeb381064229467c82f93cc5f3a75c0c7ae448e",
+    "fla/ops/state_moe/write_only_core.py": "2f5b4c70759a06c3e7903cd1e636c844d7f22b0af211440d14e18cf60d4f2a48",
     "tests/ops/test_state_moe_transition_adjoint.py": "967ebf3978e0fd6c883e0d397c22d91ee3cfbc0b7cb46a5f1494994fe5b08eb2"
   },
-  "source_sha": "6beb6ee578c013bd192d73307bed3ecda2b191f7",
+  "source_sha": "722bcedc747beeac151a12d397a8682212d3b169",
   "triton_request": {
     "error": "triton transition adjoint rejected by shape/device gate: device must be CUDA; event_k and event_v must use BF16 I/O; key_dim must be 64; value_dim must be 128; chunk_size must be 32 or 64",
     "error_type": "TransitionAdjointBackendError",
-    "status": "explicit_blocker"
+    "status": "explicit_cpu_shape_gate_blocker"
   },
   "triton_shape_gate": {
     "backend": "triton",

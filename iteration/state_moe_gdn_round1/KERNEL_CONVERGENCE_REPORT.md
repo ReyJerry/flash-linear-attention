@@ -184,3 +184,10 @@ enter the official `bwd_dhu` `dv` input. Its state-path contribution then flows
 through `bwd_wy_dqkg`, including the WY/UT triangular dependencies. A current-
 source BF16 GPU gradient comparison with nonconstant decay, cross-chunk seeds,
 empty experts, and varlen streams is still required.
+
+The local-source overlay transfer to NiceData is independently recorded in
+`runs/refine_source_overlay_sync_20261207/raw_results.json`. Three current
+source files were written under an isolated `/data` directory, their SHA-256
+digests matched the local checkout, and remote Python compilation passed. This
+workflow keeps Git operations local while allowing current source to reach the
+Pod without Pod-side GitHub access.

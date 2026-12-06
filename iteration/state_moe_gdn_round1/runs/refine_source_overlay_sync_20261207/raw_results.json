@@ -1,0 +1,42 @@
+{
+  "run_id": "refine_source_overlay_sync_20261207",
+  "source_sha": "722bcedc747beeac151a12d397a8682212d3b169",
+  "target": {
+    "model_id": 2102819,
+    "model_name": "fla4",
+    "org_id": 0,
+    "task_id": 20611688,
+    "pod_name": "mpi-1923653251-launcher",
+    "container": "mpi-launcher"
+  },
+  "remote_root": "/data/codex-source-sync/722bcedc",
+  "transport": "local_source_base64_to_nicedata_pod_exec",
+  "github_access_from_pod": false,
+  "files": [
+    {
+      "local": "fla/ops/state_moe/transition_adjoint.py",
+      "remote": "/data/codex-source-sync/722bcedc/fla/ops/state_moe/transition_adjoint.py",
+      "sha256": "0d64ac4881865d7ba11d32e07aeb381064229467c82f93cc5f3a75c0c7ae448e",
+      "remote_py_compile_exit_code": 0
+    },
+    {
+      "local": "fla/ops/common/chunk_delta_h.py",
+      "remote": "/data/codex-source-sync/722bcedc/fla/ops/common/chunk_delta_h.py",
+      "sha256": "4de8180e8c057f2e644930d22b0e5b8387db34658460dda75bd8d443d0a05e02",
+      "remote_py_compile_exit_code": 0
+    },
+    {
+      "local": "fla/ops/state_moe/write_only_core.py",
+      "remote": "/data/codex-source-sync/722bcedc/fla/ops/state_moe/write_only_core.py",
+      "sha256": "2f5b4c70759a06c3e7903cd1e636c844d7f22b0af211440d14e18cf60d4f2a48",
+      "remote_py_compile_exit_code": 0
+    }
+  ],
+  "status": "SOURCE_TRANSFER_AND_REMOTE_PYCOMPILE_PASSED",
+  "formal_h20_gate": "NOT_RUN",
+  "notes": [
+    "The source was transferred from the local checkout without Pod GitHub access.",
+    "The files were written under an isolated /data directory and did not replace /workspace/fla.",
+    "Triton compilation and BF16 GPU correctness still require a runtime overlay and H20 execution."
+  ]
+}

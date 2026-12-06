@@ -89,6 +89,13 @@ but a current-source 1,048,576-token validation is blocked by the old
 16-process harness and incompatible checkpoint key namespace. That provenance
 failure is preserved in the G raw record.
 
+The repository also retains an earlier source-backed S GPU-native H20 gate at
+`runs/s_static_gpu_native_h20_bf16_t512/raw_results.json`. Under code SHA
+`249b57d3`, 12 BF16 tests passed, T512 forward P50 was `1.652 ms`, fwd+bwd
+P50 was `3.904 ms`, and peak allocation was `0.041 GiB`. This is T512
+operator evidence for the older S path, not current shared-core or 340M
+end-to-end evidence.
+
 The source-backed reference inventory is in `REFERENCE_PORT_MAP.md`. The
 SSE supplemental, SDM Python hot paths, PHBA owner metadata, and FLA GDN call
 chain are mapped there. SDM CUDA thread-level details remain explicitly

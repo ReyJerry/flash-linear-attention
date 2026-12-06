@@ -1,0 +1,8 @@
+run_id: S_GPU_NATIVE_H20_T512_20261204
+variant: S historical GPU-native BF16 T512 operator gate
+model_id: 2102819
+org_id: 0
+source_commit: 249b57d3
+shape: B1 T512 H8 dk64 dv128 E16 Write1 Read2 chunk64
+dtype: BF16 with FP32 transition accumulation
+status: historical_operator_gate

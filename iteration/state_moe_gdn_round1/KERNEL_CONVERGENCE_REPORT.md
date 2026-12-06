@@ -216,3 +216,12 @@ P50 `1.226 ms`, and peak allocated memory `0.266 GiB` on an NVIDIA H20. This
 is a compact transition-VJP gate. Full fixed-route sparse-readout gradient
 parity, write-gate parameterization, D layer integration, and aligned 340M
 end-to-end training remain separate acceptance gates.
+
+A follow-up current-source H20 composition gate ran the write-only FLA forward,
+owner-major sparse readout, analytic readout VJP, and compact transition VJP
+with the same BF16 geometry. It covered 384 read edges, split evenly between
+`rank=-1` initial-state reads and nonnegative written-state reads. The readout
+produced a nonzero chunk-state cotangent RMS of `0.2371`, and the composed
+transition path returned finite gradients. Warmed composition P50 was
+`9.031 ms` with `0.497 GiB` peak allocation. Raw evidence is in
+`runs/refine_readout_transition_h20_20261206_r2/raw_results.json`.

@@ -2,9 +2,13 @@
 
 import pytest
 import torch
+import torch.nn.functional as F
 
 from fla.ops.state_moe.boundary import state_moe_boundary_ref
-from fla.ops.state_moe.boundary_index_only import boundary_index_only_scan
+from fla.ops.state_moe.boundary_index_only import (
+    _boundary_index_only_scan_reference,
+    boundary_index_only_scan,
+)
 
 
 def _inputs(device: torch.device, dtype: torch.dtype):
@@ -118,3 +122,48 @@ def test_index_only_scan_handles_empty_expert_streams():
         )
     assert boundary.shape == (batch, 2, heads, experts, key_dim, index_dim)
     assert torch.isfinite(boundary).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required for the chunkwise backward gate")
+def test_index_only_scan_chunkwise_backward_matches_reference():
+    device = torch.device("cuda")
+    torch.manual_seed(3407)
+    batch, length, heads, key_dim, value_dim, experts, index_dim = 1, 256, 4, 64, 128, 16, 4
+    q = F.normalize(torch.randn(batch, length, heads, key_dim, device=device, dtype=torch.bfloat16), dim=-1)
+    k = F.normalize(torch.randn_like(q), dim=-1)
+    v = torch.randn(batch, length, heads, value_dim, device=device, dtype=torch.bfloat16)
+    log_decay = -0.08 * torch.rand(batch, length, heads, device=device, dtype=torch.float32)
+    beta = 0.25 * torch.rand(batch, length, heads, device=device, dtype=torch.float32)
+    write_idx = torch.randint(experts, (batch, length), device=device)
+
+    fast_inputs = [tensor.detach().clone().requires_grad_() for tensor in (q, k, v, log_decay, beta)]
+    fast = boundary_index_only_scan(
+        *fast_inputs,
+        write_idx,
+        num_experts=experts,
+        index_dim=index_dim,
+        refresh_interval=64,
+        kernel_tile_size=64,
+        use_official=True,
+    )
+    fast.float().square().mean().backward()
+
+    reference_inputs = [tensor.detach().clone().requires_grad_() for tensor in (q, k, v, log_decay, beta)]
+    reference = _boundary_index_only_scan_reference(
+        *reference_inputs,
+        write_idx,
+        num_experts=experts,
+        index_dim=index_dim,
+        refresh_interval=64,
+        kernel_tile_size=64,
+        state=torch.zeros(batch, heads, experts, key_dim, index_dim, device=device, dtype=torch.float32),
+        use_official=True,
+    )
+    reference.float().square().mean().backward()
+
+    torch.testing.assert_close(fast, reference, atol=2e-3, rtol=2e-2)
+    for fast_input, reference_input in zip(fast_inputs[1:], reference_inputs[1:]):
+        assert fast_input.grad is not None
+        assert reference_input.grad is not None
+        assert torch.isfinite(fast_input.grad.float()).all()
+        torch.testing.assert_close(fast_input.grad.float(), reference_input.grad.float(), atol=2e-5, rtol=0.1)

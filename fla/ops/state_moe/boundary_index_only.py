@@ -285,8 +285,144 @@ def _boundary_index_only_scan_reference(
     return torch.stack(boundary_states, dim=1)
 
 
+def _boundary_index_only_scan_chunkwise_backward(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_decay: torch.Tensor,
+    beta: torch.Tensor,
+    write_idx: torch.Tensor,
+    state: torch.Tensor,
+    grad_output: torch.Tensor,
+    *,
+    num_experts: int,
+    index_dim: int,
+    refresh_interval: int,
+    kernel_tile_size: int,
+) -> tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]:
+    """Propagate boundary-state gradients through one official GDN stream.
+
+    A boundary checkpoint gradient ``dS[b, e]`` is represented by ``K``
+    read-only probe events at the beginning of boundary ``b``.  Probe ``k``
+    uses the one-hot query ``e_k`` and receives ``dS[b, e][k, :] / scale``.
+    Since a read event leaves the recurrent state unchanged, inserting the
+    probes before the writes at the same token gives the exact pre-write
+    boundary semantics.  The resulting write and probe events are dispatched
+    as one varlen sequence to the official chunkwise GDN forward/backward.
+
+    This is a generic state-gradient path.  It does not depend on the route
+    loss having a particular low-rank form, and it keeps the full value state
+    out of the checkpoint stream.  The only additional materialization is
+    ``K`` compact probe queries per boundary and their output gradients.
+    """
+    batch, length, heads, key_dim = q.shape
+    num_boundaries = (length + refresh_interval - 1) // refresh_interval
+    device = q.device
+    write_count = batch * length
+    probe_count = batch * num_experts * num_boundaries * key_dim
+
+    # Compact probe order is [batch, boundary, expert, key].  The output
+    # gradient follows the same order, with all heads retained in each probe.
+    probe_ids = torch.arange(probe_count, device=device, dtype=torch.long)
+    probes_per_batch = num_experts * num_boundaries * key_dim
+    probe_batch = probe_ids // probes_per_batch
+    probe_offset = probe_ids.remainder(probes_per_batch)
+    probe_boundary = probe_offset // (num_experts * key_dim)
+    probe_offset = probe_offset.remainder(num_experts * key_dim)
+    probe_expert = probe_offset // key_dim
+    probe_key = probe_offset.remainder(key_dim)
+    probe_stream = probe_batch * num_experts + probe_expert
+    probe_time = probe_boundary * refresh_interval
+
+    token_ids = torch.arange(write_count, device=device, dtype=torch.long)
+    token_batch = token_ids // length
+    token_time = token_ids.remainder(length)
+    write_stream = token_batch * num_experts + write_idx.reshape(-1).long()
+
+    # Reads sort before writes at the same logical time.  Multiplying by two
+    # leaves the low bit as an event priority while preserving stream/time
+    # order for the official varlen layout.
+    probe_sort_key = (probe_stream * length + probe_time) * 2
+    write_sort_key = (write_stream * length + token_time) * 2 + 1
+    sort_keys = torch.cat((probe_sort_key, write_sort_key), dim=0)
+    order = torch.argsort(sort_keys, stable=True)
+    unsorted_stream = torch.cat((probe_stream, write_stream), dim=0)
+    event_streams = unsorted_stream.index_select(0, order)
+    sequence_lengths = torch.bincount(event_streams, minlength=batch * num_experts)
+    cu_seqlens = torch.cat((sequence_lengths.new_zeros(1), sequence_lengths.cumsum(0)))
+
+    # The recurrent write transition never reads q.  Probe queries are the
+    # only q values needed to expose arbitrary K x R checkpoint gradients.
+    probe_q = torch.zeros(probe_count, heads, key_dim, device=device, dtype=q.dtype)
+    probe_q.scatter_(
+        2,
+        probe_key.view(probe_count, 1, 1).expand(probe_count, heads, 1),
+        1.0,
+    )
+    write_q = torch.zeros(write_count, heads, key_dim, device=device, dtype=q.dtype)
+    event_q = torch.cat((probe_q, write_q), dim=0).index_select(0, order).unsqueeze(0).contiguous()
+
+    probe_k = torch.zeros(probe_count, heads, key_dim, device=device, dtype=k.dtype)
+    write_k = k.reshape(write_count, heads, key_dim)
+    event_k = torch.cat((probe_k, write_k), dim=0).index_select(0, order).unsqueeze(0).contiguous()
+
+    probe_v = torch.zeros(probe_count, heads, index_dim, device=device, dtype=v.dtype)
+    write_v = v[..., :index_dim].reshape(write_count, heads, index_dim)
+    event_v = torch.cat((probe_v, write_v), dim=0).index_select(0, order).unsqueeze(0).contiguous()
+
+    probe_gate = torch.zeros(probe_count, heads, device=device, dtype=torch.float32)
+    write_gate = log_decay.reshape(write_count, heads).float()
+    event_gate = torch.cat((probe_gate, write_gate), dim=0).index_select(0, order).unsqueeze(0).contiguous()
+    probe_beta = torch.zeros(probe_count, heads, device=device, dtype=torch.float32)
+    write_beta = beta.reshape(write_count, heads).float()
+    event_beta = torch.cat((probe_beta, write_beta), dim=0).index_select(0, order).unsqueeze(0).contiguous()
+
+    # The compact state is an input to every expert stream, not a per-window
+    # checkpoint.  Keep the original state in the autograd graph so the
+    # official GDN backward can return its initial-state gradient.
+    compact_initial = state.permute(0, 2, 1, 3, 4).reshape(
+        batch * num_experts, heads, key_dim, index_dim
+    ).contiguous()
+
+    probe_grad = grad_output.permute(0, 1, 3, 4, 2, 5).reshape(
+        probe_count, heads, index_dim
+    )
+    scale = key_dim**-0.5
+    probe_grad = probe_grad / scale
+    write_grad = torch.zeros(write_count, heads, index_dim, device=device, dtype=probe_grad.dtype)
+    event_grad = torch.cat((probe_grad, write_grad), dim=0).index_select(0, order)
+    event_grad = event_grad.unsqueeze(0).contiguous().to(event_v.dtype)
+
+    output, _ = chunk_gated_delta_rule(
+        q=event_q,
+        k=event_k,
+        v=event_v,
+        g=event_gate,
+        beta=event_beta,
+        scale=scale,
+        initial_state=compact_initial,
+        output_final_state=False,
+        state_v_first=False,
+        cu_seqlens=cu_seqlens,
+        chunk_size=kernel_tile_size,
+    )
+    targets = [k, v, log_decay, beta, state]
+    target_positions = [position for position, target in enumerate(targets) if target.requires_grad]
+    gradients: list[torch.Tensor | None] = [None] * len(targets)
+    if target_positions:
+        raw_gradients = torch.autograd.grad(
+            output,
+            [targets[position] for position in target_positions],
+            event_grad,
+            allow_unused=True,
+        )
+        for position, gradient in zip(target_positions, raw_gradients):
+            gradients[position] = gradient
+    return tuple(gradients)
+
+
 class _IndexOnlyScanCheckpoint(torch.autograd.Function):
-    """Fast Triton forward with a differentiable recompute prototype backward."""
+    """Fast Triton forward with a chunkwise official-GDN backward."""
 
     @staticmethod
     def forward(
@@ -337,25 +473,24 @@ class _IndexOnlyScanCheckpoint(torch.autograd.Function):
             if value.requires_grad:
                 differentiable.append(position)
         with torch.enable_grad():
-            output = _boundary_index_only_scan_reference(
-                *recomputed[:6],
+            gradients = _boundary_index_only_scan_chunkwise_backward(
+                recomputed[0],
+                recomputed[1],
+                recomputed[2],
+                recomputed[3],
+                recomputed[4],
+                recomputed[5],
+                recomputed[6],
+                grad_output,
                 num_experts=ctx.num_experts,
                 index_dim=ctx.index_dim,
                 refresh_interval=ctx.refresh_interval,
                 kernel_tile_size=ctx.kernel_tile_size,
-                state=recomputed[6],
-                use_official=True,
-            )
-            targets = [recomputed[position] for position in differentiable]
-            gradients = torch.autograd.grad(
-                output,
-                targets,
-                grad_output,
-                allow_unused=True,
             )
         result = [None] * 11
-        for position, gradient in zip(differentiable, gradients):
-            result[position] = gradient
+        for position, gradient in zip((1, 2, 3, 4, 6), gradients):
+            if position in differentiable:
+                result[position] = gradient
         return tuple(result)
 
 

@@ -189,14 +189,12 @@
       }
     }
   ],
-  "created_at_utc": "2026-12-06T06:37:43.069873+00:00",
+  "created_at_utc": "2026-12-06T06:58:48.517727+00:00",
   "cuda_available": false,
   "device": "cpu",
   "dtype": "torch.float32",
   "existing_sparse_readout_integration": {
-    "error": "The size of tensor a (3) must match the size of tensor b (2) at non-singleton dimension 2",
-    "error_type": "RuntimeError",
-    "status": "blocked_existing_readout"
+    "status": "passed"
   },
   "h20_gate": {
     "prior_evidence": "iteration/state_moe_gdn_round1/runs/refine_s_shared_core_owner_readout_h20_20261206_r3/",
@@ -227,7 +225,7 @@
     "test": "tests/ops/test_state_moe_transition_adjoint.py",
     "transition_adjoint": "fla/ops/state_moe/transition_adjoint.py"
   },
-  "source_sha": "dd5a4a6eefb23e1cf8b7d6ef614a05f3c7a92aae",
+  "source_sha": "73e830c871e5705c5de1ac339c9eca4bffcb9fdc",
   "status": "PASS_CPU_REFERENCE_PARTIAL",
   "torch_version": "2.8.0"
 }

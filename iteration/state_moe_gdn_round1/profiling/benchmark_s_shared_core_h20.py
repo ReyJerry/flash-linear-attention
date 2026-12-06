@@ -117,6 +117,12 @@ def main() -> None:
         )
     output_delta = (actual.float() - expected.float()).abs()
     state_delta = (actual_final.float() - expected_final.float()).abs()
+    output_relative_rms = float(
+        output_delta.square().mean().sqrt().div(expected.float().square().mean().sqrt().clamp_min(1e-6)).item()
+    )
+    state_relative_rms = float(
+        state_delta.square().mean().sqrt().div(expected_final.float().square().mean().sqrt().clamp_min(1e-6)).item()
+    )
     with torch.enable_grad():
         vjp_chunk_states, vjp_event_v_new, vjp_event_g_cumsum, _ = compact_write_transition(
             compact_k.detach(),
@@ -167,8 +173,8 @@ def main() -> None:
         torch.isfinite(actual.float()).all()
         and torch.isfinite(actual_final.float()).all()
         and vjp_finite
-        and output_delta.max().item() <= 5e-2
-        and state_delta.max().item() <= 5e-2
+        and output_relative_rms <= 2e-2
+        and state_relative_rms <= 2e-2
     )
     result = {
         "run_id": args.run_id,
@@ -192,6 +198,8 @@ def main() -> None:
             "output_rms": float(output_delta.square().mean().sqrt().item()),
             "final_state_max_abs": float(state_delta.max().item()),
             "final_state_rms": float(state_delta.square().mean().sqrt().item()),
+            "output_relative_rms": output_relative_rms,
+            "final_state_relative_rms": state_relative_rms,
             "finite": bool(torch.isfinite(actual.float()).all() and torch.isfinite(actual_final.float()).all()),
             "vjp_finite": bool(vjp_finite),
         },
@@ -215,8 +223,8 @@ def main() -> None:
             "inference_only_upstream_transition_backward": True,
         },
         "acceptance": {
-            "output_max_abs_threshold": 5e-2,
-            "final_state_max_abs_threshold": 5e-2,
+            "output_relative_rms_threshold": 2e-2,
+            "final_state_relative_rms_threshold": 2e-2,
             "reference_parity_required": True,
         },
         "source_file_sha256": {

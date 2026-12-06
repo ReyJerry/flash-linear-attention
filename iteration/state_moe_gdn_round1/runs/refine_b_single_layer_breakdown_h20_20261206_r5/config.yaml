@@ -1,0 +1,5 @@
+run_id: refine_b_single_layer_breakdown_h20_20261206_r5
+variant: B_single_layer_route_score_reuse
+device: NVIDIA H20
+shape: B1_T4096_hidden1024_H8_dk64_dv128_E16_R4
+status: passed_stage_records

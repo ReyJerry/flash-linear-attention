@@ -1,0 +1,45 @@
+{
+  "run_id": "refine_b_single_layer_breakdown_h20_20261206_r5",
+  "job_id": "refine-b-single-layer-breakdown-h20-20261206-r5",
+  "variant": "B_boundary_index_only_single_layer_route_score_reuse",
+  "status": "passed_stage_records",
+  "hardware": "NVIDIA H20",
+  "shape": {
+    "batch": 1,
+    "sequence_length": 4096,
+    "hidden_size": 1024,
+    "heads": 8,
+    "head_dim": 64,
+    "value_dim": 128,
+    "experts": 16,
+    "index_dim": 4,
+    "read_topk": 2,
+    "refresh_interval": 64,
+    "kernel_tile_size": 64,
+    "dtype": "bfloat16 inputs, float32 accumulation/state"
+  },
+  "complete_layer": {
+    "forward_p50_seconds": 0.012774094939231873,
+    "backward_p50_seconds": 0.013477116823196411,
+    "total_p50_seconds": 0.026233121752738953,
+    "total_p50_tokens_per_second": 156138.4893,
+    "peak_allocated_gib": 1.07776165,
+    "peak_reserved_gib": 1.185546875
+  },
+  "stage_p50_seconds": {
+    "projection": 0.000456,
+    "ShortConv_layout_and_qk_normalization": 0.001578,
+    "write_route_top1_gate_decay_beta": 0.001739,
+    "index_only_scan_forward_no_grad": 0.001707,
+    "boundary_score_topk_read_weight_training_path": 0.001815,
+    "official_sparse_readout_forward_training_path": 0.004533,
+    "official_gdn_index_scan_backward": 0.007474
+  },
+  "optimization": "route score constructed once and detached Top-K reuses the same logits",
+  "correctness": "CPU/H20 score and gradient tests 3 passed",
+  "provenance": {
+    "controller_git_sha": "8282eae2",
+    "boundary_source_sha256": "96e80d4f5538ff6c14bc11615f54871630e6f3b74772eda8e4e9be2dfd2081d2",
+    "job_id": "refine-b-single-layer-breakdown-h20-20261206-r5"
+  }
+}

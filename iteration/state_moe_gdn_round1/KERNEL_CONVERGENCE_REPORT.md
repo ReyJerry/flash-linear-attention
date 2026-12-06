@@ -300,3 +300,11 @@ gamma route-score gradients, with `1.65 s` elapsed time and `0.352 GiB` peak
 allocation. State-dependent route gradients remain detached from the Triton
 transition output. Raw evidence is in
 `runs/refine_exact_shared_route_triton_scores_h20_20261207_r2/raw_results.json`.
+
+The follow-up source SHA `c7a0dc58` adds selected-state reference
+recomputation only for route-score backward. The H20 gate connects q/k/v,
+decay, beta, address, index projection, and gamma gradients, with finite
+outputs and `0.635 GiB` peak allocation. This closes route-gradient coverage
+for the current bridge while retaining an explicit performance limitation in
+score backward. Raw evidence is in
+`runs/refine_exact_shared_route_triton_scores_h20_20261207_r7/raw_results.json`.

@@ -1,0 +1,21 @@
+{
+  "run_id": "state_moe_exact_shared_route_triton_scores_h20_20261207_r7_c7a0dc58",
+  "source_sha": "c7a0dc585a662fa5705511c4eb4ab34213e78fc0",
+  "model_id": 2102819,
+  "org_id": 0,
+  "device": "cuda:0",
+  "dtype": "bfloat16_io_fp32_gate_and_cotangent",
+  "backend": "triton",
+  "route_backend": "triton_scores",
+  "batch": 2,
+  "length": 96,
+  "experts": 4,
+  "heads": 8,
+  "key_dim": 64,
+  "value_dim": 128,
+  "index_dim": 4,
+  "read_topk": 1,
+  "chunk_size": 32,
+  "route_gradient_coverage": "q/k/v/decay/beta/address/index_proj/gamma connected through selected-state reference recomputation.",
+  "formal_scope": "full route-score gradient partial gate with explicit efficiency limitation"
+}

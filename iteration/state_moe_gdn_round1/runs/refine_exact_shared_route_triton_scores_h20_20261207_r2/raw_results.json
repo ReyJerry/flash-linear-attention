@@ -1,0 +1,45 @@
+{
+  "run_id": "state_moe_exact_shared_route_triton_scores_h20_20261207_r2_bbd51f71",
+  "source_sha": "bbd51f71c0790a4a6d0594f8db43d0413a49f521",
+  "status": "PASS_H20_TRITON_ROUTE_SCORES_PARTIAL",
+  "device": "NVIDIA H20",
+  "torch_version": "2.9.0+cu128",
+  "cuda_version": "12.8",
+  "triton_version": "3.5.0",
+  "shape": {
+    "batch": 2,
+    "length": 96,
+    "experts": 4,
+    "heads": 8,
+    "key_dim": 64,
+    "value_dim": 128,
+    "index_dim": 4,
+    "read_topk": 1,
+    "chunk_size": 32,
+    "num_events": 192,
+    "num_streams": 8,
+    "num_chunks": 8,
+    "rank_minus_one_edges": 3,
+    "rank_nonnegative_edges": 189
+  },
+  "elapsed_ms": 1653.600063174963,
+  "peak_allocated_gib": 0.3519725799560547,
+  "finite_transition_gradients": true,
+  "finite_route_score_gradients": true,
+  "gradient_coverage": {
+    "transition_inputs": [
+      "q",
+      "k",
+      "v",
+      "log_decay",
+      "beta"
+    ],
+    "route_score_inputs": [
+      "address",
+      "index_proj",
+      "gamma"
+    ],
+    "state_dependent_route_input": "detached from Triton transition output"
+  },
+  "backend": "fla_chunkwise_wy_ut_transition_vjp"
+}

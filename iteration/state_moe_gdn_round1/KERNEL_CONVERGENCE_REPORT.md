@@ -292,3 +292,11 @@ and finite transition-input gradients. Route-score inputs remain explicitly
 unconnected because metadata selection is currently generated under `no_grad`.
 Raw evidence is in
 `runs/refine_exact_shared_route_triton_h20_20261207_r2/raw_results.json`.
+
+The `triton_scores` route mode now recomputes selected-score softmax from the
+Triton selected-state buffer under differentiable PyTorch score operations.
+The H20 partial gate at SHA `bbd51f71` connects q/address/index-projection/
+gamma route-score gradients, with `1.65 s` elapsed time and `0.352 GiB` peak
+allocation. State-dependent route gradients remain detached from the Triton
+transition output. Raw evidence is in
+`runs/refine_exact_shared_route_triton_scores_h20_20261207_r2/raw_results.json`.

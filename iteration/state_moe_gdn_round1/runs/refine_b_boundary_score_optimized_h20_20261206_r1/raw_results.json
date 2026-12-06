@@ -1,0 +1,135 @@
+{
+  "correctness": {
+    "gradients": [
+      {
+        "input": 0,
+        "max_abs": 0.03125,
+        "max_rel": 0.40625,
+        "opt_finite": true,
+        "ref_finite": true,
+        "status": "finite"
+      },
+      {
+        "input": 1,
+        "max_abs": 4.76837158203125e-07,
+        "max_rel": 0.023356828838586807,
+        "opt_finite": true,
+        "ref_finite": true,
+        "status": "finite"
+      },
+      {
+        "input": 2,
+        "max_abs": 5.364418029785156e-07,
+        "max_rel": 0.0001735052210278809,
+        "opt_finite": true,
+        "ref_finite": true,
+        "status": "finite"
+      },
+      {
+        "input": 3,
+        "max_abs": 1.52587890625e-05,
+        "max_rel": 8.202253957279027e-05,
+        "opt_finite": true,
+        "ref_finite": true,
+        "status": "finite"
+      },
+      {
+        "input": 4,
+        "max_abs": 5.364418029785156e-07,
+        "max_rel": 0.005934718064963818,
+        "opt_finite": true,
+        "ref_finite": true,
+        "status": "finite"
+      }
+    ],
+    "output_finite": true,
+    "output_max_abs": 4.76837158203125e-07,
+    "output_max_rel": 0.005889281630516052,
+    "read_weight_max_abs": 1.7881393432617188e-07,
+    "topk_equal": true
+  },
+  "hardware": {
+    "cuda_visible_devices": null,
+    "device": "NVIDIA H20",
+    "device_index": 0
+  },
+  "limits": [
+    "This profile measures the boundary score function in isolation under grad-enabled training mode.",
+    "The optimized path uses PyTorch autograd and does not introduce a custom Triton backward.",
+    "Full-layer throughput and loss were not rerun in this bounded operator-only experiment."
+  ],
+  "optimization": {
+    "changed_semantics": false,
+    "method": "segmented direct three-operand einsum",
+    "removed_temporaries": [
+      "full-sequence [B,T,H,R] index_query",
+      "per-window [B,window,H,E,R] index_value",
+      "full-sequence [B,T,H,E] base score"
+    ],
+    "route_semantics": "same boundary checkpoint, mean-over-head score, stable Top-K and read-weight construction"
+  },
+  "profiles": {
+    "optimized": {
+      "cold_seconds": 0.007435590028762817,
+      "measure_steps": 7,
+      "name": "optimized_segmented_direct_contraction_score",
+      "p50_seconds": 0.006968066096305847,
+      "p90_seconds": 0.008088997006416323,
+      "peak_allocated_gib_max": 0.6795797348022461,
+      "peak_reserved_gib_max": 0.708984375,
+      "samples_seconds": [
+        0.00703023374080658,
+        0.0069144368171691895,
+        0.009677141904830933,
+        0.006970837712287903,
+        0.006968066096305847,
+        0.0069551020860672,
+        0.006949082016944885
+      ],
+      "status": "passed",
+      "warmup_steps": 3
+    },
+    "reference": {
+      "cold_seconds": 0.009790651500225067,
+      "measure_steps": 7,
+      "name": "reference_segmented_score",
+      "p50_seconds": 0.010015606880187988,
+      "p90_seconds": 0.01010889858007431,
+      "peak_allocated_gib_max": 0.1317281723022461,
+      "peak_reserved_gib_max": 0.15234375,
+      "samples_seconds": [
+        0.010155260562896729,
+        0.01000484824180603,
+        0.01001652330160141,
+        0.010077990591526031,
+        0.009991779923439026,
+        0.009997949004173279,
+        0.010015606880187988
+      ],
+      "status": "passed",
+      "warmup_steps": 3
+    }
+  },
+  "provenance": {
+    "benchmark_script_sha256": "39713f2708b25e7a45cb85d858501bcd63f46517b9b8fc6a02822f9563955189",
+    "boundary_source_sha256": "8176ac510ad57a1789e3d67542aa371c93bde6221dc26bed9710a77de3950ef4",
+    "controller_git_branch": "research/state_moe_gdn_round1",
+    "controller_git_sha": "f6dc3cf46e0dcae6a5a865598a606e6968106a92",
+    "runtime_source_root": "/workspace/flash-linear-attention"
+  },
+  "run_id": "refine_b_boundary_score_optimized_h20_20261206",
+  "schema_version": 1,
+  "shape": {
+    "batch": 1,
+    "dtype": "BF16 q with FP32 score accumulation",
+    "index_dim": 4,
+    "key_dim": 64,
+    "num_experts": 16,
+    "num_heads": 8,
+    "read_topk": 2,
+    "refresh_interval": 64,
+    "sequence_length": 4096
+  },
+  "status": "passed_correctness_and_profile",
+  "variant": "B_boundary_score_reduced_materialization_direct_contraction"
+}

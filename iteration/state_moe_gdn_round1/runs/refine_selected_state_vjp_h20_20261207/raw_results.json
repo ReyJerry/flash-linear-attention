@@ -1,0 +1,22 @@
+{
+  "run_id": "selected_state_vjp_h20_9f098388",
+  "source_sha": "9f0983884be2717d3a1f8df927dd12b6d215f80b",
+  "status": "PASS_H20_SELECTED_STATE_VJP",
+  "device": "NVIDIA H20",
+  "shape": {
+    "batch": 2,
+    "length": 96,
+    "experts": 4,
+    "heads": 8,
+    "key_dim": 64,
+    "value_dim": 128,
+    "chunk_size": 32,
+    "read_topk": 2,
+    "num_events": 192,
+    "num_chunks": 8,
+    "rank_minus_one_edges": 192
+  },
+  "elapsed_ms": 170.25529220700264,
+  "finite": true,
+  "backend": "vectorized_owner_major_tensor_vjp"
+}

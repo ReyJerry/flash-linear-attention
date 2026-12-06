@@ -1,0 +1,20 @@
+{
+  "run_id": "selected_state_vjp_h20_9f098388",
+  "source_sha": "9f0983884be2717d3a1f8df927dd12b6d215f80b",
+  "model_id": 2102819,
+  "org_id": 0,
+  "device": "cuda:0",
+  "dtype": "bfloat16_io_fp32_cotangent",
+  "backend": "vectorized_owner_major_tensor_vjp",
+  "batch": 2,
+  "length": 96,
+  "experts": 4,
+  "heads": 8,
+  "key_dim": 64,
+  "value_dim": 128,
+  "chunk_size": 32,
+  "read_topk": 2,
+  "num_events": 192,
+  "num_chunks": 8,
+  "formal_scope": "selected-state route cotangent CUDA smoke gate"
+}

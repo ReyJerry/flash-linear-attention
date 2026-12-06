@@ -308,3 +308,9 @@ outputs and `0.635 GiB` peak allocation. This closes route-gradient coverage
 for the current bridge while retaining an explicit performance limitation in
 score backward. Raw evidence is in
 `runs/refine_exact_shared_route_triton_scores_h20_20261207_r7/raw_results.json`.
+
+The selected-state VJP is now vectorized over owner-major tasks and supports
+CUDA tensors. Its H20 smoke at source SHA `9f098388` covers 192 compact events,
+8 chunks, and 192 initial-state reads with finite outputs in `170 ms`. This
+removes the Python task loop from the route-state cotangent helper. Raw
+evidence is in `runs/refine_selected_state_vjp_h20_20261207/raw_results.json`.

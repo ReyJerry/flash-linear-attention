@@ -275,3 +275,12 @@ warmed P50 `9.393 ms`, and peak allocation `0.489 GiB`. This validates the
 exact fixed-route entry, while dynamic projected-state route selection and
 full D layer integration remain open. Raw evidence is in
 `runs/refine_exact_fixed_route_h20_20261207_r4/raw_results.json`.
+
+The dynamic exact shared bridge now keeps differentiable exact route selection
+and sends its selected IDs and weights into the shared official compact
+autograd entry. The current-source H20 gate at SHA `1bc125d4` covers 192 write
+events, 186 written reads, 6 initial reads, finite route/model gradients, and
+`0.954 GiB` peak allocation. The route-score forward is still the reference
+transition path, so fused route-score efficiency and full D layer integration
+remain open. Raw evidence is in
+`runs/refine_exact_shared_route_h20_20261207/raw_results.json`.

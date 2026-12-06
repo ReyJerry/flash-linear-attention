@@ -1,0 +1,20 @@
+{
+  "run_id": "state_moe_exact_shared_route_h20_20261207_1bc125d4",
+  "source_sha": "1bc125d4cba5fbea3e1b3f97d67c0627b442c13b",
+  "model_id": 2102819,
+  "org_id": 0,
+  "device": "cuda:0",
+  "dtype": "bfloat16_io_fp32_gate_and_cotangent",
+  "backend": "triton",
+  "batch": 2,
+  "length": 96,
+  "experts": 4,
+  "heads": 8,
+  "key_dim": 64,
+  "value_dim": 128,
+  "index_dim": 4,
+  "read_topk": 1,
+  "chunk_size": 32,
+  "route_source": "differentiable_exact_transition_first_reference",
+  "formal_scope": "dynamic exact route selection composed with shared official compact autograd"
+}

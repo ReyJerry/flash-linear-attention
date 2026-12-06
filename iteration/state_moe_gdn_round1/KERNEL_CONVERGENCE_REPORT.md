@@ -314,3 +314,12 @@ CUDA tensors. Its H20 smoke at source SHA `9f098388` covers 192 compact events,
 8 chunks, and 192 initial-state reads with finite outputs in `170 ms`. This
 removes the Python task loop from the route-state cotangent helper. Raw
 evidence is in `runs/refine_selected_state_vjp_h20_20261207/raw_results.json`.
+
+The exact original entry now uses the production shared backward when
+`_use_triton_transition=True`. Its current-source H20 gate at SHA `c455e505`
+executes exact Triton forward, selected-state VJP, and shared compact
+transition VJP with finite gradients and `0.665 GiB` peak allocation. The
+tested T96 path takes `16.6 s`, so exact correctness is closed for this gate
+while route-state recomputation remains the primary efficiency target. Raw
+evidence is in
+`runs/refine_exact_original_triton_h20_20261207_r2/raw_results.json`.

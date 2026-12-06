@@ -1,0 +1,24 @@
+{
+  "run_id": "state_moe_exact_original_triton_h20_r2_c455e505",
+  "source_sha": "c455e5051603ef25353fd6c757956c37724e824c",
+  "status": "PASS_H20_EXACT_ORIGINAL_TRITON_AUTOGRAD",
+  "device": "NVIDIA H20",
+  "torch_version": "2.9.0+cu128",
+  "cuda_version": "12.8",
+  "triton_version": "3.5.0",
+  "shape": {
+    "batch": 2,
+    "length": 96,
+    "experts": 4,
+    "heads": 8,
+    "key_dim": 64,
+    "value_dim": 128,
+    "index_dim": 4,
+    "read_topk": 1,
+    "chunk_size": 32
+  },
+  "elapsed_ms": 16593.98814290762,
+  "peak_allocated_gib": 0.6649842262268066,
+  "finite_gradients": true,
+  "backward_path": "exact original Triton forward -> selected_state_vjp -> shared compact transition VJP"
+}

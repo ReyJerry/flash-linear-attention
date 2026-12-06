@@ -1,0 +1,20 @@
+{
+  "run_id": "state_moe_exact_original_triton_h20_r2_c455e505",
+  "source_sha": "c455e5051603ef25353fd6c757956c37724e824c",
+  "model_id": 2102819,
+  "org_id": 0,
+  "device": "cuda:0",
+  "dtype": "bfloat16_io_fp32_gate_and_cotangent",
+  "backend": "triton",
+  "entry": "exact_projected_state_routing._use_triton_transition=True",
+  "batch": 2,
+  "length": 96,
+  "experts": 4,
+  "heads": 8,
+  "key_dim": 64,
+  "value_dim": 128,
+  "index_dim": 4,
+  "read_topk": 1,
+  "chunk_size": 32,
+  "formal_scope": "exact original Triton forward with selected-state VJP and shared compact transition VJP"
+}

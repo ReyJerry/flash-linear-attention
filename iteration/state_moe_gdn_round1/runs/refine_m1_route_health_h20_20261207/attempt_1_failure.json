@@ -1,0 +1,10 @@
+{
+  "run_id": "refine_m1_route_health_h20_20261207_attempt_1",
+  "job_id": "refine-m1-route-health-h20-20261207-44841a32",
+  "source_sha": "44841a3260f3f8137e4a32786174ec6c5388994d",
+  "status": "FAILED_BEFORE_GPU_EXECUTION",
+  "failure": "ModuleNotFoundError: No module named 'fla.layers.state_moe_mom'",
+  "cause": "The diagnostic runner added its profiling directory but not the repository root to sys.path.",
+  "recovery": "Add the repository root to sys.path and submit a fresh route probe.",
+  "log_path": "/data/codex-nicedata-jobs/refine-m1-route-health-h20-20261207-44841a32/task-0000.log"
+}

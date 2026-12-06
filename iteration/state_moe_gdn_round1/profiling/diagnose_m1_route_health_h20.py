@@ -15,6 +15,7 @@ import torch
 
 
 REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from benchmark_m1_kernel_convergence_h20 import M1Backbone  # noqa: E402

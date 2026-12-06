@@ -1,0 +1,5 @@
+run_id: refine_b_boundary_score_fused_autograd_h20_20261206_r1
+variant: B_fused_route_score_autograd_diagnostic
+device: NVIDIA H20
+status: diagnostic_excluded_from_formal_path
+scope: fused route-logit forward/backward correctness, full-layer regression excluded

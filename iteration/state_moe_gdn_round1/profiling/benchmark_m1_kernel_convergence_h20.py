@@ -496,6 +496,46 @@ def _profile_ddp_training(
     }
 
 
+@torch.no_grad()
+def route_health_snapshot(model: nn.Module, input_ids: torch.Tensor) -> dict[str, Any]:
+    """Collect route statistics after a smoke profile without timing them."""
+    base = model.module if isinstance(model, DistributedDataParallel) else model
+    hidden_states = base.embed_tokens(input_ids)
+    layers: list[dict[str, float | int]] = []
+    for layer_index, block in enumerate(base.layers):
+        normalized = block.attn_norm(hidden_states)
+        metadata = block.attn.route_health_metadata(normalized, detach=True)
+        write_idx = metadata["write_idx"].reshape(-1).to(torch.long)
+        counts = torch.bincount(write_idx, minlength=16).float()
+        probabilities = counts / counts.sum().clamp_min(1.0)
+        active = probabilities > 0
+        entropy = -(probabilities[active] * probabilities[active].log()).sum()
+        layers.append({
+            "layer": layer_index,
+            "effective_experts": float(entropy.exp().item()),
+            "active_experts": int(active.sum().item()),
+            "max_write_share": float(probabilities.max().item()),
+            "write_entropy_nats": float(entropy.item()),
+            "write_gate_mean": float(metadata["write_gate"].float().mean().item()),
+            "effective_beta_mean": float(metadata["beta"].float().mean().item()),
+            "log_decay_mean": float(metadata["log_decay"].float().mean().item()),
+            "read_write_overlap": 1.0,
+        })
+        hidden_states = block(hidden_states)
+    effective_experts = [float(layer["effective_experts"]) for layer in layers]
+    return {
+        "scope": "after optimizer-inclusive aligned smoke; diagnostic pass excluded from timing",
+        "layers": layers,
+        "summary": {
+            "effective_experts_min": min(effective_experts),
+            "effective_experts_median": sorted(effective_experts)[len(effective_experts) // 2],
+            "effective_experts_max": max(effective_experts),
+            "max_write_share_max": max(float(layer["max_write_share"]) for layer in layers),
+            "layers_with_effective_experts_below_2": sum(value < 2.0 for value in effective_experts),
+        },
+    }
+
+
 def run_aligned_8gpu(args: argparse.Namespace) -> None:
     rank, world_size, local_rank, distributed = initialize_distributed()
     if world_size != 8:
@@ -553,6 +593,8 @@ def run_aligned_8gpu(args: argparse.Namespace) -> None:
         grad_accumulation_steps=args.grad_accumulation_steps,
         layer_mode=False,
     )
+    if rank == 0:
+        full_model_profile["route_health_after_profile"] = route_health_snapshot(full_model, batches[0])
     if rank == 0:
         source_files = [
             "fla/layers/state_moe_mom.py",

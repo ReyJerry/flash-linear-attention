@@ -1010,17 +1010,11 @@ def _build_dynamic_boundary_metadata(
                 write_window,
             )
     boundary_states_tensor = torch.stack(boundary_states, dim=1)
-    with torch.no_grad():
-        route_logits = _boundary_read_logits_batched(
-            q,
-            boundary_states_tensor.detach(),
-            route_keys,
-            index_proj,
-            gamma,
-            scale,
-            refresh_interval,
-        )
-        read_idx = _stable_topk(route_logits, read_topk)
+    # The route score is identical for Top-K selection and read-weight
+    # construction.  Keep one differentiable score tensor and use only its
+    # detached view for the discrete selection.  The previous implementation
+    # evaluated the full [B, T, E] score twice, which made route-score cost a
+    # direct duplicate in every complete-layer training step.
     route_logits = _boundary_read_logits_batched(
         q,
         boundary_states_tensor,
@@ -1030,6 +1024,8 @@ def _build_dynamic_boundary_metadata(
         scale,
         refresh_interval,
     )
+    with torch.no_grad():
+        read_idx = _stable_topk(route_logits.detach(), read_topk)
     read_weight = route_logits.gather(dim=-1, index=read_idx).softmax(dim=-1)
     return boundary_states_tensor, read_idx, read_weight
 
@@ -1173,16 +1169,7 @@ def _boundary_impl(
                 refresh_interval,
             )
             with torch.no_grad():
-                dynamic_read_idx = _stable_topk(route_logits, effective_topk)
-            route_logits = _boundary_read_logits_batched(
-                q,
-                boundary_states_tensor,
-                route_keys_f,
-                index_proj,
-                gamma,
-                scale,
-                refresh_interval,
-            )
+                dynamic_read_idx = _stable_topk(route_logits.detach(), effective_topk)
             dynamic_read_weight = route_logits.gather(-1, dynamic_read_idx).softmax(dim=-1)
         else:
             boundary_states_tensor, dynamic_read_idx, dynamic_read_weight = _build_dynamic_boundary_metadata(

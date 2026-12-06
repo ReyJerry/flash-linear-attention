@@ -95,5 +95,6 @@ gradients. The source and test cover dY, dFinal, combined cotangents, empty
 experts, nondivisible chunks, multi-head and rank=-1. CUDA/Triton execution
 and the gate-parameterization chain remain unimplemented. Its execution raw
 record is `runs/refine_shared_transition_adjoint_cpu_20261206/raw_results.json`.
-The existing sparse-readout integration path still exposes a dimension error,
-so this reference has not been promoted to a production backward gate.
+The sparse-readout to transition-adjoint CPU integration gate now passes after
+the shared readout shape fix. This remains a CPU/FP32 reference milestone,
+with CUDA/Triton transition VJP and BF16 production backward still open.

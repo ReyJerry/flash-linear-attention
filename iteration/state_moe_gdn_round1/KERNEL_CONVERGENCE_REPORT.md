@@ -258,3 +258,11 @@ The H20 gate at source SHA `d4c642d8` returns finite gradients with relative
 RMS about `0.7%–1.6%` across transition inputs, including `dWriteGate` at
 `0.99%`. Raw evidence is in
 `runs/refine_transition_gate_h20_20261206/raw_results.json`.
+
+`write_only_core.py` now exposes `fixed_route_write_readout`, an explicit
+autograd entry point that runs official compact write forward, owner-major
+sparse readout, and the shared transition VJP in one graph. The H20 gate at
+source SHA `c5903f0a` covers 192 initial-state and 192 written-state reads,
+finite gradients including `dWriteGate`, warmed P50 `7.178 ms`, and peak
+allocation `0.490 GiB`. Raw evidence is in
+`runs/refine_fixed_route_autograd_h20_20261206/raw_results.json`.

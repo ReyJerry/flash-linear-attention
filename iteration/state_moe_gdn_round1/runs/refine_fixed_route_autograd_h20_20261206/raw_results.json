@@ -1,0 +1,43 @@
+{
+  "run_id": "state_moe_fixed_route_autograd_h20_20261206_c5903f0a",
+  "source_sha": "c5903f0a070ef35c65be19e8b954cba4cfce9b99",
+  "status": "PASS_H20_FIXED_ROUTE_AUTOGRAD",
+  "device": "NVIDIA H20",
+  "torch_version": "2.9.0+cu128",
+  "cuda_version": "12.8",
+  "triton_version": "3.5.0",
+  "shape": {
+    "batch": 2,
+    "length": 96,
+    "experts": 4,
+    "heads": 8,
+    "key_dim": 64,
+    "value_dim": 128,
+    "chunk_size": 32,
+    "read_topk": 2,
+    "num_events": 192,
+    "num_streams": 8,
+    "num_chunks": 8,
+    "rank_minus_one_edges": 192,
+    "rank_nonnegative_edges": 192
+  },
+  "backend": "fla_chunkwise_wy_ut_transition_vjp",
+  "cold_ms": 1295.566588640213,
+  "warm_ms": [
+    7.1777477860450745,
+    6.432697176933289
+  ],
+  "warm_p50_ms": 7.1777477860450745,
+  "peak_allocated_gib": 0.4904947280883789,
+  "finite_gradients": true,
+  "gradient_rms": {
+    "q": 486128064.0,
+    "event_k": 31376369664.0,
+    "event_v": 265729136.0,
+    "event_g": 245950349312.0,
+    "event_beta": 813662797824.0,
+    "event_gate": 627772686336.0,
+    "initial": 1096559488.0,
+    "read_weight": 20718424064.0
+  }
+}

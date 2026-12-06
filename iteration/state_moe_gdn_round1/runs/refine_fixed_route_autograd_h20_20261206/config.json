@@ -1,0 +1,22 @@
+{
+  "run_id": "state_moe_fixed_route_autograd_h20_20261206_c5903f0a",
+  "source_sha": "c5903f0a070ef35c65be19e8b954cba4cfce9b99",
+  "model_id": 2102819,
+  "org_id": 0,
+  "device": "cuda:0",
+  "dtype": "bfloat16_io_fp32_gate_and_cotangent",
+  "backend": "triton",
+  "batch": 2,
+  "length": 96,
+  "experts": 4,
+  "heads": 8,
+  "key_dim": 64,
+  "value_dim": 128,
+  "chunk_size": 32,
+  "read_topk": 2,
+  "route_coverage": {
+    "rank_minus_one_edges": 192,
+    "rank_nonnegative_edges": 192
+  },
+  "formal_scope": "fixed-route official compact write/read autograd entry point"
+}

@@ -1,0 +1,119 @@
+{
+  "run_id": "state_moe_transition_parity_modes_h20_20261206_r4_b7ecd77d",
+  "source_sha": "b7ecd77d9da35e11508c26b4934e39efcb289d49",
+  "status": "DIAGNOSTIC_GPU_CPU_MODE_SPLIT_AFTER_GATE_FIX",
+  "device": "NVIDIA H20",
+  "torch_version": "2.9.0+cu128",
+  "cuda_version": "12.8",
+  "triton_version": "3.5.0",
+  "shape": {
+    "batch": 2,
+    "length": 96,
+    "experts": 4,
+    "heads": 8,
+    "key_dim": 64,
+    "value_dim": 128,
+    "chunk_size": 32,
+    "num_events": 192,
+    "num_streams": 8,
+    "num_chunks": 8
+  },
+  "modes": {
+    "final_state_only": {
+      "d_event_k": {
+        "max_abs": 25769803776.0,
+        "rms": 419087904.0,
+        "reference_rms": 47072010240.0,
+        "relative_rms": 0.008903123438358307
+      },
+      "d_event_v": {
+        "max_abs": 536870912.0,
+        "rms": 8635633.0,
+        "reference_rms": 1507303808.0,
+        "relative_rms": 0.005729191936552525
+      },
+      "d_event_g": {
+        "max_abs": 20058734592.0,
+        "rms": 1480828032.0,
+        "reference_rms": 127592742912.0,
+        "relative_rms": 0.01160589512437582
+      },
+      "d_event_beta": {
+        "max_abs": 162947661824.0,
+        "rms": 6367694848.0,
+        "reference_rms": 785793024000.0,
+        "relative_rms": 0.008103527128696442
+      },
+      "d_initial": {
+        "max_abs": 3221225472.0,
+        "rms": 41571316.0,
+        "reference_rms": 6111417344.0,
+        "relative_rms": 0.006802238058298826
+      }
+    },
+    "chunk_state_only": {
+      "d_event_k": {
+        "max_abs": 1048576.0,
+        "rms": 47092.4921875,
+        "reference_rms": 9662152.0,
+        "relative_rms": 0.004873913247138262
+      },
+      "d_event_v": {
+        "max_abs": 262144.0,
+        "rms": 2959.302490234375,
+        "reference_rms": 775758.625,
+        "relative_rms": 0.003814720781520009
+      },
+      "d_event_g": {
+        "max_abs": 2480416.0,
+        "rms": 288952.96875,
+        "reference_rms": 47556396.0,
+        "relative_rms": 0.006076006218791008
+      },
+      "d_event_beta": {
+        "max_abs": 10171264.0,
+        "rms": 852424.6875,
+        "reference_rms": 204674960.0,
+        "relative_rms": 0.0041647725738584995
+      },
+      "d_initial": {
+        "max_abs": 1048576.0,
+        "rms": 14364.55859375,
+        "reference_rms": 3020072.0,
+        "relative_rms": 0.004756363108754158
+      }
+    },
+    "event_v_new_only": {
+      "d_event_k": {
+        "max_abs": 889192448.0,
+        "rms": 27013686.0,
+        "reference_rms": 2998146304.0,
+        "relative_rms": 0.009010129608213902
+      },
+      "d_event_v": {
+        "max_abs": 134217728.0,
+        "rms": 1256167.5,
+        "reference_rms": 224214160.0,
+        "relative_rms": 0.005602534394711256
+      },
+      "d_event_g": {
+        "max_abs": 1320047616.0,
+        "rms": 115711936.0,
+        "reference_rms": 4350875648.0,
+        "relative_rms": 0.026595091447234154
+      },
+      "d_event_beta": {
+        "max_abs": 5192089600.0,
+        "rms": 462996608.0,
+        "reference_rms": 46831845376.0,
+        "relative_rms": 0.009886362589895725
+      },
+      "d_initial": {
+        "max_abs": 536870912.0,
+        "rms": 5889152.5,
+        "reference_rms": 909414528.0,
+        "relative_rms": 0.006475762464106083
+      }
+    }
+  }
+}

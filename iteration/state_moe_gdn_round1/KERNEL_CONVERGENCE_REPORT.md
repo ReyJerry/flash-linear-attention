@@ -217,6 +217,16 @@ is a compact transition-VJP gate. Full fixed-route sparse-readout gradient
 parity, write-gate parameterization, D layer integration, and aligned 340M
 end-to-end training remain separate acceptance gates.
 
+The first combined BF16-versus-CPU parity measurement was deliberately
+rejected as diagnostic evidence because it was captured before two corrections.
+The mode-split rerun after source SHA `b7ecd77d` covers final-state, chunk-entry
+state, and `fwd_h.v_new` cotangents. The chunk-entry fix reduced relative RMS
+to `0.38%–0.61%` for `dK/dV/dBeta/dInitial`, and the natural-log decay fix
+reduced state-path `dG` to `1.16%` for final-state seeds and `2.66%` for
+`v_new` seeds. Other mode-split gradients remain around `0.5%–1.0%`. The
+result is a diagnostic parity gate, not a full combined acceptance. Raw
+evidence is in `runs/refine_transition_parity_modes_h20_20261206_r4/raw_results.json`.
+
 A follow-up current-source H20 composition gate ran the write-only FLA forward,
 owner-major sparse readout, analytic readout VJP, and compact transition VJP
 with the same BF16 geometry. It covered 384 read edges, split evenly between

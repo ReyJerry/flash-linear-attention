@@ -1,0 +1,141 @@
+{
+  "baseline": {
+    "global_tokens_per_second": 258801.68,
+    "name": "G64 warmed 8xH20",
+    "p50_seconds": 0.506457,
+    "source": "refine_g64_fineweb_warm_entry_20261206_r1/raw_results.json"
+  },
+  "data": {
+    "dataset": "FineWeb-Edu sample 100BT",
+    "parquet": "/mnt/cephfs/akseli/fineweb-edu/sample/100BT/000_00000.parquet",
+    "parquet_row_start": 0,
+    "parquet_rows_total": 726000,
+    "parquet_rows_used": 168,
+    "pretokenized_tokens_per_rank": 180224,
+    "tokenizer_root": "/mnt/cephfs/akseli/tokenizer/TinyLlama_v1.1",
+    "tokenizer_vocab_size": 32000
+  },
+  "formal_training": false,
+  "full_model_profile": {
+    "cold_includes_first_use_jit_and_optimizer_state": true,
+    "cold_seconds": 41.03676228225231,
+    "global_batch_tokens": 131072,
+    "global_tokens_per_second": 173362.3918334721,
+    "global_tokens_per_second_samples": [
+      164862.68676945573,
+      173362.3918334721,
+      176453.730808638,
+      167626.7165957775,
+      176496.64648296227,
+      183795.7196163472,
+      167858.984109279
+    ],
+    "loss_last": 7.310790538787842,
+    "optimizer_included": true,
+    "p50_seconds": 0.7560578659176826,
+    "p90_seconds": 0.7871716722846032,
+    "parameter_count": 374854016,
+    "peak_allocated_gib_max_rank": 9.447457313537598,
+    "peak_reserved_gib_max_rank": 10.900390625,
+    "samples_seconds": [
+      0.7950373888015747,
+      0.7560578659176826,
+      0.7428122907876968,
+      0.7819278612732887,
+      0.7426316738128662,
+      0.7131395675241947,
+      0.7808459028601646
+    ],
+    "status": "passed",
+    "warmup_seconds": [
+      0.8050972893834114,
+      0.7781655676662922,
+      0.7232678309082985
+    ]
+  },
+  "hardware": {
+    "cuda_visible_devices": null,
+    "device": "NVIDIA H20",
+    "distributed_backend": "nccl",
+    "local_rank": 0,
+    "world_size": 8
+  },
+  "layer_profile": {
+    "cold_includes_first_use_jit_and_optimizer_state": true,
+    "cold_seconds": 73.8690758086741,
+    "global_batch_tokens": 131072,
+    "global_tokens_per_second": 4688891.412056763,
+    "global_tokens_per_second_samples": [
+      4598057.410398943,
+      4613198.597231139,
+      4609450.910578594,
+      4724373.136780865,
+      4735464.9639099585,
+      4688891.412056763,
+      4741918.592646223
+    ],
+    "loss_last": 0.0065766796469688416,
+    "optimizer_included": true,
+    "p50_seconds": 0.027953729033470154,
+    "p90_seconds": 0.028463675081729888,
+    "parameter_count": 4235408,
+    "peak_allocated_gib_max_rank": 0.593623161315918,
+    "peak_reserved_gib_max_rank": 1.01171875,
+    "samples_seconds": [
+      0.028505951166152954,
+      0.028412390500307083,
+      0.028435491025447845,
+      0.027743786573410034,
+      0.027678802609443665,
+      0.027953729033470154,
+      0.027641132473945618
+    ],
+    "status": "passed",
+    "warmup_seconds": [
+      0.0389898419380188,
+      0.02835138514637947,
+      0.028142336755990982
+    ]
+  },
+  "provenance": {
+    "controller_git_branch": "research/state_moe_gdn_round1",
+    "controller_git_sha": "6f96c0a6671c1a7ea7fca16c62430fd286abd977",
+    "runtime_source_root": ".",
+    "runtime_source_sha256": {
+      "fla/layers/state_moe_mom.py": "ead7dba0ed52689d5f8041534d10dc337a7c02099efad90ef7962494aca58fed",
+      "fla/ops/state_moe/mom.py": "7eb735fcd997ec3f8f716542d50a9efe2c7daaf47bb0caa3382627ff575faed2",
+      "fla/ops/state_moe/mom_m1.py": "0eba363466749bf000befbcc7a472ab7bda3d263b4ff4ee90dc57a8d2dccae60",
+      "iteration/state_moe_gdn_round1/profiling/benchmark_m1_kernel_convergence_h20.py": "d87d41ea8183180c17cfa6590572e39f9d0ba6c93fa377216a801e982fcc17c0"
+    },
+    "source_sha": "65d2c1a0c01264c054a63593c7cc049e98ccf7e5"
+  },
+  "run_id": "refine_m1_aligned_8gpu_h20_6f96c0a667",
+  "schema_version": 2,
+  "shape": {
+    "chunk_size": 64,
+    "dtype": "BF16 model and inputs with official GDN FP32 accumulation",
+    "experts": 16,
+    "heads": 8,
+    "hidden_size": 1024,
+    "key_dim": 64,
+    "read_topk": 1,
+    "sequence_length": 4096,
+    "value_dim": 128,
+    "write_topk": 1
+  },
+  "status": "passed_aligned_8gpu_layer_full_model_profile",
+  "training_contract": {
+    "betas": [
+      0.9,
+      0.95
+    ],
+    "global_batch_tokens": 131072,
+    "gradient_accumulation_steps": 4,
+    "lr": 0.0003,
+    "micro_batch_size_per_rank": 1,
+    "optimizer": "AdamW(fused=True)",
+    "seed": 42,
+    "weight_decay": 0.1
+  },
+  "variant": "M1 strict 8xH20 aligned layer and full-model training profile"
+}

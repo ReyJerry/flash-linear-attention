@@ -1,0 +1,17 @@
+run_id: refine_m1_aligned_8gpu_h20_6f96c0a667
+job_id: m1-aligned-8gpu-h20-20261207-65d2c1a0-r2
+variant: M1 strict aligned 8-GPU layer and full-model profile
+source_sha: 65d2c1a0c01264c054a63593c7cc049e98ccf7e5
+hardware: 8x NVIDIA H20
+dtype: bf16_model_and_inputs_fp32_accumulation
+model_shape: H1024_T4096_H8_dk64_dv128_E16
+route_semantics: write_top1_equals_read_top1_post_write
+chunk_size: 64
+micro_batch_size_per_rank: 1
+gradient_accumulation_steps: 4
+global_batch_tokens: 131072
+optimizer: AdamW_fused
+warmup_steps: 3
+measure_steps: 7
+formal_training: false
+status: passed_aligned_8gpu_layer_full_model_profile

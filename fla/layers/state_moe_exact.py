@@ -60,6 +60,9 @@ class ExactProjectedStateRouting(StateMoEBackbone):
             Apply causal depthwise q/k/v convolutions. Default: `False`.
         conv_size (int, Optional):
             Causal convolution width. Default: `4`.
+        use_triton_transition (bool, Optional):
+            Use the current production Triton transition backward when the
+            exact shape is admitted. Default: `False`.
     """
 
     def __init__(
@@ -78,6 +81,7 @@ class ExactProjectedStateRouting(StateMoEBackbone):
         use_output_gate: bool = True,
         residual_scale: float = 1.0,
         ablation_mode: str = 'aligned',
+        use_triton_transition: bool = False,
     ) -> None:
         if ablation_mode not in ('aligned', 'legacy_exact'):
             raise ValueError("ablation_mode must be 'aligned' or 'legacy_exact'.")
@@ -93,6 +97,7 @@ class ExactProjectedStateRouting(StateMoEBackbone):
         self.index_dim = index_dim
         self.chunk_size = chunk_size
         self.use_output_gate = use_output_gate
+        self.use_triton_transition = use_triton_transition
         if ablation_mode == 'legacy_exact':
             self._init_legacy(
                 hidden_size,
@@ -226,6 +231,7 @@ class ExactProjectedStateRouting(StateMoEBackbone):
             use_checkpoint=use_checkpoint,
             return_final_state=return_state or return_metadata,
             return_metadata=return_metadata,
+            _use_triton_transition=self.use_triton_transition,
         )
 
         if self.ablation_mode == 'legacy_exact':

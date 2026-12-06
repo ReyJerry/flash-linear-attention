@@ -15,6 +15,7 @@ from fla.layers.state_moe_exact import ExactProjectedStateRouting
 from fla.ops.state_moe.exact import (
     _build_chunk_write_layout,
     _build_chunk_write_layout_reference,
+    _build_compact_transition_adjoint_bridge,
     _sparse_readout_partial_backward,
     exact_projected_state_routing,
     exact_projected_state_routing_reference,
@@ -220,6 +221,40 @@ def test_exact_sparse_readout_partial_backward_matches_reference_adjoint():
 
     for actual, expected in zip(explicit, reference_grads):
         torch.testing.assert_close(actual, expected, rtol=2e-5, atol=2e-6)
+
+
+def test_exact_transition_adjoint_bridge_aggregates_owner_and_rank_minus_one():
+    write_expert = torch.tensor([[1, 0, 1, 2, 0]], dtype=torch.int32)
+    event_tokens, event_mask, rank_by_token = _build_chunk_write_layout_reference(write_expert, experts=3)
+    state = torch.zeros(1, 2, 3, 4, 5)
+    selected_expert = torch.tensor([[[1, 0], [2, 1], [0, 2], [2, 0], [1, 2]]], dtype=torch.int32)
+    selected_rank = torch.tensor([[[0, -1], [0, 1], [1, -1], [-1, 1], [1, 0]]], dtype=torch.int32)
+    selected_has_write = selected_rank >= 0
+    d_selected_state = torch.zeros(1, 5, 2, 2, 4, 5)
+    d_selected_state[:, :, 0] = 1.0
+    d_selected_state[:, :, 1] = 2.0
+
+    bridge = _build_compact_transition_adjoint_bridge(
+        d_selected_state,
+        state,
+        selected_expert,
+        selected_rank,
+        selected_has_write,
+        (event_tokens, event_mask, rank_by_token),
+    )
+
+    assert bridge.transition_input_gradients_ready is False
+    assert bridge.d_k is None and bridge.d_v is None
+    # Token 0 writes expert 1 at rank 0, token 1 writes expert 0 at rank 0,
+    # and rank=-1 routes accumulate into the corresponding initial state.
+    assert torch.equal(bridge.event_owner_cotangent[0, 0], torch.full((2, 4, 5), 1.0))
+    assert torch.equal(bridge.event_owner_cotangent[0, 1], torch.full((2, 4, 5), 1.0))
+    assert torch.equal(bridge.initial_state_cotangent[0, :, 0], torch.full((2, 4, 5), 2.0))
+    assert torch.equal(bridge.initial_state_cotangent[0, :, 2], torch.full((2, 4, 5), 2.0))
+    torch.testing.assert_close(
+        bridge.event_owner_cotangent.sum() + bridge.initial_state_cotangent.sum(),
+        d_selected_state.sum(),
+    )
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason='D2 transition kernel requires H20/CUDA')

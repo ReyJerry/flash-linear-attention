@@ -313,6 +313,139 @@ class ExactRouteMetadata:
         }
 
 
+@dataclass(frozen=True)
+class CompactTransitionAdjointBridge:
+    """Sparse cotangent hand-off from D readout to the write transition.
+
+    ``event_owner_cotangent`` has one row per original write token and keeps
+    the event owner in original time order.  ``event_tokens`` and
+    ``event_mask`` provide the compact expert-major mapping consumed by a
+    future WY/UT transition backward.  ``initial_state_cotangent`` contains
+    only reads whose expert has no causal write in the chunk.  The input
+    gradients are intentionally optional until the transition backward accepts
+    arbitrary event-state seeds.  This makes the missing composition explicit
+    instead of silently dropping ``d_selected_state`` or calling a reference
+    autograd graph.
+    """
+
+    event_owner_cotangent: torch.Tensor
+    initial_state_cotangent: torch.Tensor
+    final_state_cotangent: torch.Tensor | None
+    event_tokens: torch.Tensor
+    event_experts: torch.Tensor
+    event_ranks: torch.Tensor
+    event_mask: torch.Tensor
+    d_k: torch.Tensor | None
+    d_v: torch.Tensor | None
+    d_log_decay: torch.Tensor | None
+    d_beta: torch.Tensor | None
+    d_write_gate: torch.Tensor | None
+    transition_input_gradients_ready: bool = False
+
+
+def _build_compact_transition_adjoint_bridge(
+    d_selected_state: torch.Tensor,
+    state: torch.Tensor,
+    selected_expert: torch.Tensor,
+    selected_rank: torch.Tensor,
+    selected_has_write: torch.Tensor,
+    compact_write_layout: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
+    grad_final_state: torch.Tensor | None = None,
+) -> CompactTransitionAdjointBridge:
+    """Aggregate sparse read cotangents by compact write-event owner.
+
+    This is the composable bridge between the sparse readout VJP and the
+    compact transition backward.  It performs only owner/index reductions and
+    never reconstructs a State history.  A write transition VJP can consume
+    ``event_owner_cotangent`` together with the saved compact layout and emit
+    ``d_k/d_v/d_log_decay/d_beta/d_write_gate``.  Until that VJP is wired, the
+    fields remain ``None`` and the readiness flag stays false.
+    """
+
+    batch = state.shape[0]
+    length = selected_expert.shape[1]
+    heads, key_dim, value_dim = state.shape[1], state.shape[3], state.shape[4]
+    experts = state.shape[2]
+    event_tokens, event_mask, rank_by_token = compact_write_layout
+    del rank_by_token
+    if d_selected_state.shape != (
+        batch,
+        length,
+        selected_expert.shape[-1],
+        heads,
+        key_dim,
+        value_dim,
+    ):
+        raise ValueError(
+            'd_selected_state must have shape [B, T, read_topk, H, K, V], '
+            f'got {tuple(d_selected_state.shape)}'
+        )
+
+    d_selected_state = d_selected_state.float()
+    selected_expert = selected_expert.to(torch.long)
+    selected_rank = selected_rank.to(torch.long)
+    selected_has_write = selected_has_write.to(torch.bool)
+    read_topk = selected_expert.shape[-1]
+    batch_index = torch.arange(batch, device=state.device, dtype=torch.long)[:, None, None].expand(
+        batch, length, read_topk
+    )
+    safe_rank = selected_rank.clamp_min(0)
+    selected_event_tokens = event_tokens[batch_index, selected_expert, safe_rank].to(torch.long)
+    valid_write = selected_has_write & (selected_rank >= 0) & (safe_rank < event_tokens.shape[-1])
+
+    event_owner_cotangent = torch.zeros(
+        batch * length,
+        heads,
+        key_dim,
+        value_dim,
+        device=state.device,
+        dtype=torch.float32,
+    )
+    owner_index = (batch_index * length + selected_event_tokens).reshape(-1)
+    owner_values = d_selected_state.reshape(-1, heads, key_dim, value_dim)
+    event_owner_cotangent.index_add_(0, owner_index[valid_write.reshape(-1)], owner_values[valid_write.reshape(-1)])
+    event_owner_cotangent = event_owner_cotangent.reshape(batch, length, heads, key_dim, value_dim)
+
+    initial_state_cotangent = torch.zeros(
+        batch,
+        heads,
+        experts,
+        key_dim,
+        value_dim,
+        device=state.device,
+        dtype=torch.float32,
+    )
+    valid_initial = (~valid_write).reshape(-1)
+    initial_index = (batch_index * experts + selected_expert).reshape(-1)
+    initial_values = d_selected_state.permute(0, 1, 2, 3, 4, 5).reshape(-1, heads, key_dim, value_dim)
+    initial_flat = initial_state_cotangent.permute(0, 2, 1, 3, 4).reshape(
+        batch * experts, heads, key_dim, value_dim
+    )
+    initial_flat.index_add_(0, initial_index.reshape(-1)[valid_initial], initial_values[valid_initial])
+    initial_state_cotangent = initial_flat.reshape(batch, experts, heads, key_dim, value_dim).permute(0, 2, 1, 3, 4).contiguous()
+
+    event_experts = torch.arange(experts, device=state.device, dtype=torch.int32)[:, None].expand(
+        experts, event_tokens.shape[-1]
+    )
+    event_ranks = torch.arange(event_tokens.shape[-1], device=state.device, dtype=torch.int32)[None, :].expand(
+        experts, event_tokens.shape[-1]
+    )
+    return CompactTransitionAdjointBridge(
+        event_owner_cotangent=event_owner_cotangent,
+        initial_state_cotangent=initial_state_cotangent,
+        final_state_cotangent=grad_final_state,
+        event_tokens=event_tokens,
+        event_experts=event_experts,
+        event_ranks=event_ranks,
+        event_mask=event_mask,
+        d_k=None,
+        d_v=None,
+        d_log_decay=None,
+        d_beta=None,
+        d_write_gate=None,
+    )
+
+
 class _TensorCheckpoint(torch.autograd.Function):
     """Checkpoint a tensor-only chunk without allocating a dummy tensor."""
 

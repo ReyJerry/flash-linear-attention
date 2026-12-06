@@ -21,7 +21,7 @@ sys.path.insert(0, str(REPO))
 
 from fla.ops.state_moe.sparse_plan import ReadPlan, WritePlan  # noqa: E402
 from fla.ops.state_moe.sparse_readout import owner_major_sparse_readout  # noqa: E402
-from fla.ops.state_moe.static_chunk import static_state_moe_chunk  # noqa: E402
+from fla.ops.state_moe.static_chunk import _static_write_only_reference, static_state_moe_chunk  # noqa: E402
 from fla.ops.state_moe.write_only_core import compact_write_transition  # noqa: E402
 
 
@@ -115,6 +115,23 @@ def main() -> None:
             output_final_state=True,
             checkpoint_chunks=False,
         )
+        official_chunks, official_event_v_new, official_event_g_cumsum, official_final_compact = compact_write_transition(
+            compact_k,
+            compact_v,
+            compact_g,
+            compact_beta,
+            compact_initial,
+            write_plan,
+        )
+        reference_chunks, reference_event_v_new, reference_event_g_cumsum, reference_final_compact = _static_write_only_reference(
+            compact_k,
+            compact_v,
+            compact_g,
+            compact_beta,
+            compact_initial[0],
+            write_plan.stream_offsets,
+            chunk_size,
+        )
     output_delta = (actual.float() - expected.float()).abs()
     state_delta = (actual_final.float() - expected_final.float()).abs()
     output_relative_rms = float(
@@ -123,6 +140,18 @@ def main() -> None:
     state_relative_rms = float(
         state_delta.square().mean().sqrt().div(expected_final.float().square().mean().sqrt().clamp_min(1e-6)).item()
     )
+    def relative_rms(actual_value: torch.Tensor, reference_value: torch.Tensor) -> float:
+        delta = actual_value.float() - reference_value.float()
+        return float(delta.square().mean().sqrt().div(reference_value.float().square().mean().sqrt().clamp_min(1e-6)).item())
+
+    transition_parity = {
+        "chunk_entry_relative_rms": relative_rms(official_chunks, reference_chunks),
+        "event_v_new_relative_rms": relative_rms(official_event_v_new, reference_event_v_new),
+        "event_g_cumsum_relative_rms": relative_rms(official_event_g_cumsum, reference_event_g_cumsum),
+        "final_state_relative_rms": relative_rms(official_final_compact, reference_final_compact),
+        "official_final_norm": float(official_final_compact.float().square().mean().sqrt().item()),
+        "reference_final_norm": float(reference_final_compact.float().square().mean().sqrt().item()),
+    }
     with torch.enable_grad():
         vjp_chunk_states, vjp_event_v_new, vjp_event_g_cumsum, _ = compact_write_transition(
             compact_k.detach(),
@@ -203,6 +232,7 @@ def main() -> None:
             "finite": bool(torch.isfinite(actual.float()).all() and torch.isfinite(actual_final.float()).all()),
             "vjp_finite": bool(vjp_finite),
         },
+        "transition_parity": transition_parity,
         "timing": {
             "warmup": args.warmup,
             "repeats": args.repeats,

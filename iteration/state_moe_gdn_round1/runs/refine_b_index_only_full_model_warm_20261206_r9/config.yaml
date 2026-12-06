@@ -1,0 +1,12 @@
+run_id: refine_b_index_only_full_model_warm_20261206_r9
+job_id: refine-b-index-only-full-model-warm-20261206-r9
+variant: B_boundary_index_only_full_model_warm_route_batched
+parameters: 374687936
+context_length: 4096
+global_batch_tokens: 131072
+world_size: 8
+dtype: bfloat16
+ddp_find_unused_parameters: false
+ddp_static_graph: false
+route_score_batch_windows: 8
+status: passed_short_warmed_full_model_ratio_016779

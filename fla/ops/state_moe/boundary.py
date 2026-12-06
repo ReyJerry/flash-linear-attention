@@ -725,24 +725,39 @@ def _boundary_read_logits_batched(
     qf = q.float()
     route_keys_f = route_keys.float()
     index_proj_f = index_proj.float()
-    base = torch.einsum("bthk,ek->bthe", qf, route_keys_f) * route_scale
-    index_query = torch.einsum("bthk,kr->bthr", qf, index_proj_f)
     gamma_f = _broadcast_gamma(gamma, batch, length, heads)
-    dynamic_segments: list[torch.Tensor] = []
-    for start in range(0, length, refresh_interval):
-        end = min(start + refresh_interval, length)
-        state_index = boundary_states[:, start // refresh_interval].float()
+    # Keep the differentiable training path segmented through the final
+    # [B, window, E] logits.  The previous implementation materialized both
+    # a full-sequence base score and a [B, window, H, E, R] index_value for
+    # every window before multiplying by index_query.  Contracting the three
+    # operands directly preserves the exact score while avoiding that
+    # E-by-R temporary and the full-sequence [B, T, H, R] query tensor.
+    score_segments: list[torch.Tensor] = []
+    # Batch eight refresh windows per launch. This bounds the temporary index
+    # state to 512 tokens at the production refresh interval while reducing
+    # the Python/Einsum launch count from 64 to 8 for T4096.
+    route_segment_size = refresh_interval * 8
+    for start in range(0, length, route_segment_size):
+        end = min(start + route_segment_size, length)
+        q_segment = qf[:, start:end]
+        boundary_start = start // refresh_interval
+        boundary_ids = (
+            torch.arange(start, end, device=q.device, dtype=torch.long) // refresh_interval
+        ) - boundary_start
+        state_index = boundary_states[:, boundary_start:].index_select(1, boundary_ids).float()
         state_index = state_index[..., : index_proj.shape[-1]]
-        index_value = torch.einsum(
-            "bthk,bhekr->bther",
-            qf[:, start:end],
+        index_query = torch.einsum("bthk,kr->bthr", q_segment, index_proj_f)
+        base = torch.einsum("bthk,ek->bthe", q_segment, route_keys_f) * route_scale
+        dynamic = torch.einsum(
+            "bthk,bthekr,bthr->bthe",
+            q_segment,
             state_index,
+            index_query,
         )
-        dynamic_segments.append(
-            (index_value * index_query[:, start:end].unsqueeze(-2)).sum(dim=-1)
+        score_segments.append(
+            (base + gamma_f[:, start:end].unsqueeze(-1) * dynamic).mean(dim=2)
         )
-    dynamic = torch.cat(dynamic_segments, dim=1)
-    return (base + gamma_f.unsqueeze(-1) * dynamic).mean(dim=2)
+    return torch.cat(score_segments, dim=1)
 
 
 def _build_dynamic_boundary_metadata(

@@ -76,3 +76,9 @@ The source-backed reference inventory is in `REFERENCE_PORT_MAP.md`. The
 SSE supplemental, SDM Python hot paths, PHBA owner metadata, and FLA GDN call
 chain are mapped there. SDM CUDA thread-level details remain explicitly
 unverified, and no restricted source was copied into this repository.
+
+D now has a `CompactTransitionAdjointBridge` that groups sparse selected-state
+cotangents by original write owner and routes `rank=-1` reads into initial
+state gradients. Its unit gate passes, but the bridge intentionally leaves
+`dK/dV/d_log_decay/d_beta/d_write_gate` unset until the compact WY/UT VJP is
+connected. This is a composition milestone, not a formal D backward gate.

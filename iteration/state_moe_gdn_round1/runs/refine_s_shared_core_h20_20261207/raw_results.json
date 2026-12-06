@@ -1,0 +1,56 @@
+{
+  "run_id": "refine_s_shared_core_h20_20261207_5d002e29",
+  "status": "FAILED_S_SHARED_CORE_REFERENCE_PARITY",
+  "variant": "S shared write-only WY/UT owner-major sparse readout",
+  "source_sha": "5d002e291d7c9bb74d31cad79ed47835871b3ad9",
+  "device": "NVIDIA H20",
+  "precision": "BF16 q/k/v I/O with FP32 decay/beta/state accumulation",
+  "shape": {
+    "batch": 1,
+    "length": 512,
+    "heads": 8,
+    "key_dim": 64,
+    "value_dim": 128,
+    "experts": 16,
+    "read_topk": 2,
+    "chunk_size": 64
+  },
+  "parity": {
+    "output_max_abs": 4572.75,
+    "output_rms": 54.591575622558594,
+    "final_state_max_abs": 6367.703125,
+    "final_state_rms": 174.06101989746094,
+    "finite": true,
+    "vjp_finite": true
+  },
+  "timing": {
+    "warmup": 2,
+    "repeats": 3,
+    "p50_seconds": 0.0013060979545116425,
+    "p90_seconds": 0.0013060979545116425,
+    "tokens_per_second": 392007.351540061,
+    "samples_seconds": [
+      0.0013593770563602448,
+      0.0013060979545116425,
+      0.0012967027723789215
+    ]
+  },
+  "memory": {
+    "peak_allocated_gib": 0.11399555206298828,
+    "peak_reserved_gib": 1.76171875
+  },
+  "route_contract": {
+    "write_rows": 512,
+    "read_edges": 1024,
+    "read_tasks": 1024,
+    "read_events_excluded_from_transition": true,
+    "inference_only_upstream_transition_backward": true
+  },
+  "source_file_sha256": {
+    "fla/ops/state_moe/write_only_core.py": "cdd4358350977355a6ae1131b3e6b86c79a6f3abe682a2c9610114bf70bc06f9",
+    "fla/ops/state_moe/sparse_readout.py": "27df554fe71fbba6054613bc9a4e9209498df49316792c208abb98f704ac1ff9",
+    "iteration/state_moe_gdn_round1/profiling/benchmark_s_shared_core_h20.py": "a21a3edd7620729818322988f30dc5ca62c5a2bba3aaa7d7ff75e922fbf2c26f"
+  },
+  "accepted_for_formal_gate": false,
+  "failure": "Independent recurrent reference parity failed. Output max abs 4572.75 and final-state max abs 6367.703125. Analytic VJP remained finite."
+}

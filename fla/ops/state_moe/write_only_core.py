@@ -242,9 +242,178 @@ def fixed_route_write_backward_bridge(
     )
 
 
+class _FixedRouteWriteReadoutFunction(torch.autograd.Function):
+    """Autograd bridge for official compact writes plus fixed sparse reads."""
+
+    @staticmethod
+    def forward(
+        ctx,
+        q: torch.Tensor,
+        raw_event_k: torch.Tensor,
+        raw_event_v: torch.Tensor,
+        raw_event_g: torch.Tensor,
+        raw_event_beta: torch.Tensor,
+        raw_event_gate: torch.Tensor | None,
+        compact_initial: torch.Tensor,
+        read_weight: torch.Tensor,
+        write_plan: WritePlan,
+        read_plan: ReadPlan,
+        scale: float,
+        backend: TransitionAdjointBackend,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        initial_view = compact_initial[0] if compact_initial.ndim == 5 else compact_initial
+        batch = write_plan.sequence.batch
+        experts = write_plan.num_experts
+        heads, key_dim, value_dim = initial_view.shape[1:]
+        initial_public = initial_view.reshape(batch, experts, heads, key_dim, value_dim).permute(
+            0, 2, 1, 3, 4
+        ).contiguous()
+        chunk_states, event_v_new, event_g_cumsum, final_state = compact_write_transition(
+            raw_event_k,
+            raw_event_v,
+            raw_event_g,
+            raw_event_beta,
+            compact_initial,
+            write_plan,
+            event_gate=raw_event_gate,
+        )
+        output = owner_major_sparse_readout(
+            q,
+            raw_event_k,
+            event_v_new,
+            event_g_cumsum,
+            chunk_states,
+            initial_public,
+            read_weight,
+            write_plan,
+            read_plan,
+            scale,
+        )
+        ctx.save_for_backward(
+            q,
+            raw_event_k,
+            raw_event_v,
+            raw_event_g,
+            raw_event_beta,
+            compact_initial,
+            read_weight,
+            event_v_new,
+            event_g_cumsum,
+            chunk_states,
+        )
+        ctx.raw_event_gate = raw_event_gate
+        ctx.write_plan = write_plan
+        ctx.read_plan = read_plan
+        ctx.scale = float(scale)
+        ctx.backend = backend
+        return output, final_state
+
+    @staticmethod
+    def backward(ctx, grad_output: torch.Tensor, grad_final_state: torch.Tensor | None):
+        (
+            q,
+            raw_event_k,
+            raw_event_v,
+            raw_event_g,
+            raw_event_beta,
+            compact_initial,
+            read_weight,
+            event_v_new,
+            event_g_cumsum,
+            chunk_states,
+        ) = ctx.saved_tensors
+        initial_view = compact_initial[0] if compact_initial.ndim == 5 else compact_initial
+        batch = ctx.write_plan.sequence.batch
+        experts = ctx.write_plan.num_experts
+        heads, key_dim, value_dim = initial_view.shape[1:]
+        initial_public = initial_view.reshape(batch, experts, heads, key_dim, value_dim).permute(
+            0, 2, 1, 3, 4
+        ).contiguous()
+        result, readout_grads = fixed_route_write_backward_bridge(
+            grad_output=grad_output,
+            q=q,
+            event_k=raw_event_k,
+            event_v_new=event_v_new,
+            event_g_cumsum=event_g_cumsum,
+            chunk_states=chunk_states,
+            initial_state=initial_public,
+            read_weight=read_weight,
+            write_plan=ctx.write_plan,
+            read_plan=ctx.read_plan,
+            raw_event_k=raw_event_k,
+            raw_event_v=raw_event_v,
+            raw_event_g=raw_event_g,
+            raw_event_beta=raw_event_beta,
+            compact_initial=compact_initial,
+            grad_final_state=grad_final_state,
+            scale=ctx.scale,
+            raw_event_gate=ctx.raw_event_gate,
+            backend=ctx.backend,
+        )
+        d_q = None if readout_grads is None else readout_grads[0]
+        d_read_weight = None if readout_grads is None else readout_grads[6]
+
+        def restore_event_gradient(gradient: torch.Tensor, source: torch.Tensor) -> torch.Tensor:
+            restored = gradient.unsqueeze(0)
+            return restored.to(dtype=source.dtype).reshape_as(source)
+
+        d_event_gate = result.d_event_gate
+        if d_event_gate is not None and ctx.raw_event_gate is not None:
+            d_event_gate = d_event_gate.reshape_as(ctx.raw_event_gate).to(ctx.raw_event_gate.dtype)
+        return (
+            d_q,
+            restore_event_gradient(result.d_event_k, raw_event_k),
+            restore_event_gradient(result.d_event_v, raw_event_v),
+            restore_event_gradient(result.d_event_g, raw_event_g),
+            restore_event_gradient(result.d_event_beta, raw_event_beta),
+            d_event_gate,
+            result.d_initial.to(dtype=compact_initial.dtype),
+            d_read_weight,
+            None,
+            None,
+            None,
+            None,
+        )
+
+
+def fixed_route_write_readout(
+    q: torch.Tensor,
+    raw_event_k: torch.Tensor,
+    raw_event_v: torch.Tensor,
+    raw_event_g: torch.Tensor,
+    raw_event_beta: torch.Tensor,
+    compact_initial: torch.Tensor,
+    read_weight: torch.Tensor,
+    write_plan: WritePlan,
+    read_plan: ReadPlan,
+    *,
+    raw_event_gate: torch.Tensor | None = None,
+    scale: float | None = None,
+    backend: TransitionAdjointBackend = "cpu_reference",
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Run fixed-route compact writes and sparse reads with an explicit VJP."""
+    if scale is None:
+        scale = q.shape[-1] ** -0.5
+    return _FixedRouteWriteReadoutFunction.apply(
+        q,
+        raw_event_k,
+        raw_event_v,
+        raw_event_g,
+        raw_event_beta,
+        raw_event_gate,
+        compact_initial,
+        read_weight,
+        write_plan,
+        read_plan,
+        float(scale),
+        backend,
+    )
+
+
 __all__ = [
     "build_state_moe_plans",
     "compact_write_transition",
     "fixed_route_write_only_bridge",
     "fixed_route_write_backward_bridge",
+    "fixed_route_write_readout",
 ]

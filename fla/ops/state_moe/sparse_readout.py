@@ -441,21 +441,18 @@ def selected_state_vjp(
     write_plan: WritePlan,
     read_plan: ReadPlan,
 ) -> tuple[torch.Tensor, ...]:
-    """CPU/reference VJP for fixed-route selected-state cotangents.
+    """Owner-major VJP for fixed-route selected-state cotangents.
 
     ``d_selected_state`` has shape ``[B, T, Kr, H, K, V]`` and follows the
     original query/slot order of ``ReadPlan``.  The returned tuple uses the
     same ABI as :func:`sparse_readout_vjp`.
 
-    The implementation consumes owner-major tasks from ``ReadPlan`` and only
-    walks the selected compact write prefix for each edge.  It does not build
-    a state history or rerun route selection.  CUDA inputs are rejected until
-    the owner-major reduction is lowered to Triton.
+    The implementation consumes owner-major tasks from ``ReadPlan`` and
+    gathers only the selected compact write prefix for each edge. It does not
+    build a state history or rerun route selection. The tensor reductions are
+    shared by CPU and CUDA, with a future Triton lowering able to replace the
+    bounded local-prefix gather.
     """
-    tensors = (d_selected_state, q, event_k, event_v_new, event_g_cumsum, chunk_states, initial_state)
-    if any(tensor.is_cuda for tensor in tensors):
-        raise NotImplementedError("selected_state_vjp is currently a CPU/reference backend")
-
     event_k_in, event_v_in, event_g_in, chunk_states_in = _validate_readout_inputs(
         q,
         event_k,
@@ -473,6 +470,7 @@ def selected_state_vjp(
     if tuple(d_selected_state.shape) != expected:
         raise ValueError(f"d_selected_state has shape {tuple(d_selected_state.shape)}, expected {expected}")
 
+    device = event_k_in.device
     dq = torch.zeros_like(q, dtype=torch.float32)
     devent_k = torch.zeros_like(event_k_in, dtype=torch.float32)
     devent_v = torch.zeros_like(event_v_in, dtype=torch.float32)
@@ -480,47 +478,105 @@ def selected_state_vjp(
     dchunk = torch.zeros_like(chunk_states_in, dtype=torch.float32)
     dinitial = torch.zeros_like(initial_state, dtype=torch.float32)
     dread = torch.zeros_like(read_plan.read_weight, dtype=torch.float32)
+    if read_plan.num_tasks == 0:
+        return (
+            dq.to(q.dtype),
+            devent_k.to(event_k_in.dtype),
+            devent_v.to(event_v_in.dtype),
+            devent_g.to(event_g_in.dtype),
+            dchunk.to(chunk_states_in.dtype),
+            dinitial.to(initial_state.dtype),
+            dread.to(read_plan.read_weight.dtype),
+        )
 
-    d_selected_flat = d_selected_state.reshape(batch * length * read_plan.topk, heads, key_dim, value_dim).float()
-    task_edges = read_plan.task_edge_ids.to(torch.long)
+    d_selected_flat = d_selected_state.reshape(
+        batch * length * read_plan.topk, heads, key_dim, value_dim
+    ).float()
+    task_edges = read_plan.task_edge_ids.to(device=device, dtype=torch.long)
     d_tasks = d_selected_flat.index_select(0, task_edges)
-    task_batch = read_plan.task_query_batch.to(torch.long)
-    task_expert = read_plan.task_experts.to(torch.long)
-    task_chunk = read_plan.task_owner_chunk.to(torch.long)
-    task_local = read_plan.task_owner_local_rank.to(torch.long)
-    task_event = read_plan.task_event_ids.to(torch.long)
-    log2 = math.log(2.0)
+    task_batch = read_plan.task_query_batch.to(device=device, dtype=torch.long)
+    task_expert = read_plan.task_experts.to(device=device, dtype=torch.long)
+    task_chunk = read_plan.task_owner_chunk.to(device=device, dtype=torch.long)
+    task_local = read_plan.task_owner_local_rank.to(device=device, dtype=torch.long)
+    task_event = read_plan.task_event_ids.to(device=device, dtype=torch.long)
+    is_initial = task_chunk < 0
+    safe_chunk = task_chunk.clamp_min(0)
+    safe_event = task_event.clamp_min(0)
+    safe_local = task_local.clamp_min(0)
+    end_g = event_g_in.index_select(0, safe_event).float()
+    end_g = torch.where(is_initial[:, None], torch.zeros_like(end_g), end_g)
 
-    for task in range(read_plan.num_tasks):
-        d_state = d_tasks[task]
-        batch_id = int(task_batch[task])
-        expert = int(task_expert[task])
-        chunk_id = int(task_chunk[task])
-        if chunk_id < 0:
-            dinitial[batch_id, :, expert] += d_state
-            continue
+    init_index = task_batch * write_plan.num_experts + task_expert
+    initial_flat = dinitial.permute(0, 2, 1, 3, 4).reshape(
+        batch * write_plan.num_experts, heads, key_dim, value_dim
+    )
+    initial_flat.index_add_(0, init_index[is_initial], d_tasks[is_initial])
+    dinitial = initial_flat.reshape(
+        batch, write_plan.num_experts, heads, key_dim, value_dim
+    ).permute(0, 2, 1, 3, 4).contiguous()
 
-        local = int(task_local[task])
-        end_event = int(task_event[task])
-        start_event = int(write_plan.chunk_offsets[chunk_id])
-        end_g = event_g_in[end_event].float()
+    written = ~is_initial
+    if written.any():
         end_decay = torch.exp2(end_g)
-        dchunk[chunk_id] += end_decay[:, None, None] * d_state
+        dchunk.index_add_(
+            0,
+            safe_chunk[written],
+            end_decay[written, :, None, None] * d_tasks[written],
+        )
 
-        boundary_dot = (d_state * chunk_states_in[chunk_id].float()).sum(dim=(1, 2))
-        devent_g[end_event] += log2 * end_decay * boundary_dot
-        for offset in range(local + 1):
-            event_id = start_event + offset
-            gate = torch.exp2(end_g - event_g_in[event_id].float())
-            key = event_k_in[event_id].float()
-            value = event_v_in[event_id].float()
-            d_value = torch.einsum("hkv,hk->hv", d_state, key)
-            d_key = torch.einsum("hkv,hv->hk", d_state, value)
-            local_dot = (d_state * key[:, :, None] * value[:, None, :]).sum(dim=(1, 2))
-            devent_v[event_id] += gate[:, None] * d_value
-            devent_k[event_id] += gate[:, None] * d_key
-            devent_g[event_id] -= log2 * gate * local_dot
-            devent_g[end_event] += log2 * gate * local_dot
+    positions = torch.arange(write_plan.chunk_size, device=device, dtype=torch.long)
+    chunk_offsets = write_plan.chunk_offsets.to(device=device, dtype=torch.long)
+    start_event = chunk_offsets.index_select(0, safe_chunk)
+    event_ids = start_event[:, None] + positions[None, :]
+    valid = (positions[None, :] <= safe_local[:, None]) & written[:, None]
+    event_ids = event_ids.clamp_max(max(0, write_plan.num_events - 1))
+    flat_event_ids = event_ids.reshape(-1)
+    keys = event_k_in.index_select(0, flat_event_ids).reshape(
+        read_plan.num_tasks, write_plan.chunk_size, heads, key_dim
+    ).float()
+    values = event_v_in.index_select(0, flat_event_ids).reshape(
+        read_plan.num_tasks, write_plan.chunk_size, heads, value_dim
+    ).float()
+    gates = event_g_in.index_select(0, flat_event_ids).reshape(
+        read_plan.num_tasks, write_plan.chunk_size, heads
+    ).float()
+    decay = torch.exp2(end_g[:, None, :] - gates) * valid[:, :, None]
+    d_state = d_tasks[:, None].expand(
+        -1, write_plan.chunk_size, -1, -1, -1
+    )
+    d_value = torch.einsum("nlhkv,nlhk->nlhv", d_state, keys)
+    d_key = torch.einsum("nlhkv,nlhv->nlhk", d_state, values)
+    local_dot = torch.einsum("nlhkv,nlhk,nlhv->nlh", d_state, keys, values)
+    d_value = decay[:, :, :, None] * d_value
+    d_key = decay[:, :, :, None] * d_key
+    d_g_local = -math.log(2.0) * decay * local_dot
+    if written.any():
+        boundary_dot = (
+            d_tasks * chunk_states_in.index_select(0, safe_chunk).float()
+        ).sum(dim=(2, 3))
+        d_g_end = math.log(2.0) * torch.exp2(end_g) * boundary_dot
+        d_g_end = d_g_end - d_g_local.sum(dim=1)
+        d_g_end = torch.where(written[:, None], d_g_end, torch.zeros_like(d_g_end))
+        devent_g_flat = devent_g.reshape(write_plan.num_events * heads)
+        end_owner = safe_event[written, None] * heads + torch.arange(
+            heads, device=device, dtype=torch.long
+        )[None, :]
+        devent_g_flat.index_add_(
+            0, end_owner.reshape(-1), d_g_end[written].reshape(-1)
+        )
+
+    event_owner = event_ids[:, :, None] * heads + torch.arange(
+        heads, device=device, dtype=torch.long
+    )[None, None, :]
+    valid_heads = valid[:, :, None].expand(-1, -1, heads)
+    devent_k_flat = devent_k.reshape(write_plan.num_events * heads, key_dim)
+    devent_v_flat = devent_v.reshape(write_plan.num_events * heads, value_dim)
+    devent_g_flat = devent_g.reshape(write_plan.num_events * heads)
+    owner_flat = event_owner.reshape(-1)
+    mask_flat = valid_heads.reshape(-1)
+    devent_k_flat.index_add_(0, owner_flat[mask_flat], d_key.reshape(-1, key_dim)[mask_flat])
+    devent_v_flat.index_add_(0, owner_flat[mask_flat], d_value.reshape(-1, value_dim)[mask_flat])
+    devent_g_flat.index_add_(0, owner_flat[mask_flat], d_g_local.reshape(-1)[mask_flat])
 
     return (
         dq.to(q.dtype),

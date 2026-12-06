@@ -271,9 +271,13 @@ if triton is not None:
         stream_base = (batch_id * experts + expert) * length
         for event in range(CHUNK_SIZE):
             compact_event = target_chunk * CHUNK_SIZE + event
-            event_base = ((stream_base + compact_event) * heads + head)
-            event_active = tl.load(event_mask_ptr + (batch_id * experts + expert) * length + compact_event)
-            active = event_active & has_write & (event <= target_local)
+            event_valid = compact_event < length
+            safe_compact_event = tl.minimum(compact_event, length - 1)
+            event_base = ((stream_base + safe_compact_event) * heads + head)
+            event_active = tl.load(
+                event_mask_ptr + (batch_id * experts + expert) * length + safe_compact_event
+            )
+            active = event_valid & event_active & has_write & (event <= target_local)
             k = tl.load(
                 event_k_ptr + event_base * key_dim + key_offsets,
                 mask=key_mask,
@@ -286,7 +290,7 @@ if triton is not None:
             ).to(tl.float32)
             log_decay = tl.load(event_log_decay_ptr + event_base).to(tl.float32)
             beta = tl.load(event_beta_ptr + event_base).to(tl.float32)
-            gate = tl.load(event_gate_ptr + (batch_id * experts + expert) * length + compact_event).to(tl.float32)
+            gate = tl.load(event_gate_ptr + (batch_id * experts + expert) * length + safe_compact_event).to(tl.float32)
             decay = tl.where(active, tl.exp(log_decay), 1.0)
             beta_eff = tl.where(active, beta * gate, 0.0)
             state = state * decay

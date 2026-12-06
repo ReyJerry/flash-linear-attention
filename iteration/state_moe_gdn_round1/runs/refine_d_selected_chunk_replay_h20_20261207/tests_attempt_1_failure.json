@@ -1,0 +1,13 @@
+{
+  "run_id": "refine_d_selected_chunk_replay_h20_20261207_tests_attempt_1",
+  "job_id": "refine-d-selected-chunk-tests-h20-20261207-51cbec1a",
+  "source_sha": "51cbec1aeb90fc429b9481610e4d5d875e1b9d00",
+  "status": "FAILED_CORRECTNESS_TEST",
+  "passed_before_failure": [
+    "test_exact_d2_triton_transition_matches_bf16_reference"
+  ],
+  "failed_test": "test_exact_d2_triton_rank_minus_one_does_not_read_future_write",
+  "failure": "T4 selected-state suffix kernel read beyond length when CHUNK_SIZE=64 and T=4, producing NaN",
+  "recovery": "Mask compact_event < length and clamp all tail loads to a valid event index before rerunning the H20 tests.",
+  "log_path": "/data/codex-nicedata-jobs/refine-d-selected-chunk-tests-h20-20261207-51cbec1a/task-0000.log"
+}

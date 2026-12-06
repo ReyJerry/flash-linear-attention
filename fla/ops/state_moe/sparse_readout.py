@@ -205,7 +205,17 @@ if triton is not None:
         qv = tl.load(q_ptr + q_base + k, mask=valid_k, other=0.0).to(tl.float32)
         state_base = safe_owner * stride_cs_n + head * stride_cs_h + k[:, None] * stride_cs_k + v[None, :]
         initial_base = batch * stride_i_b + head * stride_i_h + expert * stride_i_e + k[:, None] * stride_i_k + v[None, :]
-        state = tl.load(tl.where(is_initial, initial_ptr + initial_base, chunk_state_ptr + state_base), mask=valid_k[:, None] & valid_v[None, :], other=0.0).to(tl.float32)
+        chunk_state = tl.load(
+            chunk_state_ptr + state_base,
+            mask=valid_k[:, None] & valid_v[None, :],
+            other=0.0,
+        ).to(tl.float32)
+        initial_state = tl.load(
+            initial_ptr + initial_base,
+            mask=valid_k[:, None] & valid_v[None, :],
+            other=0.0,
+        ).to(tl.float32)
+        state = tl.where(is_initial, initial_state, chunk_state)
         base = tl.sum(qv[:, None] * state, axis=0)
         end_g = tl.load(event_g_ptr + safe_event * stride_eg_n + head, mask=~is_initial, other=0.0).to(tl.float32)
         response = tl.exp2(end_g) * base

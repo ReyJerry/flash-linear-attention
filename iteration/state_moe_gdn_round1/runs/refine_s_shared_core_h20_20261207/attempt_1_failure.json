@@ -1,0 +1,9 @@
+{
+  "run_id": "refine_s_shared_core_h20_20261207_attempt_1",
+  "job_id": "refine-s-shared-core-h20-20261207-b9705e80",
+  "source_sha": "b9705e8013786389a2939082264c7bfcda187dfc",
+  "status": "FAILED_TRITON_COMPILE",
+  "failure": "_owner_readout_kernel passed FP32 initial_state_ptr and BF16 chunk_state_ptr through tl.where before loading.",
+  "recovery": "Load both pointers separately as FP32 values, then select with tl.where.",
+  "log_path": "/data/codex-nicedata-jobs/refine-s-shared-core-h20-20261207-b9705e80/task-0000.log"
+}

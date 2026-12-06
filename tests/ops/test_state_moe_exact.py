@@ -245,12 +245,14 @@ def test_exact_transition_adjoint_bridge_aggregates_owner_and_rank_minus_one():
 
     assert bridge.transition_input_gradients_ready is False
     assert bridge.d_k is None and bridge.d_v is None
-    # Token 0 writes expert 1 at rank 0, token 1 writes expert 0 at rank 0,
-    # and rank=-1 routes accumulate into the corresponding initial state.
+    # Selected ranks map to original write owners, while rank=-1 routes
+    # accumulate into the corresponding initial state.
     assert torch.equal(bridge.event_owner_cotangent[0, 0], torch.full((2, 4, 5), 1.0))
-    assert torch.equal(bridge.event_owner_cotangent[0, 1], torch.full((2, 4, 5), 1.0))
+    assert torch.equal(bridge.event_owner_cotangent[0, 2], torch.full((2, 4, 5), 3.0))
+    assert torch.equal(bridge.event_owner_cotangent[0, 3], torch.full((2, 4, 5), 3.0))
+    assert torch.equal(bridge.event_owner_cotangent[0, 4], torch.full((2, 4, 5), 3.0))
     assert torch.equal(bridge.initial_state_cotangent[0, :, 0], torch.full((2, 4, 5), 2.0))
-    assert torch.equal(bridge.initial_state_cotangent[0, :, 2], torch.full((2, 4, 5), 2.0))
+    assert torch.equal(bridge.initial_state_cotangent[0, :, 2], torch.full((2, 4, 5), 3.0))
     torch.testing.assert_close(
         bridge.event_owner_cotangent.sum() + bridge.initial_state_cotangent.sum(),
         d_selected_state.sum(),

@@ -1531,7 +1531,7 @@ class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
                     compact_write_layout=ctx.compact_write_layout,
                 )
                 selected_state = recomputed[7]
-                d_q, d_address, d_index_proj, d_gamma, _ = _sparse_readout_partial_backward(
+                d_q, d_address, d_index_proj, d_gamma, d_selected_state = _sparse_readout_partial_backward(
                     q,
                     address,
                     index_proj,
@@ -1541,6 +1541,15 @@ class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
                     grad_output,
                     ctx.scale,
                     ctx.index_dim,
+                )
+                ctx.transition_adjoint_bridge = _build_compact_transition_adjoint_bridge(
+                    d_selected_state,
+                    state,
+                    ctx.selected_expert,
+                    ctx.selected_rank,
+                    ctx.selected_has_write,
+                    ctx.compact_write_layout,
+                    grad_final_state=grad_final_state,
                 )
 
         def assign(position: int, gradient: torch.Tensor | None, source: torch.Tensor) -> None:

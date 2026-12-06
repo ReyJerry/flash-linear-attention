@@ -230,7 +230,14 @@ def _compact_transition_adjoint_triton(
     d_initial_state: torch.Tensor | None,
     d_final_state: torch.Tensor | None,
 ) -> TransitionAdjointResult:
-    """Run compact transition VJP through the official FLA chunk kernels."""
+    """Run compact transition VJP through the official FLA chunk kernels.
+
+    The readout cotangent ``d_event_v_new`` uses the ABI
+    ``d_event_v_new = dL / d(fwd_h.v_new)``. The owner-major readout already
+    includes its local log2-decay factor, so this seed is passed to the
+    official ``bwd_dhu`` input that represents the pre-gate ``v_new``
+    cotangent.
+    """
 
     event_k = _compact_events(event_k, "event_k")
     event_v = _compact_events(event_v, "event_v")
@@ -306,6 +313,12 @@ def _compact_transition_adjoint_triton(
     event_beta_b = event_beta.unsqueeze(0).contiguous()
     cu_seqlens = write_plan.stream_offsets.to(device=event_k.device, dtype=torch.long).contiguous()
     chunk_indices = prepare_chunk_indices(cu_seqlens, write_plan.chunk_size)
+    if write_plan.num_streams != cu_seqlens.numel() - 1:
+        raise ValueError("WritePlan stream count does not match compact cu_seqlens")
+    if write_plan.num_chunks != len(chunk_indices):
+        raise ValueError("WritePlan chunk order does not match FLA varlen chunk_indices")
+    if heads != event_v_b.shape[2]:
+        raise ValueError("compact transition adapter requires HV == H")
     event_g_cumsum = chunk_local_cumsum(
         g=event_g_b,
         chunk_size=write_plan.chunk_size,

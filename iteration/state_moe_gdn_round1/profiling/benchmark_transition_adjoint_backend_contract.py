@@ -110,9 +110,10 @@ def main() -> None:
         "production_path_source_audit": {
             "status": "source_connected_unverified_h20",
             "chunk_state_seed": "dht_chunks is consumed by official bwd_dhu reverse scan",
-            "event_u_seed": "d_event_v_new is injected before official bwd_dhu",
+            "event_u_seed": "d_event_v_new is the ungated fwd_h.v_new cotangent and is injected before official bwd_dhu",
             "event_gate_seed": "d_event_g_cumsum is added before official reverse prefix",
             "direct_event_key_seed": "d_event_k is added after official WY/UT dk",
+            "chunk_state_layout": "dht_chunks validates K-major/V-major state layout and WritePlan chunk count",
             "h20_execution": "not_run_local_cuda_unavailable",
         },
         "blockers": [

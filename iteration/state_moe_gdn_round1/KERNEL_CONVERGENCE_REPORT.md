@@ -167,3 +167,20 @@ The contract gate and `py_compile` evidence are in
 The CPU reference remains passing. The current formal status is
 `SOURCE_CONNECTED_PENDING_H20_BF16_GATE`. This is a source and ABI milestone,
 not BF16 production-backward acceptance.
+
+## Transition VJP audit correction
+
+The first source-connected draft of the per-chunk seed loaded `dht_chunks` as
+V-major for both state layouts. The correction in the follow-up source keeps
+the official K-major and V-major address branches aligned, validates the
+`[B, NT, HV, K, V]` or `[B, NT, HV, V, K]` shape, and checks that
+`WritePlan.num_chunks` equals the FLA varlen chunk table length. This correction
+is recorded before any H20 production claim.
+
+The compact readout ABI defines `d_event_v_new` as the cotangent of the
+ungated `fwd_h.v_new` buffer. The owner-major readout already multiplies each
+event contribution by its local `exp2(end_g - event_g)` factor, so the seed can
+enter the official `bwd_dhu` `dv` input. Its state-path contribution then flows
+through `bwd_wy_dqkg`, including the WY/UT triangular dependencies. A current-
+source BF16 GPU gradient comparison with nonconstant decay, cross-chunk seeds,
+empty experts, and varlen streams is still required.

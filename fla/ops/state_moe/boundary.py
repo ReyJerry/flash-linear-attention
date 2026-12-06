@@ -154,6 +154,163 @@ def _boundary_route_logits_kernel(
     tl.store(output_ptr + output_offset, (base_score + dynamic_score) / NUM_HEADS)
 
 
+def _boundary_route_logits_triton(
+    q: torch.Tensor,
+    boundary_states: torch.Tensor,
+    route_keys: torch.Tensor,
+    index_proj: torch.Tensor,
+    gamma: torch.Tensor,
+    route_scale: float,
+    refresh_interval: int,
+) -> torch.Tensor:
+    """Run the fused score kernel with the production boundary layout."""
+    batch, length, heads, key_dim = q.shape
+    boundary_count = boundary_states.shape[1]
+    index_dim = index_proj.shape[-1]
+    block_k = 1 << (key_dim - 1).bit_length()
+    block_r = 1 << (index_dim - 1).bit_length()
+    state_index = boundary_states[..., :index_dim].float().contiguous()
+    route_keys_f = route_keys.float().contiguous()
+    index_proj_f = index_proj.float().contiguous()
+    gamma_f = _broadcast_gamma(gamma, batch, length, heads).expand(batch, length, heads).contiguous()
+    route_logits = torch.empty(
+        batch,
+        length,
+        route_keys.shape[0],
+        device=q.device,
+        dtype=torch.float32,
+    )
+    _boundary_route_logits_kernel[(batch * length * route_keys.shape[0],)](
+        q.contiguous(),
+        state_index,
+        route_keys_f,
+        index_proj_f,
+        gamma_f,
+        route_logits,
+        length,
+        boundary_count,
+        refresh_interval,
+        route_keys.shape[0],
+        key_dim,
+        index_dim,
+        route_scale,
+        BLOCK_K=block_k,
+        BLOCK_R=block_r,
+        NUM_HEADS=heads,
+        num_warps=4,
+        num_stages=2,
+    )
+    return route_logits
+
+
+class _BoundaryReadLogitsTritonFunction(torch.autograd.Function):
+    """Fused CUDA score forward with a compact differentiable backward."""
+
+    @staticmethod
+    def forward(
+        ctx,
+        q: torch.Tensor,
+        boundary_states: torch.Tensor,
+        route_keys: torch.Tensor,
+        index_proj: torch.Tensor,
+        gamma: torch.Tensor,
+        route_scale: float,
+        refresh_interval: int,
+    ) -> torch.Tensor:
+        ctx.save_for_backward(q, boundary_states, route_keys, index_proj, gamma)
+        ctx.route_scale = float(route_scale)
+        ctx.refresh_interval = int(refresh_interval)
+        return _boundary_route_logits_triton(
+            q,
+            boundary_states,
+            route_keys,
+            index_proj,
+            gamma,
+            route_scale,
+            refresh_interval,
+        )
+
+    @staticmethod
+    def backward(ctx, grad_output: torch.Tensor):
+        q, boundary_states, route_keys, index_proj, gamma = ctx.saved_tensors
+        batch, length, heads, key_dim = q.shape
+        experts = route_keys.shape[0]
+        index_dim = index_proj.shape[-1]
+        qf = q.float()
+        route_keys_f = route_keys.float()
+        index_proj_f = index_proj.float()
+        gamma_f = _broadcast_gamma(gamma, batch, length, heads).expand(batch, length, heads)
+        grad_logits = grad_output.float().unsqueeze(2) / heads
+        grad_q = torch.zeros_like(qf)
+        grad_state = torch.zeros_like(boundary_states.float())
+        grad_route_keys = torch.zeros_like(route_keys_f)
+        grad_index_proj = torch.zeros_like(index_proj_f)
+        grad_gamma_full = torch.zeros_like(gamma_f)
+
+        for start in range(0, length, ctx.refresh_interval):
+            end = min(start + ctx.refresh_interval, length)
+            q_segment = qf[:, start:end]
+            state_index = boundary_states[:, start // ctx.refresh_interval].float()[..., :index_dim]
+            index_query = torch.einsum("bwhk,kr->bwhr", q_segment, index_proj_f)
+            state_query = torch.einsum("bwhk,bhekr->bwher", q_segment, state_index)
+            dynamic = torch.einsum("bwher,bwhr->bwhe", state_query, index_query)
+            grad_dynamic = grad_logits[:, start:end] * gamma_f[:, start:end].unsqueeze(-1)
+            grad_gamma_full[:, start:end] = grad_gamma_full[:, start:end] + (
+                grad_logits[:, start:end] * dynamic
+            ).sum(dim=-1)
+            grad_index_query = torch.einsum(
+                "bwhe,bwher->bwhr",
+                grad_dynamic,
+                state_query,
+            )
+            grad_state_query = grad_dynamic.unsqueeze(-1) * index_query.unsqueeze(-2)
+            grad_q[:, start:end] = grad_q[:, start:end] + torch.einsum(
+                "bwhe,ek->bwhk",
+                grad_logits[:, start:end],
+                route_keys_f,
+            ) * ctx.route_scale
+            grad_q[:, start:end] = grad_q[:, start:end] + torch.einsum(
+                "bwhr,kr->bwhk",
+                grad_index_query,
+                index_proj_f,
+            )
+            grad_q[:, start:end] = grad_q[:, start:end] + torch.einsum(
+                "bwher,bhekr->bwhk",
+                grad_state_query,
+                state_index,
+            )
+            grad_route_keys = grad_route_keys + ctx.route_scale * torch.einsum(
+                "bwhe,bwhk->ek",
+                grad_logits[:, start:end],
+                q_segment,
+            )
+            grad_index_proj = grad_index_proj + torch.einsum(
+                "bwhr,bwhk->kr",
+                grad_index_query,
+                q_segment,
+            )
+            grad_state[:, start // ctx.refresh_interval, ..., :index_dim] = (
+                grad_state[:, start // ctx.refresh_interval, ..., :index_dim]
+                + torch.einsum("bwher,bwhk->bhekr", grad_state_query, q_segment)
+            )
+
+        if gamma.ndim == 0:
+            grad_gamma = grad_gamma_full.sum().to(dtype=gamma.dtype)
+        elif gamma.shape == (heads,):
+            grad_gamma = grad_gamma_full.sum(dim=(0, 1)).to(dtype=gamma.dtype)
+        else:
+            grad_gamma = grad_gamma_full.to(dtype=gamma.dtype)
+        return (
+            grad_q.to(dtype=q.dtype),
+            grad_state.to(dtype=boundary_states.dtype),
+            grad_route_keys.to(dtype=route_keys.dtype),
+            grad_index_proj.to(dtype=index_proj.dtype),
+            grad_gamma,
+            None,
+            None,
+        )
+
+
 def _validate_inputs(
     q: torch.Tensor,
     k: torch.Tensor,

@@ -143,8 +143,9 @@ performance remain open.
   entering the Python reference recurrence. The independent reference entry
   remains explicit through its separate flag.
 - CPU transition adjoint and sparse-readout VJP modules remain test oracles
-  and ABI bridges. The source-connected CUDA adapter is excluded from formal
-  training acceptance until its current-source H20 gate passes.
+  and ABI bridges. The source-connected CUDA adapter has passed the compact
+  current-source H20 gate and remains excluded from formal training acceptance
+  until full sparse-readout parity and model integration pass.
 - The existing `fla/ops/state_moe/recurrent.py` Triton backward was reviewed
   and remains a decode/correctness prototype. Its reverse loop reconstructs
   previous State with subtraction and division by decay, so it is rejected as
@@ -165,8 +166,8 @@ therefore cannot silently execute the CPU reference.
 The contract gate and `py_compile` evidence are in
 `runs/refine_transition_adjoint_backend_contract_20261206/raw_results.json`.
 The CPU reference remains passing. The current formal status is
-`SOURCE_CONNECTED_PENDING_H20_BF16_GATE`. This is a source and ABI milestone,
-not BF16 production-backward acceptance.
+`SOURCE_CONNECTED_H20_COMPACT_VJP_PENDING_FULL_INTEGRATION`. This is a compact
+transition milestone, not BF16 production-backward acceptance.
 
 ## Transition VJP audit correction
 
@@ -181,9 +182,10 @@ The compact readout ABI defines `d_event_v_new` as the cotangent of the
 ungated `fwd_h.v_new` buffer. The owner-major readout already multiplies each
 event contribution by its local `exp2(end_g - event_g)` factor, so the seed can
 enter the official `bwd_dhu` `dv` input. Its state-path contribution then flows
-through `bwd_wy_dqkg`, including the WY/UT triangular dependencies. A current-
-source BF16 GPU gradient comparison with nonconstant decay, cross-chunk seeds,
-empty experts, and varlen streams is still required.
+through `bwd_wy_dqkg`, including the WY/UT triangular dependencies. The compact
+current-source H20 gate now covers nonconstant decay, cross-chunk seeds, empty
+experts, and nondivisible varlen streams. Full sparse-readout gradient parity
+and D layer integration remain required.
 
 The local-source overlay transfer to NiceData is independently recorded in
 `runs/refine_source_overlay_sync_20261207/raw_results.json`. Three current
@@ -191,3 +193,19 @@ source files were written under an isolated `/data` directory, their SHA-256
 digests matched the local checkout, and remote Python compilation passed. This
 workflow keeps Git operations local while allowing current source to reach the
 Pod without Pod-side GitHub access.
+
+## Current-source H20 transition VJP gate
+
+The first current-source H20 execution completed from the Ceph checkout at
+source SHA `6b2265b04aa7927d0337569e57afd73d90eb6099`. It used BF16 event/state
+I/O with `H=8`, `K=64`, `V=128`, chunk size 32, two dense rows of length 96,
+four experts, four empty streams, and four nondivisible streams. The official
+FLA intra-chunk WY/UT forward, chunk-state forward, `dhu` backward, WY/UT
+backward, and reverse gate-prefix path all executed. Every returned gradient
+was finite.
+
+The raw gate reports cold compilation plus first-use time `55.832 s`, warmed
+P50 `1.226 ms`, and peak allocated memory `0.266 GiB` on an NVIDIA H20. This
+is a compact transition-VJP gate. Full fixed-route sparse-readout gradient
+parity, write-gate parameterization, D layer integration, and aligned 340M
+end-to-end training remain separate acceptance gates.

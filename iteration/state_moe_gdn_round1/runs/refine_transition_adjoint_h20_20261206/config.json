@@ -1,0 +1,30 @@
+{
+  "run_id": "state_moe_transition_adjoint_h20_20261206_722bcedc",
+  "source_sha": "6b2265b04aa7927d0337569e57afd73d90eb6099",
+  "model_id": 2102819,
+  "org_id": 0,
+  "device": "cuda:0",
+  "dtype": "bfloat16_io_fp32_gate_and_cotangent",
+  "backend": "triton",
+  "batch": 2,
+  "length": 96,
+  "experts": 4,
+  "heads": 8,
+  "key_dim": 64,
+  "value_dim": 128,
+  "chunk_size": 32,
+  "routing_geometry": {
+    "empty_streams": 4,
+    "nondivisible_streams": 4,
+    "write_rows": 192
+  },
+  "cotangents": [
+    "d_event_k",
+    "d_event_v_new",
+    "d_event_g_cumsum",
+    "d_chunk_state",
+    "d_initial_state",
+    "d_final_state"
+  ],
+  "formal_scope": "compact transition VJP gate only"
+}

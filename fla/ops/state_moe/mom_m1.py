@@ -106,7 +106,7 @@ def chunk_state_moe_m1(
     )
     read_values = compact_output.squeeze(0).index_select(0, inverse.long())
     output = read_values.reshape(batch, length, heads, value_dim)
-    output = (output.float() * read_weight.float().unsqueeze(-1).unsqueeze(-1)).to(v.dtype)
+    output = (output.float() * read_weight.float().unsqueeze(-1)).to(v.dtype)
 
     final_state = None
     if output_final_state:

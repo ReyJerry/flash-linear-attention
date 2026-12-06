@@ -16,6 +16,7 @@ from einops import rearrange
 
 from fla.modules import FusedRMSNormGated, RMSNorm, ShortConvolution
 from fla.ops.state_moe.mom import chunk_state_moe_mom
+from fla.ops.state_moe.mom_m1 import chunk_state_moe_m1
 
 
 class StateMoEMoM(nn.Module):
@@ -41,12 +42,17 @@ class StateMoEMoM(nn.Module):
         chunk_size: int = 64,
         include_write_in_read: bool = True,
         use_selected_write_gate: bool = True,
+        route_mode: str = 'm2',
     ) -> None:
         super().__init__()
         if not 1 <= read_topk <= num_experts:
             raise ValueError('read_topk must be between 1 and num_experts.')
         if chunk_size not in (16, 32, 64):
             raise ValueError('chunk_size must be 16, 32, or 64.')
+        if route_mode not in ('m1_strict', 'm2'):
+            raise ValueError("route_mode must be 'm1_strict' or 'm2'.")
+        if route_mode == 'm1_strict' and read_topk != 1:
+            raise ValueError('m1_strict requires read_topk=1.')
         self.hidden_size = hidden_size
         self.head_dim = head_dim
         self.num_heads = num_heads
@@ -61,6 +67,7 @@ class StateMoEMoM(nn.Module):
         self.chunk_size = chunk_size
         self.include_write_in_read = include_write_in_read
         self.use_selected_write_gate = use_selected_write_gate
+        self.route_mode = route_mode
 
         self.q_proj = nn.Linear(hidden_size, self.key_dim, bias=False)
         self.k_proj = nn.Linear(hidden_size, self.key_dim, bias=False)
@@ -128,7 +135,11 @@ class StateMoEMoM(nn.Module):
         read_weight = route['read_weight']
         g = route['log_decay']
         beta = route['beta']
-        output, _ = chunk_state_moe_mom(
+        operator = chunk_state_moe_m1 if self.route_mode == 'm1_strict' else chunk_state_moe_mom
+        operator_kwargs = {} if self.route_mode == 'm1_strict' else {
+            'deduplicate_write_reads': self.include_write_in_read,
+        }
+        output, _ = operator(
             q=q,
             k=k,
             v=v,
@@ -139,7 +150,7 @@ class StateMoEMoM(nn.Module):
             read_weight=read_weight,
             num_experts=self.num_experts,
             chunk_size=self.chunk_size,
-            deduplicate_write_reads=self.include_write_in_read,
+            **operator_kwargs,
         )
 
         if self.use_gate:
@@ -158,13 +169,22 @@ class StateMoEMoM(nn.Module):
         write_idx = router_logits.argmax(dim=-1)
         write_score = router_logits.gather(-1, write_idx.unsqueeze(-1)).squeeze(-1)
         write_gate = torch.sigmoid(write_score)
-        read_logits, read_idx = torch.topk(router_logits, self.read_topk, dim=-1)
-        if self.include_write_in_read:
-            write_is_read = (read_idx == write_idx.unsqueeze(-1)).any(dim=-1)
-            read_idx = read_idx.clone()
-            read_idx[..., -1] = torch.where(write_is_read, read_idx[..., -1], write_idx)
-            read_logits = router_logits.gather(-1, read_idx)
-        read_weight = torch.softmax(read_logits, dim=-1)
+        if self.route_mode == 'm1_strict':
+            read_idx = write_idx.unsqueeze(-1)
+            read_weight = torch.ones(
+                *write_idx.shape,
+                1,
+                device=hidden_states.device,
+                dtype=router_logits.dtype,
+            )
+        else:
+            read_logits, read_idx = torch.topk(router_logits, self.read_topk, dim=-1)
+            if self.include_write_in_read:
+                write_is_read = (read_idx == write_idx.unsqueeze(-1)).any(dim=-1)
+                read_idx = read_idx.clone()
+                read_idx[..., -1] = torch.where(write_is_read, read_idx[..., -1], write_idx)
+                read_logits = router_logits.gather(-1, read_idx)
+            read_weight = torch.softmax(read_logits, dim=-1)
         log_decay = -self.A_log.float().exp() * F.softplus(
             self.a_proj(hidden_states).float() + self.dt_bias
         )

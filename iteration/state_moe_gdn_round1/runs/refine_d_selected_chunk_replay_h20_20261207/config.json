@@ -1,0 +1,12 @@
+{
+  "run_id": "refine_d_selected_chunk_replay_h20_20261207_51cbec1a",
+  "job_id": "refine-d-selected-chunk-replay-h20-20261207-51cbec1a",
+  "source_sha": "51cbec1aeb90fc429b9481610e4d5d875e1b9d00",
+  "variant": "D bounded selected-state chunk replay diagnostic before tail-mask fix",
+  "device": "NVIDIA H20",
+  "dtype": "bfloat16",
+  "shape": "H8 K64 V128 E16 T4096 and T512",
+  "status": "DIAGNOSTIC_PRE_TAIL_MASK_FIX",
+  "correctness_follow_up": "H20 formal geometry suite passed after tail-mask and admission fixes",
+  "raw_results": "iteration/state_moe_gdn_round1/runs/refine_d_selected_chunk_replay_h20_20261207/raw_results.json"
+}

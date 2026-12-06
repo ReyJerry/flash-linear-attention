@@ -1625,6 +1625,7 @@ class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
                 tie_break_epsilon,
                 True,
                 True,
+                return_selected_state=True,
             )
             output, final_state, selected_expert = result[:3]
         ctx.selected_expert = selected_expert.detach()

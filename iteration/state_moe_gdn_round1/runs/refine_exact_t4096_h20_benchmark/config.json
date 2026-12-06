@@ -1,0 +1,19 @@
+{
+  "run_id": "state_moe_exact_t4096_h20_benchmark",
+  "source_sha": "fcc61276ae517a0b73d5e83d0e2cd70dd440fb82",
+  "model_id": 2102819,
+  "org_id": 0,
+  "device": "cuda:0",
+  "dtype": "bfloat16",
+  "batch": 1,
+  "length": 4096,
+  "experts": 16,
+  "heads": 8,
+  "key_dim": 64,
+  "value_dim": 128,
+  "index_dim": 4,
+  "read_topk": 2,
+  "chunk_size": 64,
+  "backward": true,
+  "formal_scope": "single-GPU exact original Triton T4096 benchmark"
+}

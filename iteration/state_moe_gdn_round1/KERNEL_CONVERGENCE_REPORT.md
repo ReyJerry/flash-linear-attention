@@ -331,3 +331,11 @@ with finite gradients and `0.694 GiB` peak allocation. This removes the
 duplicate selected-state transition scan from the hot backward path. Raw
 evidence is in
 `runs/refine_exact_original_triton_h20_20261207_r4b/raw_results.json`.
+
+The current exact original production path also completed a T4096 single-GPU
+H20 BF16 backward benchmark. Warmed median was `1.231 s`, or `3,327 tokens/s`,
+with `4.66 GiB` peak allocated memory and a compact-state history reduction
+ratio of `6.4`. Cold compilation/first-use was `115.95 s`, separated from the
+steady measurement. This is a single-GPU candidate benchmark and not the
+aligned 340M full-model gate. Raw evidence is in
+`runs/refine_exact_t4096_h20_benchmark/raw_results.json`.

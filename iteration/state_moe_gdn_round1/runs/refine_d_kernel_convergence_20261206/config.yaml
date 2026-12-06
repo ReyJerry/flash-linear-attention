@@ -1,0 +1,8 @@
+run_id: refine_d_kernel_convergence_20261206
+variant: D fixed-route sparse-readout partial backward
+model_id: 2102819
+org_id: 0
+source_commit: c74c16b0
+shape: B1 T4096 H8 dk64 dv128 E16 Kr2 index_dim4
+dtype: BF16 with FP32 accumulation
+status: blocked_remote_runtime_provenance

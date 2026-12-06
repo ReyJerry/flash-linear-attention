@@ -1,0 +1,19 @@
+{
+  "run_id": "refine_d_kernel_convergence_20261206",
+  "variant": "D fixed-route sparse-readout partial backward",
+  "status": "blocked_remote_runtime_provenance",
+  "formal_training_started": false,
+  "controller_commit_with_gate_fix": "c74c16b0",
+  "intended_shape": {"batch": 1, "length": 4096, "heads": 8, "key_dim": 64, "value_dim": 128, "experts": 16, "read_topk": 2, "index_dim": 4, "dtype": "BF16 I/O with FP32 accumulation"},
+  "jobs": [
+    {"job_id": "6cbf18c16d6a4d1e8cb53b9c855c7799", "status": "failed_before_gate", "error": "stale remote fla.utils missing IS_BF16X3_SUPPORTED"},
+    {"job_id": "36598b22a77c4e828f26a061433c35eb", "status": "failed_before_gate", "error": "stale remote fla.ops.common.gate missing chunk_gate_cumsum_bwd"},
+    {"job_id": "5592fac94f6c439ea913aee5da0c5b8d", "status": "failed_stale_code", "error": "remote exact.py still used pre-c74 compact_gate broadcast and failed with size mismatch"},
+    {"job_id": "8bef311090e6448c8e658f307e6008ad", "status": "failed_before_gate", "error": "stale mixed FLA import tree"},
+    {"job_id": "f742b94e377240c28197dd4462da9932bf6deb87b8d05df17b4a220e7e471ecc3", "status": "failed_before_gate", "error": "stale mixed FLA import tree"},
+    {"job_id": "593d0158efff4850a12cee08438180c3", "status": "failed_before_gate", "error": "stale mixed FLA import tree"}
+  ],
+  "accepted_h20_timing": false,
+  "accepted_h20_backward": false,
+  "blocker": "The attached Pod source tree does not match the current D code and lacks required FLA APIs. Existing D local code remains a partial bridge with no production H20 profile from the current source."
+}

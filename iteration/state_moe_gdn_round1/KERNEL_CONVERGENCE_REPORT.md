@@ -82,3 +82,8 @@ cotangents by original write owner and routes `rank=-1` reads into initial
 state gradients. Its unit gate passes, but the bridge intentionally leaves
 `dK/dV/d_log_decay/d_beta/d_write_gate` unset until the compact WY/UT VJP is
 connected. This is a composition milestone, not a formal D backward gate.
+
+The D H20 convergence attempts are preserved in
+`runs/refine_d_kernel_convergence_20261206/raw_results.json`. The attached
+Pod loaded an older mixed FLA tree and one run used pre-fix D code, so no
+current-source D H20 timing or backward result is accepted from those jobs.

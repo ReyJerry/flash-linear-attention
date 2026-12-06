@@ -1,0 +1,10 @@
+run_id: refine_m1_route_health_h20_20261207_89ae67e3
+job_id: refine-m1-route-health-h20-20261207-89ae67e3
+source_sha: 89ae67e38aa892740a3080fa45a293f4fbf56c72
+variant: M1 strict aligned 340M-shaped initialization route health
+hardware: NVIDIA H20
+dtype: BF16 model and hidden states with FP32 route/gate/decay arithmetic
+shape: H1024_T4096_H8_dk64_dv128_E16_layers24
+status: PASSED_INITIALIZATION_ROUTE_HEALTH
+scope: initialization snapshot after random model construction; trained route evolution pending
+raw_results: iteration/state_moe_gdn_round1/runs/refine_m1_route_health_h20_20261207/raw_results.json

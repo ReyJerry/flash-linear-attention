@@ -1373,7 +1373,7 @@ def _sparse_readout_partial_backward(
         d_gamma = (d_shared_per_head * dynamic_base).sum().reshape_as(gamma)
     else:
         d_gamma = (d_shared_per_head * dynamic_base).sum(dim=(0, 1, 3)).reshape_as(gamma)
-    d_selected_state = d_selected_state + torch.einsum(
+    d_selected_state[..., :index_dim] = d_selected_state[..., :index_dim] + torch.einsum(
         'bthr,bthj,bthk->btrhkj', d_dynamic, projected_query, q_float
     )
     return d_q, d_address, d_index_proj, d_gamma, d_selected_state

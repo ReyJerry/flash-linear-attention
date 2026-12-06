@@ -19,6 +19,7 @@ from fla.ops.state_moe.exact import (
     build_exact_shared_plans,
     exact_projected_state_routing,
     exact_projected_state_routing_fixed_route,
+    exact_projected_state_routing_shared,
     exact_projected_state_routing_reference,
 )
 
@@ -85,6 +86,24 @@ def test_exact_fixed_route_shared_autograd_cpu_entry():
     )
     (output.float().square().mean() + final_state.float().square().mean()).backward()
     for tensor in (q, k, v, log_decay, beta, read_weight, write_gate):
+        assert tensor.grad is not None
+        assert torch.isfinite(tensor.grad).all()
+
+
+def test_exact_shared_route_cpu_entry_keeps_route_gradients():
+    inputs = _inputs()
+    output, final_state, metadata, write_plan, read_plan = exact_projected_state_routing_shared(
+        *inputs,
+        read_topk=2,
+        index_dim=2,
+        chunk_size=4,
+        backend="cpu_reference",
+    )
+    assert metadata is not None
+    assert write_plan.num_events == inputs[0].shape[0] * inputs[0].shape[1]
+    assert read_plan.num_edges == inputs[0].shape[0] * inputs[0].shape[1] * 2
+    (output.float().square().mean() + final_state.float().square().mean()).backward()
+    for tensor in inputs:
         assert tensor.grad is not None
         assert torch.isfinite(tensor.grad).all()
 

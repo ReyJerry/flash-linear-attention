@@ -2010,6 +2010,89 @@ def exact_projected_state_routing_fixed_route(
     return output, final_state, write_plan, read_plan
 
 
+def exact_projected_state_routing_shared(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_decay: torch.Tensor,
+    beta: torch.Tensor,
+    address: torch.Tensor,
+    index_proj: torch.Tensor,
+    gamma: torch.Tensor,
+    *,
+    read_topk: int = 2,
+    index_dim: int | None = None,
+    chunk_size: int = 64,
+    scale: float | None = None,
+    normalize_qk: bool = True,
+    normalize_address: bool = True,
+    norm_eps: float = 1e-6,
+    tie_break_epsilon: float = 1e-7,
+    initial_state: torch.Tensor | None = None,
+    backend: str = "triton",
+) -> tuple[torch.Tensor, torch.Tensor, ExactRouteMetadata, WritePlan, ReadPlan]:
+    """Run differentiable exact routing with the shared production bridge.
+
+    The route IDs and read weights come from the differentiable exact
+    transition-first reference.  The selected route then executes through the
+    official compact write/read autograd bridge, preserving gradients through
+    read weights and the continuous write gate while the route-score forward is
+    being replaced by its final fused implementation.
+    """
+
+    route_output, _, metadata = exact_projected_state_routing(
+        q,
+        k,
+        v,
+        log_decay,
+        beta,
+        address,
+        index_proj,
+        gamma,
+        read_topk=read_topk,
+        index_dim=index_dim,
+        chunk_size=chunk_size,
+        scale=scale,
+        normalize_qk=normalize_qk,
+        normalize_address=normalize_address,
+        norm_eps=norm_eps,
+        tie_break_epsilon=tie_break_epsilon,
+        initial_state=initial_state,
+        state_dtype="fp32",
+        use_checkpoint=False,
+        return_final_state=True,
+        return_metadata=True,
+        _transition_first=True,
+        _use_triton_transition=False,
+    )
+    del route_output
+    if metadata is None:
+        raise RuntimeError("exact routing did not return route metadata")
+    if normalize_qk:
+        q_shared = _normalize(q, norm_eps)
+        k_shared = _normalize(k, norm_eps)
+    else:
+        q_shared = q.float()
+        k_shared = k.float()
+    v_shared = v.float()
+    output, final_state, write_plan, read_plan = exact_projected_state_routing_fixed_route(
+        q_shared,
+        k_shared,
+        v_shared,
+        log_decay,
+        beta,
+        metadata.write_expert,
+        metadata.read_expert,
+        metadata.read_weight,
+        write_gate=metadata.write_gate,
+        initial_state=initial_state,
+        chunk_size=chunk_size,
+        scale=scale,
+        backend=backend,
+    )
+    return output, final_state, metadata, write_plan, read_plan
+
+
 def exact_projected_state_routing_reference(*args: Any, **kwargs: Any):
     """Reference entry point without checkpointing or chunk-size dependence."""
 
@@ -2179,5 +2262,6 @@ __all__ = [
     'benchmark_exact_projected_state_routing',
     'exact_projected_state_routing',
     'exact_projected_state_routing_fixed_route',
+    'exact_projected_state_routing_shared',
     'exact_projected_state_routing_reference',
 ]

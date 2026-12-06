@@ -1,0 +1,233 @@
+{
+  "bridge_readiness": {
+    "cuda_triton_transition_vjp": "unimplemented",
+    "dY_dFinal_both": "checked_against_independent_recurrent_autograd",
+    "formal_bf16_production_backward": "not_ready",
+    "status": "cpu_fp32_reference",
+    "transition_raw_dK_dV_dG_dBeta_dInitial": "implemented_and_checked",
+    "write_gate_parameterization_chain": "unimplemented_above_effective_beta"
+  },
+  "cases": [
+    {
+      "all_within_gate": true,
+      "gradients": {
+        "d_event_beta": {
+          "max_abs": 4.76837158203125e-07,
+          "reference_norm_rms": 2.058835506439209,
+          "rms": 1.3425820100110286e-07
+        },
+        "d_event_g": {
+          "max_abs": 1.1920928955078125e-07,
+          "reference_norm_rms": 0.31885072588920593,
+          "rms": 4.1787007631910456e-08
+        },
+        "d_event_k": {
+          "max_abs": 2.9802322387695312e-08,
+          "reference_norm_rms": 0.1978963166475296,
+          "rms": 4.017910004705527e-09
+        },
+        "d_event_v": {
+          "max_abs": 7.450580596923828e-09,
+          "reference_norm_rms": 0.05292053893208504,
+          "rms": 7.657602885124959e-10
+        },
+        "d_initial": {
+          "max_abs": 2.9802322387695312e-08,
+          "reference_norm_rms": 0.47172731161117554,
+          "rms": 1.5238108552750873e-09
+        }
+      },
+      "mode": "dy",
+      "readout_cotangent_shapes": {
+        "d_chunk_state": [
+          7,
+          2,
+          4,
+          6
+        ],
+        "d_event_g_cumsum": [
+          14,
+          2
+        ],
+        "d_event_k": [
+          14,
+          2,
+          4
+        ],
+        "d_event_v_new": [
+          14,
+          2,
+          6
+        ],
+        "d_initial_state": [
+          2,
+          2,
+          4,
+          4,
+          6
+        ]
+      }
+    },
+    {
+      "all_within_gate": true,
+      "gradients": {
+        "d_event_beta": {
+          "max_abs": 9.5367431640625e-07,
+          "reference_norm_rms": 5.494251251220703,
+          "rms": 5.106469416205073e-07
+        },
+        "d_event_g": {
+          "max_abs": 9.5367431640625e-07,
+          "reference_norm_rms": 3.136687994003296,
+          "rms": 3.039252476355614e-07
+        },
+        "d_event_k": {
+          "max_abs": 2.384185791015625e-07,
+          "reference_norm_rms": 0.481482595205307,
+          "rms": 4.850139845302692e-08
+        },
+        "d_event_v": {
+          "max_abs": 5.960464477539063e-08,
+          "reference_norm_rms": 0.2136802226305008,
+          "rms": 9.63783008955943e-09
+        },
+        "d_initial": {
+          "max_abs": 1.1920928955078125e-07,
+          "reference_norm_rms": 0.8709306120872498,
+          "rms": 1.3362113193693403e-08
+        }
+      },
+      "mode": "dfinal",
+      "readout_cotangent_shapes": {
+        "d_chunk_state": [
+          7,
+          2,
+          4,
+          6
+        ],
+        "d_event_g_cumsum": [
+          14,
+          2
+        ],
+        "d_event_k": [
+          14,
+          2,
+          4
+        ],
+        "d_event_v_new": [
+          14,
+          2,
+          6
+        ],
+        "d_initial_state": [
+          2,
+          2,
+          4,
+          4,
+          6
+        ]
+      }
+    },
+    {
+      "all_within_gate": true,
+      "gradients": {
+        "d_event_beta": {
+          "max_abs": 1.9073486328125e-06,
+          "reference_norm_rms": 7.132884502410889,
+          "rms": 5.431938916444778e-07
+        },
+        "d_event_g": {
+          "max_abs": 7.152557373046875e-07,
+          "reference_norm_rms": 1.4815925359725952,
+          "rms": 2.0528368338545988e-07
+        },
+        "d_event_k": {
+          "max_abs": 2.384185791015625e-07,
+          "reference_norm_rms": 0.5665846467018127,
+          "rms": 3.574050921884009e-08
+        },
+        "d_event_v": {
+          "max_abs": 2.9802322387695312e-08,
+          "reference_norm_rms": 0.17962567508220673,
+          "rms": 7.189486339598261e-09
+        },
+        "d_initial": {
+          "max_abs": 2.384185791015625e-07,
+          "reference_norm_rms": 1.015194296836853,
+          "rms": 1.595633669637664e-08
+        }
+      },
+      "mode": "both",
+      "readout_cotangent_shapes": {
+        "d_chunk_state": [
+          7,
+          2,
+          4,
+          6
+        ],
+        "d_event_g_cumsum": [
+          14,
+          2
+        ],
+        "d_event_k": [
+          14,
+          2,
+          4
+        ],
+        "d_event_v_new": [
+          14,
+          2,
+          6
+        ],
+        "d_initial_state": [
+          2,
+          2,
+          4,
+          4,
+          6
+        ]
+      }
+    }
+  ],
+  "created_at_utc": "2026-12-06T06:37:43.069873+00:00",
+  "cuda_available": false,
+  "device": "cpu",
+  "dtype": "torch.float32",
+  "existing_sparse_readout_integration": {
+    "error": "The size of tensor a (3) must match the size of tensor b (2) at non-singleton dimension 2",
+    "error_type": "RuntimeError",
+    "status": "blocked_existing_readout"
+  },
+  "h20_gate": {
+    "prior_evidence": "iteration/state_moe_gdn_round1/runs/refine_s_shared_core_owner_readout_h20_20261206_r3/",
+    "reason": "NiceData stale mixed FLA runtime is an existing environment blocker",
+    "status": "blocked_no_retry"
+  },
+  "metadata_coverage": {
+    "empty_streams": 4,
+    "nondivisible_streams": 4,
+    "num_chunks": 7,
+    "num_events": 14,
+    "owner_event_metadata": "event_stream,event_chunk,event_local_rank,chunk_offsets,chunk_prefix",
+    "owner_offsets_last": 28,
+    "rank_minus_one_edges": 22
+  },
+  "run_id": "refine_shared_transition_adjoint_cpu_20261206",
+  "shape": {
+    "batch": 2,
+    "chunk_size": 3,
+    "experts": 4,
+    "heads": 2,
+    "key_dim": 4,
+    "length": 7,
+    "read_topk": 2,
+    "value_dim": 6
+  },
+  "source_files": {
+    "test": "tests/ops/test_state_moe_transition_adjoint.py",
+    "transition_adjoint": "fla/ops/state_moe/transition_adjoint.py"
+  },
+  "source_sha": "dd5a4a6eefb23e1cf8b7d6ef614a05f3c7a92aae",
+  "status": "PASS_CPU_REFERENCE_PARTIAL",
+  "torch_version": "2.8.0"
+}

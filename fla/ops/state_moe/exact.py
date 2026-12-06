@@ -2161,7 +2161,7 @@ def _exact_triton_route_metadata(
         )
         projected_query_state = torch.einsum(
             "bthk,btrhki->bthri", q_work, selected_state[..., :index_dim]
-        )
+        ).permute(0, 1, 3, 2, 4)
         dynamic_by_head = (
             projected_query.unsqueeze(2) * projected_query_state
         ).sum(dim=-1).permute(0, 1, 3, 2)

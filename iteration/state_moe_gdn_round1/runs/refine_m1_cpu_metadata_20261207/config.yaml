@@ -1,0 +1,6 @@
+run_id: refine_m1_cpu_metadata_20261207
+variant: M1 CPU reference metadata gate
+source_commit: 691a6d13
+shape: B2 T7 E8 and B2 T7 E5
+dtype: CPU metadata only
+status: passed_cpu_metadata_gate

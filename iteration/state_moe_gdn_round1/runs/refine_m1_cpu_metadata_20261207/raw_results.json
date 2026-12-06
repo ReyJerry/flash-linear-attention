@@ -1,0 +1,71 @@
+{
+  "cases": [
+    {
+      "cu_seqlens": [
+        0,
+        2,
+        3,
+        3,
+        6,
+        6,
+        6,
+        6,
+        7,
+        9,
+        12,
+        12,
+        12,
+        12,
+        12,
+        14,
+        14
+      ],
+      "empty_streams": 9,
+      "experts": 8,
+      "metadata_backend": "torch_stable_sort",
+      "nonempty_streams": 7,
+      "shape": [
+        2,
+        7
+      ],
+      "write_rows": 14
+    },
+    {
+      "cu_seqlens": [
+        0,
+        7,
+        7,
+        7,
+        7,
+        7,
+        14,
+        14,
+        14,
+        14,
+        14
+      ],
+      "empty_streams": 8,
+      "experts": 5,
+      "metadata_backend": "torch_stable_sort",
+      "nonempty_streams": 2,
+      "shape": [
+        2,
+        7
+      ],
+      "write_rows": 14
+    }
+  ],
+  "coverage": [
+    "B>1",
+    "empty streams",
+    "stable inverse",
+    "int32 inverse/cu_seqlens",
+    "CPU reference backend"
+  ],
+  "formal_training": false,
+  "h20": "not_run_local_cpu_only",
+  "run_id": "refine_m1_cpu_metadata_20261207",
+  "source_sha256": "0eba363466749bf000befbcc7a472ab7bda3d263b4ff4ee90dc57a8d2dccae60",
+  "status": "passed_cpu_metadata_gate",
+  "torch_version": "2.8.0"
+}

@@ -87,6 +87,10 @@ Commit `50aade02` moves M1 GPU write-key materialization into a Triton
 metadata kernel before the stable sort. CPU keeps the independent stable-sort
 reference, and the plan records which metadata backend produced the route.
 
+The local CPU metadata gate for current source SHA `691a6d13` covers B>1,
+empty streams, stable inverse mapping, and int32 `cu_seqlens`. Its raw record
+is `runs/refine_m1_cpu_metadata_20261207/raw_results.json`.
+
 The current G64 control remains the warmed 8x H20 P50 `0.506457 s` and
 `258801.68` global tokens/s. Its historical 250M checkpoint can be parsed,
 but a current-source 1,048,576-token validation is blocked by the old

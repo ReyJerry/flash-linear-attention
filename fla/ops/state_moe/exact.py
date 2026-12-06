@@ -1397,6 +1397,7 @@ def _exact_shared_transition_backward(
     grad_final_state: torch.Tensor | None,
     scale: float,
     index_dim: int,
+    selected_state: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor | None, ...]:
     """Compose selected-state VJP with the shared Triton transition VJP."""
 
@@ -1455,31 +1456,37 @@ def _exact_shared_transition_backward(
         d_index_proj = torch.zeros_like(index_proj)
         d_gamma = torch.zeros_like(gamma)
     else:
+        if selected_state is not None:
+            selected_recomputed = None
+            selected_state = selected_state.detach()
+        else:
+            selected_recomputed = None
         with torch.no_grad():
-            selected_recomputed = _run_transition_first_chunk_triton(
-                state,
-                q,
-                k,
-                v,
-                log_decay,
-                beta,
-                write_expert,
-                write_gate,
-                address,
-                index_proj,
-                gamma,
-                scale,
-                index_dim,
-                read_plan.topk,
-                1e-7,
-                True,
-                False,
-                forced_read_expert=selected_expert,
-                forced_read_rank=read_plan.latest_rank.reshape(batch, length, read_plan.topk),
-                forced_read_has_write=read_plan.latest_rank.reshape(batch, length, read_plan.topk) >= 0,
-                return_selected_state=True,
-            )
-            selected_state = selected_recomputed[7]
+            if selected_state is None:
+                selected_recomputed = _run_transition_first_chunk_triton(
+                    state,
+                    q,
+                    k,
+                    v,
+                    log_decay,
+                    beta,
+                    write_expert,
+                    write_gate,
+                    address,
+                    index_proj,
+                    gamma,
+                    scale,
+                    index_dim,
+                    read_plan.topk,
+                    1e-7,
+                    True,
+                    False,
+                    forced_read_expert=selected_expert,
+                    forced_read_rank=read_plan.latest_rank.reshape(batch, length, read_plan.topk),
+                    forced_read_has_write=read_plan.latest_rank.reshape(batch, length, read_plan.topk) >= 0,
+                    return_selected_state=True,
+                )
+                selected_state = selected_recomputed[7]
         d_q, d_address, d_index_proj, d_gamma, d_selected_state = _sparse_readout_partial_backward(
             q,
             address,
@@ -1625,6 +1632,7 @@ class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
         ctx.compact_write_layout = tuple(tensor.detach() for tensor in result[7:10])
         ctx.selected_rank = result[10].detach()
         ctx.selected_has_write = result[11].detach()
+        ctx.selected_state = result[12].detach()
         ctx.production_transition = _triton_transition_supported(state, q, index_dim, q.shape[1])
         return output, final_state
 
@@ -1652,6 +1660,7 @@ class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
                 grad_final_state,
                 ctx.scale,
                 ctx.index_dim,
+                selected_state=ctx.selected_state,
             )
             for position, gradient, source in zip(
                 (0, 1, 2, 3, 4, 5, 7, 8, 9, 10),

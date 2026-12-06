@@ -83,6 +83,10 @@ has exactly T write rows, T read edges, zero padded rows, and passed the
 singleton parity, plan, causal, and continuous write-gate checks. This is not
 an aligned 8-GPU end-to-end ratio.
 
+Commit `50aade02` moves M1 GPU write-key materialization into a Triton
+metadata kernel before the stable sort. CPU keeps the independent stable-sort
+reference, and the plan records which metadata backend produced the route.
+
 The current G64 control remains the warmed 8x H20 P50 `0.506457 s` and
 `258801.68` global tokens/s. Its historical 250M checkpoint can be parsed,
 but a current-source 1,048,576-token validation is blocked by the old

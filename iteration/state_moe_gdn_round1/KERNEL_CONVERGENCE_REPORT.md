@@ -323,3 +323,11 @@ tested T96 path takes `16.6 s`, so exact correctness is closed for this gate
 while route-state recomputation remains the primary efficiency target. Raw
 evidence is in
 `runs/refine_exact_original_triton_h20_20261207_r2/raw_results.json`.
+
+The exact original backward now saves the selected-state buffer from forward
+and consumes it directly in the vectorized selected-state VJP. The corrected
+H20 gate at SHA `fcc61276` reduces T96 elapsed time from `16.6 s` to `0.813 s`,
+with finite gradients and `0.694 GiB` peak allocation. This removes the
+duplicate selected-state transition scan from the hot backward path. Raw
+evidence is in
+`runs/refine_exact_original_triton_h20_20261207_r4b/raw_results.json`.

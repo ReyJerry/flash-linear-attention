@@ -1,0 +1,33 @@
+{
+  "run_id": "state_moe_exact_fixed_route_h20_20261207_r4_212eb866",
+  "source_sha": "212eb86635d7fa8cb8c0ada5bbb9a076b65e3373",
+  "status": "PASS_H20_EXACT_FIXED_ROUTE_AUTOGRAD",
+  "device": "NVIDIA H20",
+  "torch_version": "2.9.0+cu128",
+  "cuda_version": "12.8",
+  "triton_version": "3.5.0",
+  "shape": {
+    "batch": 2,
+    "length": 96,
+    "experts": 4,
+    "heads": 8,
+    "key_dim": 64,
+    "value_dim": 128,
+    "chunk_size": 32,
+    "read_topk": 2,
+    "num_events": 192,
+    "num_streams": 8,
+    "num_chunks": 8,
+    "rank_minus_one_edges": 192,
+    "rank_nonnegative_edges": 192
+  },
+  "cold_ms": 745.2612780034542,
+  "warm_ms": [
+    9.392697364091873,
+    8.436884731054306
+  ],
+  "warm_p50_ms": 9.392697364091873,
+  "peak_allocated_gib": 0.4887866973876953,
+  "finite_gradients": true,
+  "backend": "fla_chunkwise_wy_ut_transition_vjp"
+}

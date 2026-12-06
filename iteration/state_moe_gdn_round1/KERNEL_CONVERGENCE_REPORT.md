@@ -266,3 +266,12 @@ source SHA `c5903f0a` covers 192 initial-state and 192 written-state reads,
 finite gradients including `dWriteGate`, warmed P50 `7.178 ms`, and peak
 allocation `0.490 GiB`. Raw evidence is in
 `runs/refine_fixed_route_autograd_h20_20261206/raw_results.json`.
+
+The exact module now exposes `exact_projected_state_routing_fixed_route`,
+which maps exact route IDs to shared plans and invokes the fixed-route
+official compact write/read autograd bridge. Its current-source H20 gate at
+SHA `212eb866` covers the same initial/written route split, finite gradients,
+warmed P50 `9.393 ms`, and peak allocation `0.489 GiB`. This validates the
+exact fixed-route entry, while dynamic projected-state route selection and
+full D layer integration remain open. Raw evidence is in
+`runs/refine_exact_fixed_route_h20_20261207_r4/raw_results.json`.

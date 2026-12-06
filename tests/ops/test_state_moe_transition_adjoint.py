@@ -6,8 +6,10 @@ import torch
 
 from fla.ops.state_moe.sparse_plan import ReadPlan, SequencePlan, WorkspacePlan, WritePlan
 from fla.ops.state_moe.transition_adjoint import (
+    TransitionAdjointBackendError,
     compact_transition_adjoint,
     compact_transition_adjoint_from_readout,
+    triton_transition_adjoint_shape_gate,
 )
 
 
@@ -206,6 +208,40 @@ def test_write_plan_builder_handles_batch_expert_chunk_geometry():
     assert write_plan.num_events == 14
     assert write_plan.num_chunks == 7
     assert write_plan.chunk_offsets.tolist() == [0, 3, 4, 6, 7, 10, 13, 14]
+
+
+def test_transition_adjoint_backend_is_explicit_and_cpu_reference_is_stable():
+    write_plan, _, event_k, event_v, event_g, event_beta, initial, _, _, _ = _case()
+    default = compact_transition_adjoint(
+        event_k, event_v, event_g, event_beta, initial, write_plan,
+    )
+    explicit = compact_transition_adjoint(
+        event_k, event_v, event_g, event_beta, initial, write_plan,
+        backend="cpu_reference",
+    )
+    assert default.backend == "independent_recurrent_reverse_scan"
+    assert explicit.backend == default.backend
+    assert torch.equal(default.d_event_k, explicit.d_event_k)
+    assert torch.equal(default.d_initial, explicit.d_initial)
+
+
+def test_triton_backend_has_no_silent_cpu_fallback():
+    write_plan, _, event_k, event_v, event_g, event_beta, initial, _, _, _ = _case()
+    status = triton_transition_adjoint_shape_gate(
+        event_k, event_v, event_g, event_beta, initial, write_plan,
+    )
+    assert not status.shape_supported
+    assert not status.implemented
+    assert "CUDA" in status.reason
+    try:
+        compact_transition_adjoint(
+            event_k, event_v, event_g, event_beta, initial, write_plan,
+            backend="triton",
+        )
+    except TransitionAdjointBackendError as exc:
+        assert "shape/device gate" in str(exc)
+    else:  # pragma: no cover - this protects the no-fallback contract
+        raise AssertionError("triton backend silently fell through to CPU reference")
 
 
 def test_compact_transition_adjoint_matches_direct_recurrent_vjp():

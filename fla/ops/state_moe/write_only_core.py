@@ -19,6 +19,7 @@ import torch
 from fla.ops.state_moe.sparse_plan import ReadPlan, SequencePlan, WritePlan
 from fla.ops.state_moe.sparse_readout import owner_major_sparse_readout
 from fla.ops.state_moe.transition_adjoint import (
+    TransitionAdjointBackend,
     TransitionAdjointPlan,
     TransitionAdjointResult,
     compact_transition_adjoint_from_readout,
@@ -198,6 +199,7 @@ def fixed_route_write_backward_bridge(
     grad_final_state: torch.Tensor | None = None,
     scale: float | None = None,
     plan: TransitionAdjointPlan | None = None,
+    backend: TransitionAdjointBackend = "cpu_reference",
 ) -> tuple[TransitionAdjointResult, tuple[torch.Tensor, ...] | None]:
     """Compose fixed-route sparse readout VJP with the transition adjoint.
 
@@ -226,6 +228,7 @@ def fixed_route_write_backward_bridge(
         grad_final_state=grad_final_state,
         scale=scale,
         plan=plan,
+        backend=backend,
     )
 
 

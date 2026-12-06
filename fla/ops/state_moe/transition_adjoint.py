@@ -22,6 +22,7 @@ does not silently move CUDA inputs to a slow reference path.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any, Literal
 
 import torch
 
@@ -29,6 +30,46 @@ from fla.ops.state_moe.sparse_plan import ReadPlan, WritePlan
 
 
 _LN2 = 0.693147180559945309417232121458176568
+TransitionAdjointBackend = Literal["cpu_reference", "triton"]
+
+
+class TransitionAdjointBackendError(NotImplementedError):
+    """Raised when a requested transition-adjoint backend is unavailable.
+
+    This is deliberately separate from a numerical or shape error.  Callers
+    can use it to stop a training run instead of accidentally falling back to
+    the CPU reference implementation.
+    """
+
+
+@dataclass(frozen=True)
+class TransitionAdjointBackendStatus:
+    """Machine-readable status for the explicit transition-adjoint ABI."""
+
+    backend: str
+    shape_supported: bool
+    implemented: bool
+    reason: str
+    device: str
+    dtype: str
+    heads: int | None
+    key_dim: int | None
+    value_dim: int | None
+    chunk_size: int
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "backend": self.backend,
+            "shape_supported": self.shape_supported,
+            "implemented": self.implemented,
+            "reason": self.reason,
+            "device": self.device,
+            "dtype": self.dtype,
+            "heads": self.heads,
+            "key_dim": self.key_dim,
+            "value_dim": self.value_dim,
+            "chunk_size": self.chunk_size,
+        }
 
 
 @dataclass(frozen=True)
@@ -91,6 +132,88 @@ class TransitionAdjointResult:
     @property
     def transition_input_gradients_ready(self) -> bool:
         return self.readiness == "cpu_fp32_reference"
+
+
+def triton_transition_adjoint_shape_gate(
+    event_k: torch.Tensor,
+    event_v: torch.Tensor,
+    event_g: torch.Tensor,
+    event_beta: torch.Tensor,
+    compact_initial: torch.Tensor,
+    write_plan: WritePlan,
+) -> TransitionAdjointBackendStatus:
+    """Describe the first BF16 Triton transition-VJP admission contract.
+
+    The gate is intentionally stricter than the CPU oracle.  It describes the
+    production target currently being wired to the FLA WY/UT backward: CUDA,
+    BF16 event/state I/O, FP32 gate inputs or BF16 gates, H2/H8, dk=64,
+    dv=128, and compact chunks of 32 or 64.  ``implemented`` remains false
+    until the kernel consumes the compact FLA W/U/H buffers.  Returning a
+    status instead of falling through makes the missing production kernel
+    observable to schedulers and training callers.
+    """
+    event_k = _compact_events(event_k, "event_k")
+    event_v = _compact_events(event_v, "event_v")
+    event_g = _compact_events(event_g, "event_g")
+    event_beta = _compact_events(event_beta, "event_beta")
+    device = str(event_k.device)
+    dtype = str(event_k.dtype).replace("torch.", "")
+    shape = (None, None, None)
+    if event_k.ndim == 3:
+        shape = (event_k.shape[1], event_k.shape[2], event_v.shape[-1] if event_v.ndim == 3 else None)
+    heads, key_dim, value_dim = shape
+    reasons: list[str] = []
+    if not event_k.is_cuda:
+        reasons.append("device must be CUDA")
+    if event_k.dtype != torch.bfloat16 or event_v.dtype != torch.bfloat16:
+        reasons.append("event_k and event_v must use BF16 I/O")
+    if event_k.ndim != 3 or event_v.ndim != 3 or event_g.ndim != 2 or event_beta.ndim != 2:
+        reasons.append("compact events must be [N,H,K], [N,H,V], [N,H], [N,H]")
+    if heads not in (2, 8):
+        reasons.append("heads must be 2 or 8")
+    if key_dim != 64:
+        reasons.append("key_dim must be 64")
+    if value_dim != 128:
+        reasons.append("value_dim must be 128")
+    if event_g.dtype not in (torch.bfloat16, torch.float32) or event_beta.dtype not in (torch.bfloat16, torch.float32):
+        reasons.append("event_g and event_beta must be BF16 or FP32")
+    if compact_initial.dtype not in (torch.bfloat16, torch.float32):
+        reasons.append("compact_initial must be BF16 or FP32")
+    if write_plan.chunk_size not in (32, 64):
+        reasons.append("chunk_size must be 32 or 64")
+    shape_supported = not reasons
+    return TransitionAdjointBackendStatus(
+        backend="triton",
+        shape_supported=shape_supported,
+        implemented=False,
+        reason=("; ".join(reasons) if reasons else "admitted shape, FLA WY/UT VJP kernel not connected"),
+        device=device,
+        dtype=dtype,
+        heads=heads,
+        key_dim=key_dim,
+        value_dim=value_dim,
+        chunk_size=write_plan.chunk_size,
+    )
+
+
+def _raise_unavailable_triton_backend(
+    event_k: torch.Tensor,
+    event_v: torch.Tensor,
+    event_g: torch.Tensor,
+    event_beta: torch.Tensor,
+    compact_initial: torch.Tensor,
+    write_plan: WritePlan,
+) -> None:
+    status = triton_transition_adjoint_shape_gate(
+        event_k, event_v, event_g, event_beta, compact_initial, write_plan
+    )
+    if not status.shape_supported:
+        raise TransitionAdjointBackendError(
+            "triton transition adjoint rejected by shape/device gate: " + status.reason
+        )
+    raise TransitionAdjointBackendError(
+        "triton transition adjoint admitted but not implemented: " + status.reason
+    )
 
 
 def _compact_events(tensor: torch.Tensor, name: str) -> torch.Tensor:
@@ -230,6 +353,7 @@ def compact_transition_adjoint(
     d_initial_state: torch.Tensor | None = None,
     d_final_state: torch.Tensor | None = None,
     plan: TransitionAdjointPlan | None = None,
+    backend: TransitionAdjointBackend = "cpu_reference",
 ) -> TransitionAdjointResult:
     """Merge sparse-readout and final-state cotangents through compact writes.
 
@@ -238,10 +362,18 @@ def compact_transition_adjoint(
     log2 cumulative decay. The conversion by ``1 / ln(2)`` is performed here.
     ``d_event_v_new`` is the cotangent of the actual delta correction ``U``.
 
-    The function returns gradients with respect to the raw compact inputs. It
-    supports only CPU tensors in this milestone and performs all reverse
-    arithmetic in FP32. Hard route IDs remain fixed in ``WritePlan``.
+    The function returns gradients with respect to the raw compact inputs.
+    ``backend="cpu_reference"`` performs the independent FP32 oracle.
+    ``backend="triton"`` is an explicit admission path and currently raises
+    ``TransitionAdjointBackendError`` after its BF16/shape gate.  CUDA inputs
+    never silently fall back to the CPU oracle.
     """
+    if backend not in ("cpu_reference", "triton"):
+        raise ValueError(f"unsupported transition adjoint backend: {backend!r}")
+    if backend == "triton":
+        _raise_unavailable_triton_backend(
+            event_k, event_v, event_g, event_beta, compact_initial, write_plan
+        )
     _validate_cpu(
         event_k,
         event_v,
@@ -410,6 +542,7 @@ def compact_transition_adjoint_from_readout(
     grad_final_state: torch.Tensor | None = None,
     scale: float | None = None,
     plan: TransitionAdjointPlan | None = None,
+    backend: TransitionAdjointBackend = "cpu_reference",
 ) -> tuple[TransitionAdjointResult, tuple[torch.Tensor, ...] | None]:
     """Compose sparse-readout VJP with the CPU compact transition adjoint."""
     if grad_output is None:
@@ -448,13 +581,17 @@ def compact_transition_adjoint_from_readout(
         d_initial_state=d_initial,
         d_final_state=grad_final_state,
         plan=plan,
+        backend=backend,
     )
     return result, readout_grads
 
 
 __all__ = [
+    "TransitionAdjointBackendError",
+    "TransitionAdjointBackendStatus",
     "TransitionAdjointPlan",
     "TransitionAdjointResult",
     "compact_transition_adjoint",
     "compact_transition_adjoint_from_readout",
+    "triton_transition_adjoint_shape_gate",
 ]

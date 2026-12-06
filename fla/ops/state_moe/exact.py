@@ -1379,6 +1379,180 @@ def _sparse_readout_partial_backward(
     return d_q, d_address, d_index_proj, d_gamma, d_selected_state
 
 
+def _exact_shared_transition_backward(
+    state: torch.Tensor,
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_decay: torch.Tensor,
+    beta: torch.Tensor,
+    write_expert: torch.Tensor,
+    write_gate: torch.Tensor,
+    selected_expert: torch.Tensor,
+    selected_weight: torch.Tensor,
+    address: torch.Tensor,
+    index_proj: torch.Tensor,
+    gamma: torch.Tensor,
+    grad_output: torch.Tensor | None,
+    grad_final_state: torch.Tensor | None,
+    scale: float,
+    index_dim: int,
+) -> tuple[torch.Tensor | None, ...]:
+    """Compose selected-state VJP with the shared Triton transition VJP."""
+
+    from fla.ops.state_moe.sparse_readout import selected_state_vjp
+    from fla.ops.state_moe.transition_adjoint import compact_transition_adjoint
+    from fla.ops.state_moe.write_only_core import compact_write_transition
+
+    batch, length, heads, key_dim = q.shape
+    value_dim = v.shape[-1]
+    experts = address.shape[0]
+    chunk_size = min(64, max(1, length))
+    write_plan = WritePlan.build(write_expert.to(torch.int32), experts, chunk_size)
+    read_plan = ReadPlan.build(
+        selected_expert.to(torch.int32),
+        selected_weight,
+        write_expert.to(torch.int32),
+        write_plan,
+    )
+    sorted_tokens = write_plan.sorted_token_ids.to(torch.long)
+    flat_k = k.reshape(batch * length, heads, key_dim)
+    flat_v = v.reshape(batch * length, heads, value_dim)
+    flat_g = log_decay.reshape(batch * length, heads)
+    flat_beta = beta.reshape(batch * length, heads)
+    flat_gate = write_gate.reshape(batch * length)
+    raw_event_k = flat_k.index_select(0, sorted_tokens).unsqueeze(0).to(torch.bfloat16).contiguous()
+    raw_event_v = flat_v.index_select(0, sorted_tokens).unsqueeze(0).to(torch.bfloat16).contiguous()
+    raw_event_g = flat_g.index_select(0, sorted_tokens).unsqueeze(0).contiguous()
+    raw_event_beta = flat_beta.index_select(0, sorted_tokens).unsqueeze(0).contiguous()
+    raw_event_gate = flat_gate.index_select(0, sorted_tokens).contiguous()
+    compact_initial = state.permute(0, 2, 1, 3, 4).reshape(
+        1, batch * experts, heads, key_dim, value_dim
+    ).contiguous()
+    initial_public = state
+    chunk_states, event_v_new, event_g_cumsum, _ = compact_write_transition(
+        raw_event_k,
+        raw_event_v,
+        raw_event_g,
+        raw_event_beta,
+        compact_initial,
+        write_plan,
+        event_gate=raw_event_gate,
+    )
+    if grad_output is None:
+        d_selected_state = torch.zeros(
+            batch,
+            length,
+            read_plan.topk,
+            heads,
+            key_dim,
+            value_dim,
+            device=q.device,
+            dtype=torch.float32,
+        )
+        d_q = torch.zeros_like(q)
+        d_address = torch.zeros_like(address)
+        d_index_proj = torch.zeros_like(index_proj)
+        d_gamma = torch.zeros_like(gamma)
+    else:
+        with torch.no_grad():
+            selected_recomputed = _run_transition_first_chunk_triton(
+                state,
+                q,
+                k,
+                v,
+                log_decay,
+                beta,
+                write_expert,
+                write_gate,
+                address,
+                index_proj,
+                gamma,
+                scale,
+                index_dim,
+                read_plan.topk,
+                1e-7,
+                True,
+                False,
+                forced_read_expert=selected_expert,
+                forced_read_rank=read_plan.latest_rank.reshape(batch, length, read_plan.topk),
+                forced_read_has_write=read_plan.latest_rank.reshape(batch, length, read_plan.topk) >= 0,
+                return_selected_state=True,
+            )
+            selected_state = selected_recomputed[7]
+        d_q, d_address, d_index_proj, d_gamma, d_selected_state = _sparse_readout_partial_backward(
+            q,
+            address,
+            index_proj,
+            gamma,
+            selected_expert,
+            selected_state,
+            grad_output,
+            scale,
+            index_dim,
+        )
+
+    route_grads = selected_state_vjp(
+        d_selected_state,
+        q,
+        raw_event_k,
+        event_v_new,
+        event_g_cumsum,
+        chunk_states,
+        initial_public,
+        write_plan,
+        read_plan,
+    )
+    transition_result = compact_transition_adjoint(
+        raw_event_k,
+        raw_event_v,
+        raw_event_g,
+        raw_event_beta,
+        compact_initial,
+        write_plan,
+        d_event_k=route_grads[1],
+        d_event_v_new=route_grads[2],
+        d_event_g_cumsum=route_grads[3],
+        d_chunk_state=route_grads[4],
+        d_initial_state=route_grads[5],
+        d_final_state=grad_final_state,
+        event_gate=raw_event_gate,
+        backend="triton",
+    )
+
+    def scatter(gradient: torch.Tensor, source: torch.Tensor) -> torch.Tensor:
+        flat = torch.zeros(
+            batch * length,
+            *gradient.shape[1:],
+            device=gradient.device,
+            dtype=gradient.dtype,
+        )
+        flat.index_add_(0, sorted_tokens, gradient)
+        return flat.reshape_as(source).to(source.dtype)
+
+    d_initial = transition_result.d_initial
+    if d_initial.ndim == 5 and d_initial.shape[0] == 1:
+        d_initial = d_initial[0]
+    d_state = d_initial.reshape(batch, experts, heads, key_dim, value_dim).permute(
+        0, 2, 1, 3, 4
+    ).contiguous().to(state.dtype)
+    d_gate = transition_result.d_event_gate
+    if d_gate is not None:
+        d_gate = scatter(d_gate, write_gate)
+    return (
+        d_state,
+        d_q.to(q.dtype),
+        scatter(transition_result.d_event_k, k),
+        scatter(transition_result.d_event_v, v),
+        scatter(transition_result.d_event_g, log_decay),
+        scatter(transition_result.d_event_beta, beta),
+        d_gate,
+        d_address.to(address.dtype),
+        d_index_proj.to(index_proj.dtype),
+        d_gamma.to(gamma.dtype),
+    )
+
+
 class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
     """Use Triton for forward and explicit sparse-readout partial backward.
 
@@ -1447,15 +1621,46 @@ class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
             )
             output, final_state, selected_expert = result[:3]
         ctx.selected_expert = selected_expert.detach()
+        ctx.selected_weights = result[3].detach()
         ctx.compact_write_layout = tuple(tensor.detach() for tensor in result[7:10])
         ctx.selected_rank = result[10].detach()
         ctx.selected_has_write = result[11].detach()
+        ctx.production_transition = _triton_transition_supported(state, q, index_dim, q.shape[1])
         return output, final_state
 
     @staticmethod
     def backward(ctx, grad_output, grad_final_state):
         state, q, k, v, log_decay, beta, write_expert, write_gate, address, index_proj, gamma = ctx.saved_tensors
         result: list[torch.Tensor | None] = [None] * 15
+
+        if ctx.production_transition:
+            gradients = _exact_shared_transition_backward(
+                state,
+                q,
+                k,
+                v,
+                log_decay,
+                beta,
+                write_expert,
+                write_gate,
+                ctx.selected_expert,
+                ctx.selected_weights,
+                address,
+                index_proj,
+                gamma,
+                grad_output,
+                grad_final_state,
+                ctx.scale,
+                ctx.index_dim,
+            )
+            for position, gradient, source in zip(
+                (0, 1, 2, 3, 4, 5, 7, 8, 9, 10),
+                gradients,
+                (state, q, k, v, log_decay, beta, write_gate, address, index_proj, gamma),
+            ):
+                if gradient is not None and source.requires_grad:
+                    result[position] = gradient.to(dtype=source.dtype)
+            return tuple(result)
 
         dstate = dk = dv = dlog_decay = dbeta = dwrite_gate = None
         if (

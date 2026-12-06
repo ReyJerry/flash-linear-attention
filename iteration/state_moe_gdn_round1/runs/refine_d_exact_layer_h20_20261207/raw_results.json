@@ -1,0 +1,96 @@
+{
+  "run_id": "refine_d_exact_layer_h20_20261207_704ceb53",
+  "variant": "D aligned exact projected state routing layer",
+  "status": "PASS_WARMED_LAYER_GATE",
+  "git_code_sha": "704ceb53ecf45d684a07b80e9bb17680eb5ca156",
+  "source_file_sha256": {
+    "fla/layers/state_moe_exact.py": "cb2156ebdd541199685f3b107fa3e3109b37ba8f9c683faa4fe487bd2aa5592b",
+    "fla/ops/state_moe/exact.py": "55b36006b4ac952d26a0e66da6eacec688f8b06a5628f3a5a4dab957bcfbcf37",
+    "fla/ops/state_moe/sparse_readout.py": "bfec11d9eb5e00fbc82d826940a98dfa5c138b4a82338d68bfa21b082f299c26"
+  },
+  "device": "NVIDIA H20",
+  "precision": "BF16 activations and I/O with FP32 gate/decay/state accumulation",
+  "shape": {
+    "batch": 1,
+    "length": 4096,
+    "hidden_size": 1024,
+    "heads": 8,
+    "head_dim": 64,
+    "value_dim": 128,
+    "experts": 16,
+    "read_topk": 2,
+    "index_dim": 4,
+    "chunk_size": 64
+  },
+  "formal_path": {
+    "layer_entry": true,
+    "use_triton_transition": true,
+    "use_checkpoint": true,
+    "reference_backward": false,
+    "fp64": false
+  },
+  "cold": {
+    "seconds": 125.25095341727138,
+    "tokens_per_second": 32.70234587639622,
+    "loss": 1.9128137296320347e-08,
+    "output_finite": true,
+    "gradients_finite": true,
+    "peak_allocated_gib": 4.7291035652160645,
+    "peak_reserved_gib": 5.03125
+  },
+  "warmup": [
+    {
+      "seconds": 1.2283789664506912,
+      "tokens_per_second": 3334.475851402018,
+      "loss": 1.9128137296320347e-08,
+      "output_finite": true,
+      "gradients_finite": true,
+      "peak_allocated_gib": 4.729105472564697,
+      "peak_reserved_gib": 5.03125
+    },
+    {
+      "seconds": 1.2340877540409565,
+      "tokens_per_second": 3319.0508426875317,
+      "loss": 1.9128137296320347e-08,
+      "output_finite": true,
+      "gradients_finite": true,
+      "peak_allocated_gib": 4.729105472564697,
+      "peak_reserved_gib": 5.03125
+    }
+  ],
+  "samples": [
+    {
+      "seconds": 1.2316128797829151,
+      "tokens_per_second": 3325.720335696687,
+      "loss": 1.9128137296320347e-08,
+      "output_finite": true,
+      "gradients_finite": true,
+      "peak_allocated_gib": 4.729105472564697,
+      "peak_reserved_gib": 5.03125
+    },
+    {
+      "seconds": 1.2346907295286655,
+      "tokens_per_second": 3317.4299458485602,
+      "loss": 1.9128137296320347e-08,
+      "output_finite": true,
+      "gradients_finite": true,
+      "peak_allocated_gib": 4.729105472564697,
+      "peak_reserved_gib": 5.03125
+    },
+    {
+      "seconds": 1.2503680102527142,
+      "tokens_per_second": 3275.8355671400695,
+      "loss": 1.9128137296320347e-08,
+      "output_finite": true,
+      "gradients_finite": true,
+      "peak_allocated_gib": 4.729105472564697,
+      "peak_reserved_gib": 5.03125
+    }
+  ],
+  "p50_seconds": 1.2346907295286655,
+  "p90_seconds": 1.2472325541079043,
+  "p50_tokens_per_second": 3317.4299458485602,
+  "all_finite": true,
+  "peak_allocated_gib": 4.729105472564697,
+  "peak_reserved_gib": 5.03125
+}

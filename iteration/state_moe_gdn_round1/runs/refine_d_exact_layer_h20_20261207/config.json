@@ -1,0 +1,27 @@
+{
+  "run_id": "refine_d_exact_layer_h20_20261207_704ceb53",
+  "job_id": "refine-d-exact-layer-h20-20261207-704ceb53",
+  "model_id": 2102819,
+  "org_id": 0,
+  "variant": "D aligned exact projected state routing layer",
+  "source_sha": "704ceb53ecf45d684a07b80e9bb17680eb5ca156",
+  "device": "NVIDIA H20",
+  "dtype": "bfloat16",
+  "shape": {
+    "batch": 1,
+    "length": 4096,
+    "hidden_size": 1024,
+    "heads": 8,
+    "head_dim": 64,
+    "value_dim": 128,
+    "experts": 16,
+    "read_topk": 2,
+    "index_dim": 4,
+    "chunk_size": 64
+  },
+  "warmup": 2,
+  "repeats": 3,
+  "formal_path": "layer entry with use_triton_transition=true and use_checkpoint=true",
+  "status": "PASS_WARMED_LAYER_GATE",
+  "raw_results": "iteration/state_moe_gdn_round1/runs/refine_d_exact_layer_h20_20261207/raw_results.json"
+}

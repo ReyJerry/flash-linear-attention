@@ -250,3 +250,11 @@ fixes at source SHA `b7ecd77d`. It retained the 192/192 initial-versus-written
 route coverage, nonzero `d_chunk_state` RMS `0.2371`, finite outputs, warmed
 P50 `8.948 ms`, and peak allocation `0.497 GiB`. The corrected raw record is
 `runs/refine_readout_transition_h20_20261206_b7/raw_results.json`.
+
+The shared adapter now accepts the continuous write gate separately from raw
+beta, uses effective beta in the official WY/UT forward/backward, and splits
+the result into `dBeta` and `dWriteGate`. The CPU autograd split gate passes.
+The H20 gate at source SHA `d4c642d8` returns finite gradients with relative
+RMS about `0.7%–1.6%` across transition inputs, including `dWriteGate` at
+`0.99%`. Raw evidence is in
+`runs/refine_transition_gate_h20_20261206/raw_results.json`.

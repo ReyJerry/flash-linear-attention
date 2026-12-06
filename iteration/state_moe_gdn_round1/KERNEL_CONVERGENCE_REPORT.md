@@ -284,3 +284,11 @@ events, 186 written reads, 6 initial reads, finite route/model gradients, and
 transition path, so fused route-score efficiency and full D layer integration
 remain open. Raw evidence is in
 `runs/refine_exact_shared_route_h20_20261207/raw_results.json`.
+
+The Triton route-metadata backend now reuses compact transition forward for
+route selection before entering the shared official bridge. Its H20 partial
+gate at SHA `db59c7dc` completes in `815 ms` with `0.304 GiB` peak allocation
+and finite transition-input gradients. Route-score inputs remain explicitly
+unconnected because metadata selection is currently generated under `no_grad`.
+Raw evidence is in
+`runs/refine_exact_shared_route_triton_h20_20261207_r2/raw_results.json`.

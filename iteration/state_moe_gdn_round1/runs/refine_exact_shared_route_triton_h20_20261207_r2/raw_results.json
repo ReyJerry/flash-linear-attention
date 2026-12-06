@@ -1,0 +1,45 @@
+{
+  "run_id": "state_moe_exact_shared_route_triton_h20_20261207_r2_db59c7dc",
+  "source_sha": "db59c7dc9390c357a78c609c1ca7b59c521ebbe7",
+  "status": "PASS_H20_EXACT_TRITON_ROUTE_FORWARD_PARTIAL_GRADIENT",
+  "device": "NVIDIA H20",
+  "torch_version": "2.9.0+cu128",
+  "cuda_version": "12.8",
+  "triton_version": "3.5.0",
+  "shape": {
+    "batch": 2,
+    "length": 96,
+    "experts": 4,
+    "heads": 8,
+    "key_dim": 64,
+    "value_dim": 128,
+    "index_dim": 4,
+    "read_topk": 1,
+    "chunk_size": 32,
+    "num_events": 192,
+    "num_streams": 8,
+    "num_chunks": 8,
+    "rank_minus_one_edges": 11,
+    "rank_nonnegative_edges": 181
+  },
+  "elapsed_ms": 814.8815557360649,
+  "peak_allocated_gib": 0.30397844314575195,
+  "finite_transition_gradients": true,
+  "route_gradients_connected": false,
+  "gradient_coverage": {
+    "transition_inputs": [
+      "q",
+      "k",
+      "v",
+      "log_decay",
+      "beta"
+    ],
+    "route_score_inputs": [
+      "address",
+      "index_proj",
+      "gamma"
+    ],
+    "route_metadata": "generated under no_grad"
+  },
+  "backend": "fla_chunkwise_wy_ut_transition_vjp"
+}

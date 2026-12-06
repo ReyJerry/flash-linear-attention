@@ -1,0 +1,21 @@
+{
+  "run_id": "state_moe_exact_shared_route_triton_h20_20261207_r2_db59c7dc",
+  "source_sha": "db59c7dc9390c357a78c609c1ca7b59c521ebbe7",
+  "model_id": 2102819,
+  "org_id": 0,
+  "device": "cuda:0",
+  "dtype": "bfloat16_io_fp32_gate_and_cotangent",
+  "backend": "triton",
+  "route_backend": "triton",
+  "batch": 2,
+  "length": 96,
+  "experts": 4,
+  "heads": 8,
+  "key_dim": 64,
+  "value_dim": 128,
+  "index_dim": 4,
+  "read_topk": 1,
+  "chunk_size": 32,
+  "route_gradient_coverage": "route metadata generated under no_grad. Transition input gradients are connected.",
+  "formal_scope": "Triton route forward efficiency partial gate"
+}

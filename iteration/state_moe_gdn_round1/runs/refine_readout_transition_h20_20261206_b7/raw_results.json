@@ -1,0 +1,80 @@
+{
+  "run_id": "state_moe_readout_transition_h20_20261206_b7ecd77d",
+  "source_sha": "b7ecd77d9da35e11508c26b4934e39efcb289d49",
+  "status": "PASS_H20_SOURCE_CURRENT",
+  "device": "NVIDIA H20",
+  "torch_version": "2.9.0+cu128",
+  "cuda_version": "12.8",
+  "triton_version": "3.5.0",
+  "shape": {
+    "batch": 2,
+    "length": 96,
+    "experts": 4,
+    "heads": 8,
+    "key_dim": 64,
+    "value_dim": 128,
+    "chunk_size": 32,
+    "read_topk": 2,
+    "num_events": 192,
+    "num_streams": 8,
+    "num_chunks": 8,
+    "empty_streams": 4,
+    "nondivisible_streams": 4,
+    "read_edges": 384,
+    "read_tasks": 384,
+    "rank_minus_one_edges": 192,
+    "rank_nonnegative_edges": 192
+  },
+  "backend": "fla_chunkwise_wy_ut_transition_vjp",
+  "readiness": "bf16_fla_wy_ut_cuda",
+  "transition_input_gradients_ready": true,
+  "cold_ms": 573.4456516802311,
+  "warm_ms": [
+    8.94768163561821,
+    8.098192512989044
+  ],
+  "warm_p50_ms": 8.94768163561821,
+  "peak_allocated_gib": 0.4974174499511719,
+  "finite_outputs": true,
+  "readout_dchunk_rms": 0.2370595484972,
+  "readout_gradient_shapes": {
+    "dq": [
+      2,
+      96,
+      8,
+      64
+    ],
+    "d_event_k": [
+      192,
+      8,
+      64
+    ],
+    "d_event_v_new": [
+      192,
+      8,
+      128
+    ],
+    "d_event_g_cumsum": [
+      192,
+      8
+    ],
+    "d_chunk_state": [
+      8,
+      8,
+      64,
+      128
+    ],
+    "d_initial_state": [
+      2,
+      8,
+      4,
+      64,
+      128
+    ],
+    "d_read_weight": [
+      2,
+      96,
+      2
+    ]
+  }
+}

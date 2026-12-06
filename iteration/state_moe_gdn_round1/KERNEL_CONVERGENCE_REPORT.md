@@ -244,3 +244,9 @@ produced a nonzero chunk-state cotangent RMS of `0.2371`, and the composed
 transition path returned finite gradients. Warmed composition P50 was
 `9.031 ms` with `0.497 GiB` peak allocation. Raw evidence is in
 `runs/refine_readout_transition_h20_20261206_r2/raw_results.json`.
+
+The same composition gate reran after the chunk-entry and gate-convention
+fixes at source SHA `b7ecd77d`. It retained the 192/192 initial-versus-written
+route coverage, nonzero `d_chunk_state` RMS `0.2371`, finite outputs, warmed
+P50 `8.948 ms`, and peak allocation `0.497 GiB`. The corrected raw record is
+`runs/refine_readout_transition_h20_20261206_b7/raw_results.json`.

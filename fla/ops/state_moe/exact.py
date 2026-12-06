@@ -2078,7 +2078,9 @@ def _exact_triton_route_metadata(
     shared_chunks: list[torch.Tensor] = []
     static_chunks: list[torch.Tensor] = []
     dynamic_chunks: list[torch.Tensor] = []
-    selected_state_chunks: list[torch.Tensor] = []
+    selected_rank_chunks: list[torch.Tensor] = []
+    selected_has_write_chunks: list[torch.Tensor] = []
+    reference_state = state.clone()
     with torch.no_grad():
         for start in range(0, length, chunk_size):
             end = min(start + chunk_size, length)
@@ -2099,8 +2101,8 @@ def _exact_triton_route_metadata(
                 read_topk,
                 tie_break_epsilon,
                 True,
-                False,
-                return_selected_state=True,
+                differentiable_scores,
+                return_selected_state=differentiable_scores,
             )
             state = result[1]
             selected_chunks.append(result[2])
@@ -2108,14 +2110,45 @@ def _exact_triton_route_metadata(
             shared_chunks.append(result[4])
             static_chunks.append(result[5])
             dynamic_chunks.append(result[6])
-            selected_state_chunks.append(result[7])
+            if differentiable_scores:
+                selected_rank_chunks.append(result[10])
+                selected_has_write_chunks.append(result[11])
     read_expert = torch.cat(selected_chunks, dim=1)
     read_weight = torch.cat(weight_chunks, dim=1)
     read_scores = torch.cat(shared_chunks, dim=1)
     static_read_scores = torch.cat(static_chunks, dim=1)
     dynamic_read_scores = torch.cat(dynamic_chunks, dim=1)
     if differentiable_scores:
-        selected_state = torch.cat(selected_state_chunks, dim=1).float()
+        selected_rank = torch.cat(selected_rank_chunks, dim=1)
+        selected_has_write = torch.cat(selected_has_write_chunks, dim=1)
+        reference_selected_states: list[torch.Tensor] = []
+        for start in range(0, length, chunk_size):
+            end = min(start + chunk_size, length)
+            reference_result = _run_exact_chunk(
+                reference_state,
+                q_work[:, start:end],
+                k_work[:, start:end],
+                v_work[:, start:end],
+                log_decay[:, start:end],
+                beta[:, start:end],
+                write_expert[:, start:end],
+                write_gate[:, start:end],
+                address_work,
+                index_proj,
+                gamma,
+                scale,
+                index_dim,
+                read_topk,
+                tie_break_epsilon,
+                False,
+                forced_read_expert=read_expert[:, start:end],
+                forced_read_rank=selected_rank[:, start:end],
+                forced_read_has_write=selected_has_write[:, start:end],
+                return_selected_state=True,
+            )
+            reference_state = reference_result[1]
+            reference_selected_states.append(reference_result[2])
+        selected_state = torch.cat(reference_selected_states, dim=1).float()
         selected_address = address_work.index_select(
             0, read_expert.reshape(-1).to(torch.long)
         ).reshape(batch, length, read_topk, key_dim)

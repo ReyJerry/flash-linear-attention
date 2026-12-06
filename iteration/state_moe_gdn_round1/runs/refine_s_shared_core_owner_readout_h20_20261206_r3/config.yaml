@@ -1,0 +1,8 @@
+run_id: refine_s_shared_core_owner_readout_h20_20261206_r3
+variant: S shared owner-major sparse readout
+model_id: 2102819
+org_id: 0
+source_commit: 9f58c413
+shape: B1 T4096 H8 dk64 dv128 E16 Kr2 chunk64
+dtype: BF16 with FP32 accumulation
+status: blocked_environment_before_operator_execution

@@ -1,0 +1,15 @@
+{
+  "run_id": "refine_s_shared_core_owner_readout_h20_20261206_r3",
+  "status": "blocked_environment_before_operator_execution",
+  "formal_training": false,
+  "source_commit": "9f58c413",
+  "intended_shape": {"batch": 1, "length": 4096, "heads": 8, "key_dim": 64, "value_dim": 128, "experts": 16, "read_topk": 2, "chunk_size": 64, "dtype": "BF16 I/O with FP32 accumulation"},
+  "jobs": [
+    {"job_id": "878bf84a20a1493e832fcf176e3483a3", "status": "failed", "stage": "pytest_collection", "error": "stale mixed /workspace/fla tree: fla.backends imports TRITON_ABOVE_3_5_0 from fla.utils but the remote fla.utils does not provide it"},
+    {"job_id": "3d50de8eb0b84c65bf3c22472b47bea1", "status": "failed", "stage": "package_import", "error": "same stale mixed /workspace/fla import tree before the shared-core module could execute"},
+    {"job_id": "680157cf04ee488b82a5f60f8bf4181b", "status": "failed", "stage": "clean_checkout", "error": "Pod could not reach github.com over port 443 while cloning the public branch"}
+  ],
+  "accepted_h20_timing": false,
+  "accepted_h20_parity": false,
+  "blocker": "The attached Pod has a stale mixed FLA source tree and no network path for a clean checkout. CPU plan/VJP evidence remains separate under refine_s_shared_core_cpu_gate_20261206."
+}

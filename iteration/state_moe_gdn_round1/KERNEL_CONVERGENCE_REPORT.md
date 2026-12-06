@@ -26,6 +26,7 @@ pass.
   checkout does not have Triton installed.
 - The H20 owner-readout benchmark is preserved as an explicit `not_run` raw
   record at `runs/refine_s_shared_core_owner_readout_h20_20261206/`.
+- Three later H20 attempts are preserved under `runs/refine_s_shared_core_owner_readout_h20_20261206_r3/`. They failed before kernel execution because of the stale mixed runtime and then Pod network isolation. No H20 shared-core timing or parity number is accepted from those attempts.
 - No 250M, 1B, or larger training was started by this milestone.
 
 ## B write-first boundary-index milestone

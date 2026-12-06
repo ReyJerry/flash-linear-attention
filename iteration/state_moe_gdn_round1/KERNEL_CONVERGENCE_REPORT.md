@@ -29,6 +29,12 @@ adjoint through one explicit handoff. CUDA inputs still raise instead of
 silently falling back, and the bridge remains reference-only until the FLA
 WY/UT backward accepts event-state seeds.
 
+The transition backend contract now exposes explicit `cpu_reference` and
+`triton` admission paths. A Triton request reports a machine-readable shape
+status and raises `TransitionAdjointBackendError` while the WY/UT VJP kernel is
+absent. The CPU contract raw record is
+`runs/refine_transition_adjoint_backend_contract_20261206/raw_results.json`.
+
 ## Current validation state
 
 - Python compilation and whitespace checks are run locally.
@@ -108,3 +114,19 @@ record is `runs/refine_shared_transition_adjoint_cpu_20261206/raw_results.json`.
 The sparse-readout to transition-adjoint CPU integration gate now passes after
 the shared readout shape fix. This remains a CPU/FP32 reference milestone,
 with CUDA/Triton transition VJP and BF16 production backward still open.
+
+## Explicit transition-adjoint backend contract
+
+`transition_adjoint.py` now exposes an explicit `backend` argument with
+`"cpu_reference"` and `"triton"` values. The default remains the independent
+CPU/FP32 oracle for compatibility. The Triton request path performs a strict
+admission check for CUDA, BF16 event/state I/O, H2/H8, `dk=64`, `dv=128`, and
+compact chunk sizes 32/64, then raises `TransitionAdjointBackendError` while
+the FLA WY/UT VJP kernel is not connected. CUDA callers therefore cannot
+silently execute the CPU reference.
+
+The contract gate and `py_compile` evidence are in
+`runs/refine_transition_adjoint_backend_contract_20261206/raw_results.json`.
+The CPU reference remains passing, while the formal status is
+`PARTIAL_EXPLICIT_BACKEND_NO_PRODUCTION_TRITON_KERNEL`. This is an ABI and
+shape-gate milestone, not BF16 production-backward acceptance.

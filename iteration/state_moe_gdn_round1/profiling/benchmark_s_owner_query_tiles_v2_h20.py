@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import torch
+import torch.nn.functional as F
 
 from fla.ops.state_moe.sparse_plan import ReadPlan, WritePlan
 from fla.ops.state_moe.sparse_readout import (
@@ -30,10 +31,13 @@ def percentile(values: list[float], fraction: float) -> float:
     return values[lower] * (1.0 - weight) + values[upper] * weight
 
 
-def prepare(length: int, device: torch.device):
+def prepare(length: int, device: torch.device, normalized: bool):
     generator = torch.Generator(device=device).manual_seed(20261208 + length)
     q = torch.randn(1, length, 8, 64, device=device, dtype=torch.bfloat16, generator=generator)
     k = torch.randn_like(q)
+    if normalized:
+        q = F.normalize(q, dim=-1)
+        k = F.normalize(k, dim=-1)
     v = torch.randn(1, length, 8, 128, device=device, dtype=torch.bfloat16, generator=generator)
     log_decay = (-0.05 * torch.rand(1, length, 8, device=device, generator=generator)).float()
     beta = (0.2 + 0.05 * torch.rand(1, length, 8, device=device, generator=generator)).float()
@@ -101,12 +105,13 @@ def main() -> None:
     parser.add_argument("--length", type=int, default=512)
     parser.add_argument("--warmup", type=int, default=2)
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--normalized", action="store_true")
     args = parser.parse_args()
     if not torch.cuda.is_available():
         raise RuntimeError("H20 benchmark requires CUDA")
     torch.cuda.set_device(0)
     device = torch.device("cuda")
-    q, event_k, event_v_new, event_g, chunk_states, initial, read_weight, write_plan, read_plan = prepare(args.length, device)
+    q, event_k, event_v_new, event_g, chunk_states, initial, read_weight, write_plan, read_plan = prepare(args.length, device, args.normalized)
     scale = q.shape[-1] ** -0.5
 
     def baseline():
@@ -129,6 +134,11 @@ def main() -> None:
 
     edge_error = (baseline_edge - tiled_edges).abs().amax(dim=(1, 2))
     edge_rms = (baseline_edge - tiled_edges).square().mean(dim=(1, 2)).sqrt()
+    reference_rms = reference.float().square().mean().sqrt()
+    reference_edge_rms = baseline_edge.square().mean().sqrt()
+    output_relative_rms = (reference.float() - tiled.float()).square().mean().sqrt() / reference_rms.clamp_min(1e-6)
+    edge_relative_rms = (baseline_edge - tiled_edges).square().mean().sqrt() / reference_edge_rms.clamp_min(1e-6)
+    output_relative_max = (reference.float() - tiled.float()).abs().div(reference.float().abs().clamp_min(1e-6)).max()
     top_values, top_indices = torch.topk(edge_error, k=min(8, edge_error.numel()))
     top_edge_mismatch = []
     for error, index in zip(top_values.tolist(), top_indices.tolist()):
@@ -159,6 +169,7 @@ def main() -> None:
         "source_sha": args.source_sha,
         "device": torch.cuda.get_device_name(0),
         "shape": {"length": args.length, "heads": 8, "key_dim": 64, "value_dim": 128, "experts": 16, "topk": 2, "chunk_size": 64, "query_tile": 16},
+        "normalized_inputs": args.normalized,
         "tasks": read_plan.num_tasks,
         "write_events": write_plan.num_events,
         "chunks": write_plan.num_chunks,
@@ -168,8 +179,13 @@ def main() -> None:
         "tiled_p90_seconds": tiled_p90,
         "max_abs_output_error": float((reference.float() - tiled.float()).abs().max().item()),
         "rms_output_error": float((reference.float() - tiled.float()).square().mean().sqrt().item()),
+        "reference_rms": float(reference_rms.item()),
+        "output_relative_rms": float(output_relative_rms.item()),
+        "output_relative_max": float(output_relative_max.item()),
         "max_abs_edge_error": float(edge_error.max().item()),
         "rms_edge_error": float(edge_rms.square().mean().sqrt().item()),
+        "edge_relative_rms": float(edge_relative_rms.item()),
+        "finite": bool(torch.isfinite(tiled.float()).all().item() and torch.isfinite(tiled_edges).all().item()),
         "initial_tasks": int(read_plan.owner_offsets[1].item()),
         "top_edge_mismatch": top_edge_mismatch,
         "owner_error": owner_error,

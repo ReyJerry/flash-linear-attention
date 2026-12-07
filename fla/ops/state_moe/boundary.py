@@ -1430,6 +1430,7 @@ def state_moe_boundary(
     return_metadata: bool = False,
     full_sequence: bool | None = None,
     index_only_scan: bool = False,
+    use_checkpoint: bool = True,
 ):
     """Boundary-index State MoE with checkpointed backward recomputation.
 
@@ -1455,7 +1456,7 @@ def state_moe_boundary(
         initial_state,
         output_final_state,
         return_metadata,
-        use_checkpoint=True,
+        use_checkpoint=use_checkpoint,
         prefer_official=True,
         full_sequence=full_sequence,
         index_only_scan=index_only_scan,

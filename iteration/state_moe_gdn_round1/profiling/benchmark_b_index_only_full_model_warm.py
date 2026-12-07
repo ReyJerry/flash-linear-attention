@@ -71,7 +71,7 @@ def file_sha256(path: Path) -> str | None:
 class BoundaryBlock(nn.Module):
     """Pre-norm residual block with the B State MoE mixer."""
 
-    def __init__(self, hidden_size: int, layer_idx: int) -> None:
+    def __init__(self, hidden_size: int, layer_idx: int, *, use_checkpoint: bool = True) -> None:
         super().__init__()
         self.layer_idx = layer_idx
         self.attn_norm = RMSNorm(hidden_size, eps=1e-6)
@@ -91,6 +91,7 @@ class BoundaryBlock(nn.Module):
             residual_scale=1.0,
             write_gate_mode="softmax_top1",
             index_only_scan=True,
+            use_checkpoint=use_checkpoint,
         )
         self.mlp_norm = RMSNorm(hidden_size, eps=1e-6)
         self.mlp = GatedMLP(
@@ -125,6 +126,7 @@ class BoundaryIndexOnlyForCausalLM(nn.Module):
         vocab_size: int = 32000,
         hidden_size: int = 1024,
         num_hidden_layers: int = 24,
+        use_checkpoint: bool = True,
     ) -> None:
         super().__init__()
         self.vocab_size = vocab_size
@@ -132,7 +134,7 @@ class BoundaryIndexOnlyForCausalLM(nn.Module):
         self.num_hidden_layers = num_hidden_layers
         self.embeddings = nn.Embedding(vocab_size, hidden_size)
         self.layers = nn.ModuleList(
-            [BoundaryBlock(hidden_size, layer_idx) for layer_idx in range(num_hidden_layers)]
+            [BoundaryBlock(hidden_size, layer_idx, use_checkpoint=use_checkpoint) for layer_idx in range(num_hidden_layers)]
         )
         self.norm = RMSNorm(hidden_size, eps=1e-6)
         self.lm_head = nn.Linear(hidden_size, vocab_size, bias=False)
@@ -313,6 +315,7 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="run the full warm profile with find_unused_parameters=False and static_graph=False",
     )
+    parser.add_argument("--no-activation-checkpoint", action="store_true")
     parser.add_argument("--controller-sha", required=True)
     parser.add_argument("--controller-branch", default="research/state_moe_gdn_round1")
     parser.add_argument("--script-sha256", required=True)
@@ -437,7 +440,9 @@ def main() -> None:
             device=device,
         )
 
-        model = BoundaryIndexOnlyForCausalLM().to(device=device, dtype=torch.bfloat16)
+        model = BoundaryIndexOnlyForCausalLM(
+            use_checkpoint=not args.no_activation_checkpoint
+        ).to(device=device, dtype=torch.bfloat16)
         parameter_count = sum(parameter.numel() for parameter in model.parameters())
         find_unused_parameters = bool(args.diagnostic_ddp)
         static_graph = not args.diagnostic_ddp and not args.dynamic_ddp
@@ -542,6 +547,7 @@ def main() -> None:
                 "distributed_backend": "nccl" if distributed else None,
                 "ddp_find_unused_parameters": find_unused_parameters if distributed else None,
                 "ddp_static_graph": static_graph if distributed else None,
+                "activation_checkpoint": not args.no_activation_checkpoint,
             },
             "model": {
                 "parameters": parameter_count,

@@ -1,0 +1,20 @@
+run_id: refine_m1_bias_interval8_full_model_h20_8be2a7a9
+job_id: 1c41d04d24754d6d9bd8d876c64ad82d
+source_sha: 8be2a7a943147fb25f300c65e6ae810b37759c17
+variant: M1 softmax_top1 EMA router bias interval-8 aligned profile
+hardware: 8x NVIDIA H20
+dtype: BF16 model and inputs with official GDN FP32 accumulation
+shape: H1024_layers24_T4096_H8_K64_V128_E16_chunk64
+global_batch_tokens: 131072
+gradient_accumulation_steps: 4
+optimizer: AdamW_fused
+write_gate_mode: softmax_top1
+router_bias_enabled: true
+router_bias_step: 0.05
+router_bias_momentum: 0.9
+router_bias_max: 2.0
+router_bias_update_interval: 8
+warmup_steps: 1
+measure_steps: 3
+status: passed_aligned_full_model_smoke
+raw_results: iteration/state_moe_gdn_round1/runs/refine_m1_bias_interval8_full_model_h20_20261207/raw_results.json

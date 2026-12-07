@@ -1,0 +1,16 @@
+run_id: refine_m2_aligned_full_model_h20_20261207_3314958d
+job_id: refine-m2-aligned-full-model-h20-20261207-3314958d
+source_sha: 3314958df65f2260db991314ff508e42dee1c7d9
+variant: M2 coupled Write-Top1 Read-Top2 aligned 340M-shaped full-model smoke with route health
+hardware: 8x NVIDIA H20
+dtype: BF16 with FP32 accumulation
+shape: H1024_layers24_T4096_H8_K64_V128_E16_readtopk2_chunk64
+global_batch_tokens: 131072
+gradient_accumulation_steps: 4
+optimizer: AdamW_fused
+route_mode: m2
+include_write_in_read: true
+selected_write_gate: true
+status: passed_aligned_full_model_smoke
+route_health_scope: after optimizer-inclusive smoke; diagnostic pass excluded from timing
+raw_results: iteration/state_moe_gdn_round1/runs/refine_m2_aligned_full_model_h20_20261207_r2/raw_results.json

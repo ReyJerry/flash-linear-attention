@@ -1,0 +1,363 @@
+{
+  "run_id": "refine_m2_aligned_full_model_h20_3314958d",
+  "variant": "M2 coupled Write-Top1 Read-Top2 aligned 340M-shaped full-model smoke",
+  "status": "passed_aligned_full_model_smoke",
+  "formal_training": false,
+  "source_sha": "3314958df65f2260db991314ff508e42dee1c7d9",
+  "hardware": {
+    "device": "NVIDIA H20",
+    "world_size": 8,
+    "backend": "nccl"
+  },
+  "shape": {
+    "hidden_size": 1024,
+    "layers": 24,
+    "sequence_length": 4096,
+    "heads": 8,
+    "key_dim": 64,
+    "value_dim": 128,
+    "experts": 16,
+    "write_topk": 1,
+    "read_topk": 2,
+    "chunk_size": 64,
+    "dtype": "BF16 with FP32 accumulation"
+  },
+  "training_contract": {
+    "global_batch_tokens": 131072,
+    "gradient_accumulation_steps": 4,
+    "micro_batch_size_per_rank": 1,
+    "optimizer": "AdamW(fused=True)"
+  },
+  "routing_contract": {
+    "include_write_in_read": true,
+    "selected_write_gate": true,
+    "route_mode": "m2"
+  },
+  "baseline": {
+    "name": "G64 warmed 8xH20",
+    "global_tokens_per_second": 258801.68,
+    "p50_seconds": 0.506457
+  },
+  "data": {
+    "dataset": "FineWeb-Edu sample 100BT",
+    "parquet": "/mnt/cephfs/akseli/fineweb-edu/sample/100BT/000_00000.parquet",
+    "parquet_rows_total": 726000,
+    "parquet_row_start": 0,
+    "parquet_rows_used": 66,
+    "tokenizer_root": "/mnt/cephfs/akseli/tokenizer/TinyLlama_v1.1",
+    "tokenizer_vocab_size": 32000,
+    "pretokenized_tokens_per_rank": 81920
+  },
+  "profile": {
+    "status": "passed",
+    "cold_seconds": 1.7362278811633587,
+    "cold_includes_first_use_jit_and_optimizer_state": true,
+    "warmup_seconds": [
+      0.782479852437973
+    ],
+    "samples_seconds": [
+      0.7745804488658905,
+      0.7752960734069347,
+      0.7799065671861172
+    ],
+    "p50_seconds": 0.7752960734069347,
+    "p90_seconds": 0.7789844684302807,
+    "global_tokens_per_second": 169060.57504460413,
+    "global_tokens_per_second_samples": [
+      169216.7678540174,
+      169060.57504460413,
+      168061.15695743455
+    ],
+    "peak_allocated_gib_max_rank": 10.390832901000977,
+    "peak_reserved_gib_max_rank": 11.904296875,
+    "loss_last": 8.662278175354004,
+    "optimizer_included": true,
+    "global_batch_tokens": 131072,
+    "parameter_count": 374854016,
+    "route_health_after_profile": {
+      "scope": "after optimizer-inclusive aligned smoke; diagnostic pass excluded from timing",
+      "layers": [
+        {
+          "layer": 0,
+          "effective_experts": 15.174388885498047,
+          "active_experts": 16,
+          "max_write_share": 0.111572265625,
+          "write_entropy_nats": 2.719609022140503,
+          "write_gate_mean": 0.7176882028579712,
+          "effective_beta_mean": 0.35299360752105713,
+          "log_decay_mean": -0.22031015157699585,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 1,
+          "effective_experts": 15.437814712524414,
+          "active_experts": 16,
+          "max_write_share": 0.108642578125,
+          "write_entropy_nats": 2.7368199825286865,
+          "write_gate_mean": 0.7336751818656921,
+          "effective_beta_mean": 0.3625849485397339,
+          "log_decay_mean": -0.0858711302280426,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 2,
+          "effective_experts": 14.625882148742676,
+          "active_experts": 16,
+          "max_write_share": 0.129638671875,
+          "write_entropy_nats": 2.6827926635742188,
+          "write_gate_mean": 0.7282600402832031,
+          "effective_beta_mean": 0.35861748456954956,
+          "log_decay_mean": -0.24163250625133514,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 3,
+          "effective_experts": 15.143072128295898,
+          "active_experts": 16,
+          "max_write_share": 0.11474609375,
+          "write_entropy_nats": 2.717543125152588,
+          "write_gate_mean": 0.7305601239204407,
+          "effective_beta_mean": 0.35986801981925964,
+          "log_decay_mean": -0.08402740955352783,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 4,
+          "effective_experts": 14.385645866394043,
+          "active_experts": 16,
+          "max_write_share": 0.154296875,
+          "write_entropy_nats": 2.6662309169769287,
+          "write_gate_mean": 0.7370746731758118,
+          "effective_beta_mean": 0.3716740012168884,
+          "log_decay_mean": -0.3913589417934418,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 5,
+          "effective_experts": 15.383278846740723,
+          "active_experts": 16,
+          "max_write_share": 0.09521484375,
+          "write_entropy_nats": 2.733281135559082,
+          "write_gate_mean": 0.7198281288146973,
+          "effective_beta_mean": 0.3593013882637024,
+          "log_decay_mean": -0.2667146325111389,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 6,
+          "effective_experts": 13.737707138061523,
+          "active_experts": 16,
+          "max_write_share": 0.20751953125,
+          "write_entropy_nats": 2.6201443672180176,
+          "write_gate_mean": 0.7303445339202881,
+          "effective_beta_mean": 0.36101216077804565,
+          "log_decay_mean": -0.26377105712890625,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 7,
+          "effective_experts": 14.011004447937012,
+          "active_experts": 16,
+          "max_write_share": 0.1416015625,
+          "write_entropy_nats": 2.639842987060547,
+          "write_gate_mean": 0.7442479133605957,
+          "effective_beta_mean": 0.3794991075992584,
+          "log_decay_mean": -0.2020924836397171,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 8,
+          "effective_experts": 14.561263084411621,
+          "active_experts": 16,
+          "max_write_share": 0.139404296875,
+          "write_entropy_nats": 2.6783647537231445,
+          "write_gate_mean": 0.7152727842330933,
+          "effective_beta_mean": 0.34432709217071533,
+          "log_decay_mean": -0.2125501036643982,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 9,
+          "effective_experts": 13.927986145019531,
+          "active_experts": 16,
+          "max_write_share": 0.179931640625,
+          "write_entropy_nats": 2.6339001655578613,
+          "write_gate_mean": 0.7263491153717041,
+          "effective_beta_mean": 0.33922427892684937,
+          "log_decay_mean": -0.3518561124801636,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 10,
+          "effective_experts": 13.322790145874023,
+          "active_experts": 16,
+          "max_write_share": 0.21337890625,
+          "write_entropy_nats": 2.5894761085510254,
+          "write_gate_mean": 0.7262044548988342,
+          "effective_beta_mean": 0.34841904044151306,
+          "log_decay_mean": -0.29849135875701904,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 11,
+          "effective_experts": 12.645471572875977,
+          "active_experts": 16,
+          "max_write_share": 0.2041015625,
+          "write_entropy_nats": 2.537299156188965,
+          "write_gate_mean": 0.71147620677948,
+          "effective_beta_mean": 0.34860724210739136,
+          "log_decay_mean": -0.13197310268878937,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 12,
+          "effective_experts": 11.81352424621582,
+          "active_experts": 16,
+          "max_write_share": 0.2373046875,
+          "write_entropy_nats": 2.469244956970215,
+          "write_gate_mean": 0.7216794490814209,
+          "effective_beta_mean": 0.344198077917099,
+          "log_decay_mean": -0.20960906147956848,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 13,
+          "effective_experts": 11.426244735717773,
+          "active_experts": 16,
+          "max_write_share": 0.1796875,
+          "write_entropy_nats": 2.435912847518921,
+          "write_gate_mean": 0.7342125177383423,
+          "effective_beta_mean": 0.37031692266464233,
+          "log_decay_mean": -0.243628591299057,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 14,
+          "effective_experts": 8.819841384887695,
+          "active_experts": 16,
+          "max_write_share": 0.27978515625,
+          "write_entropy_nats": 2.177003860473633,
+          "write_gate_mean": 0.7588498592376709,
+          "effective_beta_mean": 0.3707023859024048,
+          "log_decay_mean": -0.06701156497001648,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 15,
+          "effective_experts": 8.098408699035645,
+          "active_experts": 16,
+          "max_write_share": 0.38818359375,
+          "write_entropy_nats": 2.091667652130127,
+          "write_gate_mean": 0.7648491263389587,
+          "effective_beta_mean": 0.3882328271865845,
+          "log_decay_mean": -0.24767281115055084,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 16,
+          "effective_experts": 9.020586967468262,
+          "active_experts": 16,
+          "max_write_share": 0.26513671875,
+          "write_entropy_nats": 2.199509382247925,
+          "write_gate_mean": 0.7078149318695068,
+          "effective_beta_mean": 0.3596116900444031,
+          "log_decay_mean": -0.18436214327812195,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 17,
+          "effective_experts": 7.1414103507995605,
+          "active_experts": 16,
+          "max_write_share": 0.330322265625,
+          "write_entropy_nats": 1.9659101963043213,
+          "write_gate_mean": 0.7449002265930176,
+          "effective_beta_mean": 0.369600772857666,
+          "log_decay_mean": -0.38334643840789795,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 18,
+          "effective_experts": 8.819689750671387,
+          "active_experts": 16,
+          "max_write_share": 0.209228515625,
+          "write_entropy_nats": 2.1769866943359375,
+          "write_gate_mean": 0.7319754362106323,
+          "effective_beta_mean": 0.34752628207206726,
+          "log_decay_mean": -0.09856663644313812,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 19,
+          "effective_experts": 6.275343418121338,
+          "active_experts": 15,
+          "max_write_share": 0.350830078125,
+          "write_entropy_nats": 1.8366281986236572,
+          "write_gate_mean": 0.7604843974113464,
+          "effective_beta_mean": 0.37892410159111023,
+          "log_decay_mean": -0.37170708179473877,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 20,
+          "effective_experts": 5.421659469604492,
+          "active_experts": 16,
+          "max_write_share": 0.537109375,
+          "write_entropy_nats": 1.6904020309448242,
+          "write_gate_mean": 0.7380285263061523,
+          "effective_beta_mean": 0.34437352418899536,
+          "log_decay_mean": -0.13076555728912354,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 21,
+          "effective_experts": 5.975019931793213,
+          "active_experts": 13,
+          "max_write_share": 0.388916015625,
+          "write_entropy_nats": 1.7875874042510986,
+          "write_gate_mean": 0.7181756496429443,
+          "effective_beta_mean": 0.29847389459609985,
+          "log_decay_mean": -0.13755613565444946,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 22,
+          "effective_experts": 4.639398097991943,
+          "active_experts": 16,
+          "max_write_share": 0.423583984375,
+          "write_entropy_nats": 1.534584641456604,
+          "write_gate_mean": 0.697159469127655,
+          "effective_beta_mean": 0.34642770886421204,
+          "log_decay_mean": -0.1769622266292572,
+          "read_write_overlap": 1.0
+        },
+        {
+          "layer": 23,
+          "effective_experts": 2.022505044937134,
+          "active_experts": 10,
+          "max_write_share": 0.781005859375,
+          "write_entropy_nats": 0.7043368816375732,
+          "write_gate_mean": 0.7959561347961426,
+          "effective_beta_mean": 0.40677782893180847,
+          "log_decay_mean": -0.1653149425983429,
+          "read_write_overlap": 1.0
+        }
+      ],
+      "summary": {
+        "effective_experts_min": 2.022505044937134,
+        "effective_experts_median": 12.645471572875977,
+        "effective_experts_max": 15.437814712524414,
+        "max_write_share_max": 0.781005859375,
+        "layers_with_effective_experts_below_2": 0
+      }
+    }
+  },
+  "provenance": {
+    "controller_git_sha": "3314958df65f2260db991314ff508e42dee1c7d9",
+    "source_sha": "3314958df65f2260db991314ff508e42dee1c7d9",
+    "source_file_sha256": {
+      "fla/layers/state_moe_mom.py": "ead7dba0ed52689d5f8041534d10dc337a7c02099efad90ef7962494aca58fed",
+      "fla/ops/state_moe/mom.py": "7eb735fcd997ec3f8f716542d50a9efe2c7daaf47bb0caa3382627ff575faed2",
+      "iteration/state_moe_gdn_round1/profiling/benchmark_m2_aligned_full_model_h20.py": "73b82e20bc1a22761f9d905f5881730ca3258f4032013441a02b130e24a8674a"
+    }
+  }
+}

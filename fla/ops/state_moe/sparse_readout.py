@@ -381,7 +381,8 @@ def owner_major_sparse_readout_query_tiles(
     read_plan: ReadPlan,
     scale: float | None = None,
     query_tile: int = 16,
-) -> torch.Tensor:
+    return_edge_output: bool = False,
+) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
     """Experimental owner-major query-tile forward for S profiling.
 
     Write owners with actual compact chunks use one program per owner/query
@@ -432,7 +433,10 @@ def owner_major_sparse_readout_query_tiles(
         edge_output, read_plan.edge_inverse.reshape(-1), output_flat,
         read_plan.batch * read_plan.length, heads, value_dim, KR=read_plan.topk, BV=64, num_warps=4, num_stages=2,
     )
-    return output_flat.reshape(read_plan.batch, read_plan.length, heads, value_dim).to(q.dtype)
+    output = output_flat.reshape(read_plan.batch, read_plan.length, heads, value_dim).to(q.dtype)
+    if return_edge_output:
+        return output, edge_output
+    return output
 
 
 def sparse_readout_vjp(

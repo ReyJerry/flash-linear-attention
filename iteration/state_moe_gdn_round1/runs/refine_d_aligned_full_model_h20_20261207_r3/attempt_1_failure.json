@@ -1,0 +1,11 @@
+{
+  "run_id": "refine_d_aligned_full_model_h20_20261207_r3",
+  "job_id": "b6b3f596f8e644e48a3fe5564c844ade",
+  "source_sha": "e4708be326235eb390f56fe7190bbc1e9a45c307",
+  "status": "failed_before_steady_state",
+  "failure_class": "cuda_oom",
+  "failure": "The 24-layer D full-model BF16 smoke reached the Triton transition path but exhausted 95 GiB on selected-state replay at exact.py:1172 before the first optimizer step completed",
+  "hardware_target": "8x NVIDIA H20",
+  "shape": "H1024_layers24_T4096_H8_K64_V128_E16_readtopk2_chunk64",
+  "raw_console": "console.log"
+}

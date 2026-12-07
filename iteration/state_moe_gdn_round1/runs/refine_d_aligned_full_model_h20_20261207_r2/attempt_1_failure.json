@@ -1,0 +1,10 @@
+{
+  "run_id": "refine_d_aligned_full_model_h20_20261207_r2",
+  "job_id": "9bac42f151804752ba5f83a6feab77b2",
+  "source_sha": "76442698ad1dab924b124ad034aa535f17b05c0d",
+  "status": "blocked_before_compute",
+  "failure_class": "torchrun_rendezvous_dns",
+  "failure": "The explicit c10d endpoint was still replaced by the unresolved platform worker hostname and timed out before the first process group formed",
+  "hardware_target": "8x NVIDIA H20",
+  "raw_console": "console.log"
+}

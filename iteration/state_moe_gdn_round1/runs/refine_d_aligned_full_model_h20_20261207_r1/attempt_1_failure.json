@@ -1,0 +1,10 @@
+{
+  "run_id": "refine_d_aligned_full_model_h20_20261207_r1",
+  "job_id": "6c87f521f88948b29480bd347a73510c",
+  "source_sha": "76442698ad1dab924b124ad034aa535f17b05c0d",
+  "status": "blocked_before_compute",
+  "failure_class": "torchrun_rendezvous_dns",
+  "failure": "torchrun inherited the platform worker hostname pytorch-1863942247-worker-1 and timed out before the first process group formed",
+  "hardware_target": "8x NVIDIA H20",
+  "raw_console": "console.log"
+}

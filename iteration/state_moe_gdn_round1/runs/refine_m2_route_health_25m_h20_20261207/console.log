@@ -1,0 +1,18 @@
+Detected NVIDIA Hopper (sm90) with Triton 3.5.0. Triton 3.9.0 or newer is recommended for Hopper and Blackwell. Please consider upgrading Triton.
+Detected NVIDIA Hopper (sm90) with Triton 3.5.0. Triton 3.9.0 or newer is recommended for Hopper and Blackwell. Please consider upgrading Triton.
+Detected NVIDIA Hopper (sm90) with Triton 3.5.0. Triton 3.9.0 or newer is recommended for Hopper and Blackwell. Please consider upgrading Triton.
+Detected NVIDIA Hopper (sm90) with Triton 3.5.0. Triton 3.9.0 or newer is recommended for Hopper and Blackwell. Please consider upgrading Triton.
+Detected NVIDIA Hopper (sm90) with Triton 3.5.0. Triton 3.9.0 or newer is recommended for Hopper and Blackwell. Please consider upgrading Triton.
+Detected NVIDIA Hopper (sm90) with Triton 3.5.0. Triton 3.9.0 or newer is recommended for Hopper and Blackwell. Please consider upgrading Triton.
+Detected NVIDIA Hopper (sm90) with Triton 3.5.0. Triton 3.9.0 or newer is recommended for Hopper and Blackwell. Please consider upgrading Triton.
+Detected NVIDIA Hopper (sm90) with Triton 3.5.0. Triton 3.9.0 or newer is recommended for Hopper and Blackwell. Please consider upgrading Triton.
+{"step": 25, "tokens": 3276800, "loss": 5.686773300170898}
+{"step": 50, "tokens": 6553600, "loss": 5.303165912628174}
+{"step": 75, "tokens": 9830400, "loss": 4.527222633361816}
+{"step": 100, "tokens": 13107200, "loss": 2.7540316581726074}
+{"step": 125, "tokens": 16384000, "loss": 3.0765128135681152}
+{"step": 150, "tokens": 19660800, "loss": 2.6890006065368652}
+{"step": 175, "tokens": 22937600, "loss": 2.3073689937591553}
+{"run_id": "refine_m2_route_health_25m_h20_6bbb449e", "status": "passed_m2_route_health_25m_probe", "output": "/mnt/cephfs/akseli/flash-linear-attention-state-moe-round1/iteration/state_moe_gdn_round1/runs/refine_m2_route_health_25m_h20_20261207/raw_results.json"}
+/opt/conda/lib/python3.11/site-packages/torch/distributed/distributed_c10d.py:4876: UserWarning: barrier(): using the device under current context. You can specify `device_id` in `init_process_group` to mute this warning.
+  warnings.warn(  # warn only once

@@ -1,0 +1,18 @@
+run_id: refine_m2_route_health_25m_h20_6bbb449e
+job_id: 586c12e6fcf244b7b20a5c0fe2c615ac
+source_sha: 6bbb449e2de65636b43efa10acda1f610539513a
+variant: M2 coupled Write-Top1 Read-Top2 route-health 25M BF16 probe
+hardware: 8x NVIDIA H20
+dtype: BF16 model and inputs with official GDN FP32 accumulation
+shape: H1024_layers24_T4096_H8_K64_V128_E16_readtopk2_chunk64
+global_batch_tokens: 131072
+gradient_accumulation_steps: 4
+optimizer: AdamW_fused
+optimizer_steps: 191
+effective_tokens: 25034752
+route_mode: m2
+include_write_in_read: true
+selected_write_gate: true
+route_health_scope: initialization and post-25M no-grad snapshots on a fixed FineWeb batch
+status: passed_m2_route_health_25m_probe_collapse_suspected
+raw_results: iteration/state_moe_gdn_round1/runs/refine_m2_route_health_25m_h20_20261207/raw_results.json

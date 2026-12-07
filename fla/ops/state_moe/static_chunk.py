@@ -43,6 +43,7 @@ from fla.ops.state_moe.write_only_core import (
     build_state_moe_plans,
     compact_write_transition,
     fixed_route_write_only_bridge,
+    fixed_route_write_readout,
 )
 
 
@@ -450,14 +451,12 @@ def static_state_moe_write_only(
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """Run S with write-only WY/UT and causal sparse readout.
 
-    This is an explicit no-grad prototype because the upstream FLA API
-    exposes WY/UT intermediates only through its inference-only path.  It is
-    suitable for BF16 forward/shape and causal correctness checks.  Formal
-    training continues to use :func:`static_state_moe_chunk` until the sparse
-    readout backward is implemented.
+    CUDA BF16 admitted shapes use the shared fixed-route WY/UT and sparse-
+    readout VJP. CPU and unsupported shapes remain inference-only until their
+    transition-adjoint backend is admitted.
     """
-    if torch.is_grad_enabled():
-        raise RuntimeError('static_state_moe_write_only is currently inference-only.')
+    if torch.is_grad_enabled() and not q.is_cuda:
+        raise RuntimeError('static_state_moe_write_only production backward requires CUDA.')
     if num_experts is None:
         num_experts = int(torch.maximum(write_idx.max(), read_idx.max()).item()) + 1
     _validate_inputs(
@@ -502,6 +501,29 @@ def static_state_moe_write_only(
     compact_initial = state.permute(0, 2, 1, 3, 4).reshape(
         batch * int(num_experts), heads, key_dim, value_dim
     ).contiguous()
+
+    if torch.is_grad_enabled():
+        if heads not in (2, 8) or value_dim != 128 or key_dim != 64:
+            raise RuntimeError(
+                'static_state_moe_write_only Triton backward requires H2/H8, K64, and V128.'
+            )
+        compact_output, compact_final = fixed_route_write_readout(
+            q=q,
+            raw_event_k=event_k,
+            raw_event_v=event_v,
+            raw_event_g=event_g,
+            raw_event_beta=event_beta,
+            compact_initial=compact_initial,
+            read_weight=read_weight,
+            write_plan=write_plan,
+            read_plan=read_plan,
+            scale=float(scale),
+            backend='triton',
+        )
+        final_state = compact_final.reshape(batch, int(num_experts), heads, key_dim, value_dim).permute(
+            0, 2, 1, 3, 4
+        ).contiguous()
+        return compact_output, final_state.to(dtype=v.dtype) if output_final_state else None
 
     chunk_states, event_v_new, event_g_cumsum, compact_final = compact_write_transition(
         event_k=event_k,

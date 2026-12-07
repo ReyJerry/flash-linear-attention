@@ -160,3 +160,16 @@ The first H20 gate was attempted with source hashes recorded in
 `runs/refine_b_kernel_convergence_write_first_20261207/raw_results.json`, but
 the Pod's mixed FLA runtime failed before import/compile. This is an environment
 blocker, not accepted operator evidence.
+
+## Current-state refresh at source `f99ac728`
+
+The original mapping tables above preserve the historical audit snapshot. The
+following entries supersede their stale performance/status wording without
+discarding the historical evidence.
+
+| Candidate | Current source-backed evidence | Current interpretation |
+|---|---|---|
+| M1 | `mom_m1.py` strict Write-1=Read-1 varlen path. Current aligned 8xH20 raw run at source `e4708be3` has layer P50 `27.757 ms`, full-model P50 `0.682792 s`, `191,965` global tok/s, `9.455 GiB` allocated, route E_eff min `3.244`, median `12.429`, max write share `0.663`. | CPU metadata optimization and H20 profile pass. Full-model P50 is about `0.55%` slower than the earlier `0.679083 s` record, so no end-to-end speed gain is accepted. |
+| D | Current production smoke entry uses `use_triton_transition=True` and reentrant layer checkpointing. Buffered selected-state full-model smoke at source `cfa271f1` has P50 `128.557 s`, `1,019.6` tok/s, `8.726 GiB`. | Full-model path is finite and runnable. It remains far below the G64 target and route evolution is incomplete. |
+| D fused readout | `exact.py` source `fe75f930` adds `_selected_readout_kernel`, with H20 fused-vs-buffered parity, D2 BF16 parity, and causal tests passing. Fused layer P50 `1.287741 s`, `2.765 GiB`; fused full-model P50 `132.883 s`, `986.4` tok/s, `6.748 GiB`. | Memory drops substantially while layer speed regresses about `4.3%` and full-model speed regresses about `3.4%`. The implementation is retained as a measured tradeoff, not a competitive production winner. An 8-warp tuning attempt was rejected and reverted. |
+| D route health | One-step H20 diagnostic at source `6d633ced` has write E_eff min `14.28`, median `15.07`, max share `0.132`, mean read/write overlap `0.134`, dynamic/static score ratio about `0.0006`. | This is initialization-plus-one-step evidence. Dynamic route usefulness and long-run route evolution remain unverified. |

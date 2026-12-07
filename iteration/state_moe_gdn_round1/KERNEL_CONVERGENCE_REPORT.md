@@ -339,3 +339,15 @@ ratio of `6.4`. Cold compilation/first-use was `115.95 s`, separated from the
 steady measurement. This is a single-GPU candidate benchmark and not the
 aligned 340M full-model gate. Raw evidence is in
 `runs/refine_exact_t4096_h20_benchmark/raw_results.json`.
+
+## Current-state refresh at source `f99ac728`
+
+The historical sections above retain their original milestone snapshots. The
+current convergence evidence is recorded in the Refinement ledgers and the
+following raw runs.
+
+- M1 current aligned H20 evidence is in `runs/refine_m1_metadata_opt_h20_20261207/`. The strict varlen path passes its CPU metadata and H20 profile gates. The metadata-only optimization does not produce an accepted full-model speed gain.
+- D buffered aligned full-model evidence is in `runs/refine_d_aligned_full_model_h20_20261207_r5/`. Reentrant layer checkpointing makes the 24-layer BF16 path runnable at 8xH20, with P50 `128.557 s` and `8.726 GiB` allocated.
+- D fused selected-state readout is in `runs/refine_d_fused_readout_h20_20261207/` and `runs/refine_d_fused_readout_full_model_h20_20261207/`. H20 parity, D2 parity, and causal gates pass. The fused path lowers layer memory to `2.765 GiB` and full-model memory to `6.748 GiB`, while P50 is `1.287741 s` at layer scope and `132.883 s` at full-model scope. It remains a memory optimization with a measured speed regression.
+- D route-health evidence is in `runs/refine_d_route_health_h20_20261207/`. The one-step diagnostic shows high write E_eff but weak read/write overlap and a near-zero dynamic/static score ratio, so route evolution remains open.
+- CPU timing remains reference-only. All performance claims above use H20 warmed records with the BF16/FP32 accumulation contract.

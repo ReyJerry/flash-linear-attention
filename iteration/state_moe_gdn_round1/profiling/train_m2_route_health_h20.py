@@ -39,6 +39,11 @@ def main() -> None:
     parser.add_argument("--tokenizer-root", default="/mnt/cephfs/akseli/tokenizer/TinyLlama_v1.1")
     parser.add_argument("--parquet", default="000_00000.parquet")
     parser.add_argument("--optimizer-steps", type=int, default=191)
+    parser.add_argument("--router-bias-enabled", action="store_true")
+    parser.add_argument("--router-bias-step", type=float, default=0.05)
+    parser.add_argument("--router-bias-momentum", type=float, default=0.9)
+    parser.add_argument("--router-bias-max", type=float, default=2.0)
+    parser.add_argument("--router-bias-update-interval", type=int, default=1)
     args = parser.parse_args()
 
     rank, world_size, local_rank, distributed = initialize_distributed()
@@ -57,7 +62,13 @@ def main() -> None:
         batch_size=1,
         device=device,
     )
-    model = M2Backbone().to(device=device, dtype=torch.bfloat16).train()
+    model = M2Backbone(
+        router_bias_enabled=args.router_bias_enabled,
+        router_bias_step=args.router_bias_step,
+        router_bias_momentum=args.router_bias_momentum,
+        router_bias_max=args.router_bias_max,
+        router_bias_update_interval=args.router_bias_update_interval,
+    ).to(device=device, dtype=torch.bfloat16).train()
     wrapped = DistributedDataParallel(model, device_ids=[local_rank], output_device=local_rank, find_unused_parameters=False)
     optimizer = AdamW(wrapped.parameters(), lr=3e-4, betas=(0.9, 0.95), weight_decay=0.1, fused=True)
 
@@ -93,7 +104,7 @@ def main() -> None:
             "hardware": {"device": torch.cuda.get_device_name(device), "world_size": world_size, "backend": "nccl"},
             "precision": "BF16 model and inputs with official GDN FP32 accumulation",
             "shape": {"hidden_size": 1024, "layers": 24, "sequence_length": 4096, "heads": 8, "key_dim": 64, "value_dim": 128, "experts": 16, "write_topk": 1, "read_topk": 2, "chunk_size": 64},
-            "training_contract": {"global_batch_tokens": 131072, "gradient_accumulation_steps": 4, "micro_batch_size_per_rank": 1, "optimizer": "AdamW(fused=True)", "lr": 3e-4, "betas": [0.9, 0.95], "weight_decay": 0.1, "seed": 3407, "route_mode": "m2", "include_write_in_read": True, "selected_write_gate": True},
+            "training_contract": {"global_batch_tokens": 131072, "gradient_accumulation_steps": 4, "micro_batch_size_per_rank": 1, "optimizer": "AdamW(fused=True)", "lr": 3e-4, "betas": [0.9, 0.95], "weight_decay": 0.1, "seed": 3407, "route_mode": "m2", "include_write_in_read": True, "selected_write_gate": True, "router_bias_enabled": args.router_bias_enabled, "router_bias_step": args.router_bias_step, "router_bias_momentum": args.router_bias_momentum, "router_bias_max": args.router_bias_max, "router_bias_update_interval": args.router_bias_update_interval},
             "data": data_meta,
             "optimizer_steps": args.optimizer_steps,
             "effective_tokens": args.optimizer_steps * 131072,

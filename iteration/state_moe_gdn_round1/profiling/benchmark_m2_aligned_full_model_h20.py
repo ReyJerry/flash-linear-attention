@@ -30,7 +30,7 @@ from fla.modules import GatedMLP  # noqa: E402
 
 
 class M2Block(nn.Module):
-    def __init__(self) -> None:
+    def __init__(self, router_bias_enabled: bool = False, router_bias_step: float = 0.05, router_bias_momentum: float = 0.9, router_bias_max: float = 2.0, router_bias_update_interval: int = 1) -> None:
         super().__init__()
         self.attn_norm = nn.RMSNorm(1024, eps=1e-5)
         self.attn = StateMoEMoM(
@@ -46,6 +46,11 @@ class M2Block(nn.Module):
             route_mode="m2",
             include_write_in_read=True,
             use_selected_write_gate=True,
+            router_bias_enabled=router_bias_enabled,
+            router_bias_step=router_bias_step,
+            router_bias_momentum=router_bias_momentum,
+            router_bias_max=router_bias_max,
+            router_bias_update_interval=router_bias_update_interval,
         )
         self.mlp_norm = nn.RMSNorm(1024, eps=1e-5)
         self.mlp = GatedMLP(hidden_size=1024, intermediate_size=2816, hidden_act="swish", fuse_swiglu=False)
@@ -57,10 +62,10 @@ class M2Block(nn.Module):
 
 
 class M2Backbone(nn.Module):
-    def __init__(self) -> None:
+    def __init__(self, router_bias_enabled: bool = False, router_bias_step: float = 0.05, router_bias_momentum: float = 0.9, router_bias_max: float = 2.0, router_bias_update_interval: int = 1) -> None:
         super().__init__()
         self.embed_tokens = nn.Embedding(32000, 1024)
-        self.layers = nn.ModuleList([M2Block() for _ in range(24)])
+        self.layers = nn.ModuleList([M2Block(router_bias_enabled, router_bias_step, router_bias_momentum, router_bias_max, router_bias_update_interval) for _ in range(24)])
         self.final_norm = nn.RMSNorm(1024, eps=1e-5)
         self.lm_head = nn.Linear(1024, 32000, bias=False)
 

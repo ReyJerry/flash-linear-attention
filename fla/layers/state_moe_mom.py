@@ -43,6 +43,7 @@ class StateMoEMoM(nn.Module):
         include_write_in_read: bool = True,
         use_selected_write_gate: bool = True,
         write_gate_mode: str = 'selected_sigmoid',
+        router_noise_std: float = 0.0,
         route_mode: str = 'm2',
     ) -> None:
         super().__init__()
@@ -56,6 +57,8 @@ class StateMoEMoM(nn.Module):
             raise ValueError('m1_strict requires read_topk=1.')
         if write_gate_mode not in ('selected_sigmoid', 'softmax_top1'):
             raise ValueError("write_gate_mode must be 'selected_sigmoid' or 'softmax_top1'.")
+        if router_noise_std < 0:
+            raise ValueError('router_noise_std must be non-negative.')
         self.hidden_size = hidden_size
         self.head_dim = head_dim
         self.num_heads = num_heads
@@ -71,6 +74,7 @@ class StateMoEMoM(nn.Module):
         self.include_write_in_read = include_write_in_read
         self.use_selected_write_gate = use_selected_write_gate
         self.write_gate_mode = write_gate_mode
+        self.router_noise_std = float(router_noise_std)
         self.route_mode = route_mode
 
         self.q_proj = nn.Linear(hidden_size, self.key_dim, bias=False)
@@ -170,6 +174,8 @@ class StateMoEMoM(nn.Module):
     def _route_metadata(self, hidden_states: torch.Tensor) -> dict[str, torch.Tensor]:
         """Build the exact M2 route and state-update metadata for a sequence."""
         router_logits = self.router(hidden_states).float()
+        if self.training and self.router_noise_std > 0:
+            router_logits = router_logits + torch.randn_like(router_logits) * self.router_noise_std
         write_idx = router_logits.argmax(dim=-1)
         write_score = router_logits.gather(-1, write_idx.unsqueeze(-1)).squeeze(-1)
         if self.write_gate_mode == 'selected_sigmoid':

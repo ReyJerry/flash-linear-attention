@@ -22,6 +22,7 @@ from benchmark_m1_kernel_convergence_h20 import (  # noqa: E402
     git_value,
     initialize_distributed,
     load_fineweb_batches,
+    route_health_snapshot,
     sha256_file,
 )
 from fla.layers.state_moe_mom import StateMoEMoM  # noqa: E402
@@ -109,6 +110,8 @@ def main() -> None:
         grad_accumulation_steps=4,
         layer_mode=False,
     )
+    if rank == 0:
+        profile["route_health_after_profile"] = route_health_snapshot(model, batches[0])
     if rank == 0:
         record = {
             "run_id": f"refine_m2_aligned_full_model_h20_{args.source_sha[:8]}",

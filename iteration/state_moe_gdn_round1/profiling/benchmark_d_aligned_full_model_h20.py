@@ -10,6 +10,7 @@ from pathlib import Path
 
 import torch
 import torch.nn as nn
+from torch.utils.checkpoint import checkpoint
 
 
 REPO = Path(__file__).resolve().parents[3]
@@ -56,10 +57,13 @@ class DBlock(nn.Module):
             fuse_swiglu=False,
         )
 
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+    def _forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         output = self.attn(self.attn_norm(hidden_states), use_checkpoint=True)
         hidden_states = hidden_states + output
         return hidden_states + self.mlp(self.mlp_norm(hidden_states))
+
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        return checkpoint(self._forward, hidden_states, use_reentrant=False)
 
 
 class DBackbone(nn.Module):
@@ -143,7 +147,7 @@ def main() -> None:
                 "gradient_accumulation_steps": 4,
                 "micro_batch_size_per_rank": 1,
                 "optimizer": "AdamW(fused=True)",
-                "activation_checkpoint": "internal D chunk checkpoint",
+                "activation_checkpoint": "non-reentrant D layer checkpoint plus internal D chunk checkpoint",
             },
             "routing_contract": {
                 "route": "exact projected-state scalar routing",

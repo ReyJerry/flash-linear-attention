@@ -315,7 +315,7 @@ if triton is not None:
             mask=valid_rows,
             other=0.0,
         ).to(tl.float32)
-        response = tl.exp2(end_g)[:, None] * tl.dot(query, chunk_state)
+        response = tl.exp2(end_g)[:, None] * tl.dot(query, chunk_state, input_precision="ieee")
 
         chunk_start_event = task_event - task_local
         for position in range(CHUNK):

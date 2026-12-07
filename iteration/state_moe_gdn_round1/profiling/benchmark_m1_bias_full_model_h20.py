@@ -60,7 +60,7 @@ def main() -> None:
         router_bias_step=0.05,
         router_bias_momentum=0.9,
         router_bias_max=2.0,
-            router_bias_update_interval=4,
+        router_bias_update_interval=4,
     ).to(device=device, dtype=torch.bfloat16).train()
     profile = _profile_ddp_training(
         model,

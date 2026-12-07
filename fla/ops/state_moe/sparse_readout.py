@@ -820,7 +820,9 @@ def owner_major_sparse_readout_vjp_query_tiles(
         task_d = task_dy * (task_weight[:, None, None] * float(scale))
         task_initial = initial_state[task_batch, :, task_expert].float()
         task_response = torch.einsum("nhk,nhkv->nhv", task_q, task_initial)
-        dq.index_add_(0, task_query, torch.einsum("nhv,nhkv->nhk", task_d, task_initial))
+        dq.reshape(read_plan.batch * read_plan.length, heads, key_dim).index_add_(
+            0, task_query, torch.einsum("nhv,nhkv->nhk", task_d, task_initial)
+        )
         initial_flat = dinitial.permute(0, 2, 1, 3, 4).reshape(
             read_plan.batch * write_plan.num_experts, heads, key_dim, value_dim
         )

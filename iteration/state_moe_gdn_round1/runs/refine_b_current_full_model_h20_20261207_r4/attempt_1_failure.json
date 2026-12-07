@@ -1,0 +1,13 @@
+{
+  "run_id": "refine_b_current_full_model_h20_20261207_r4_attempt_1",
+  "job_id": "refine-b-current-full-model-h20-20261207-dde26b398",
+  "source_sha": "dde26b398bb029449c4218e1cd8e5d62c67c5da8",
+  "status": "FAILED_DDP_REDUCER_INTERNAL_ASSERT",
+  "changes_since_prior_attempt": [
+    "boundary checkpoint calls use use_reentrant=False",
+    "benchmark harness uses standard torch.nn.functional.cross_entropy"
+  ],
+  "failure": "RuntimeError: expect_autograd_hooks_ INTERNAL ASSERT FAILED in torch distributed reducer.cpp:1634",
+  "scope": "Current-source 8-GPU static-graph backward still produces no accepted throughput result.",
+  "log_path": "/data/codex-nicedata-jobs/refine-b-current-full-model-h20-20261207-dde26b398/task-0000.log"
+}

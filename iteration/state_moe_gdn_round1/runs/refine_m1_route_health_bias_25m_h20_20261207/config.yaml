@@ -1,0 +1,20 @@
+run_id: refine_m1_route_health_25m_h20_f50a8500
+job_id: 2a8dccf3426949f4bd445f7b6eeb119e
+source_sha: f50a850010d014e66a93d13d53786802b363dc74
+variant: M1 softmax_top1 loss-free router bias route-health 25M probe
+hardware: 8x NVIDIA H20
+dtype: BF16 model and inputs with official GDN FP32 accumulation
+shape: H1024_layers24_T4096_H8_K64_V128_E16_chunk64
+global_batch_tokens: 131072
+gradient_accumulation_steps: 4
+optimizer: AdamW_fused
+optimizer_steps: 191
+effective_tokens: 25034752
+write_gate_mode: softmax_top1
+router_bias_enabled: true
+router_bias_step: 0.05
+router_bias_momentum: 0.9
+router_bias_max: 2.0
+route_health_scope: initialization and post-25M no-grad snapshots on a fixed FineWeb batch
+status: passed_m1_route_health_25m_probe_route_guardrail
+raw_results: iteration/state_moe_gdn_round1/runs/refine_m1_route_health_bias_25m_h20_20261207/raw_results.json

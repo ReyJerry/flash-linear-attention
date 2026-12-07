@@ -155,6 +155,7 @@ def static_state_moe_chunk(
     output_final_state: bool = False,
     num_experts: int | None = None,
     chunk_size: int = 64,
+    query_tile: int | None = None,
     checkpoint_chunks: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """Run the independent static State MoE with chunk checkpoints.
@@ -519,7 +520,7 @@ def static_state_moe_write_only(
             read_plan=read_plan,
             scale=float(scale),
             backend='triton',
-            query_tile=16,
+            query_tile=query_tile,
         )
         final_state = compact_final.reshape(batch, int(num_experts), heads, key_dim, value_dim).permute(
             0, 2, 1, 3, 4

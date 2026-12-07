@@ -1,0 +1,10 @@
+{
+  "run_id": "refine_b_current_full_model_h20_20261207_r2_attempt_1",
+  "job_id": "refine-b-current-full-model-h20-20261207-ae452e35-r2",
+  "source_sha": "ae452e35ab3f6ca43990c076cff8e6ca0e4c390d",
+  "status": "FAILED_DDP_REDUCER_INTERNAL_ASSERT",
+  "scope": "Current-source 8-GPU static-graph aligned B profile reached backward before reducer failure. No throughput result accepted.",
+  "failure": "RuntimeError: expect_autograd_hooks_ INTERNAL ASSERT FAILED in torch distributed reducer.cpp:1634",
+  "launch_fix": "Repository root was added to PYTHONPATH and explicit localhost rendezvous was used, so the earlier import/worker-DNS failure was removed.",
+  "log_path": "/data/codex-nicedata-jobs/refine-b-current-full-model-h20-20261207-ae452e35-r2/task-0000.log"
+}

@@ -31,7 +31,7 @@ from fla.modules import GatedMLP  # noqa: E402
 
 
 class SBlock(nn.Module):
-    def __init__(self) -> None:
+    def __init__(self, query_tile: int | None = None) -> None:
         super().__init__()
         self.attn_norm = nn.RMSNorm(1024, eps=1e-5)
         self.attn = StateMoEStatic(
@@ -46,6 +46,7 @@ class SBlock(nn.Module):
             chunk_size=64,
             write_gate_mode="softmax_top1",
             write_only_readout=True,
+            write_only_query_tile=query_tile,
         )
         self.mlp_norm = nn.RMSNorm(1024, eps=1e-5)
         self.mlp = GatedMLP(hidden_size=1024, intermediate_size=2816, hidden_act="swish", fuse_swiglu=False)
@@ -60,10 +61,10 @@ class SBlock(nn.Module):
 
 
 class SBackbone(nn.Module):
-    def __init__(self) -> None:
+    def __init__(self, query_tile: int | None = None) -> None:
         super().__init__()
         self.embed_tokens = nn.Embedding(32000, 1024)
-        self.layers = nn.ModuleList([SBlock() for _ in range(24)])
+        self.layers = nn.ModuleList([SBlock(query_tile=query_tile) for _ in range(24)])
         self.final_norm = nn.RMSNorm(1024, eps=1e-5)
         self.lm_head = nn.Linear(1024, 32000, bias=False)
 
@@ -84,6 +85,7 @@ def main() -> None:
     parser.add_argument("--parquet", default="000_00000.parquet")
     parser.add_argument("--warmup-steps", type=int, default=1)
     parser.add_argument("--measure-steps", type=int, default=3)
+    parser.add_argument("--query-tile", type=int, default=None)
     args = parser.parse_args()
 
     rank, world_size, local_rank, distributed = initialize_distributed()
@@ -102,7 +104,7 @@ def main() -> None:
         batch_size=1,
         device=device,
     )
-    model = SBackbone().to(device=device, dtype=torch.bfloat16).train()
+    model = SBackbone(query_tile=args.query_tile).to(device=device, dtype=torch.bfloat16).train()
     profile = _profile_ddp_training(
         model,
         list(batches),

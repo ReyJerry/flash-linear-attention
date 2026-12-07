@@ -42,6 +42,7 @@ class StateMoEStatic(StateMoEBackbone):
         checkpoint_chunks: bool = True,
         write_gate_mode: str = 'selected_sigmoid',
         write_only_readout: bool = False,
+        write_only_query_tile: int | None = None,
         **kwargs,
     ) -> None:
         if kwargs:
@@ -71,6 +72,7 @@ class StateMoEStatic(StateMoEBackbone):
         self.checkpoint_chunks = checkpoint_chunks
         self.write_gate_mode = write_gate_mode
         self.write_only_readout = write_only_readout
+        self.write_only_query_tile = write_only_query_tile
 
         # These tables are deliberately independent.  A gradient reaches the
         # write table through the selected continuous write gate, and reaches
@@ -128,6 +130,7 @@ class StateMoEStatic(StateMoEBackbone):
                 read_weight=read_weight,
                 num_experts=self.num_experts,
                 chunk_size=self.chunk_size,
+                query_tile=self.write_only_query_tile,
             )
         elif self.chunk_size in (16, 32, 64):
             # Use the official GDN chunkwise transition for the formal S path.

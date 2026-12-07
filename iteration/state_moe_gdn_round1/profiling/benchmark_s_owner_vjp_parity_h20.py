@@ -12,6 +12,7 @@ import torch.nn.functional as F
 
 from fla.ops.state_moe.sparse_plan import ReadPlan, WritePlan
 from fla.ops.state_moe.sparse_readout import (
+    owner_major_sparse_readout_query_tiles,
     owner_major_sparse_readout_vjp_query_tiles,
     sparse_readout_vjp,
 )
@@ -54,6 +55,10 @@ def main() -> None:
     initial = initial.contiguous()
     scale = key_dim ** -0.5
     with torch.no_grad():
+        _, candidate_edges = owner_major_sparse_readout_query_tiles(
+            q, event_k, event_v_new, event_g_cumsum, chunk_states, initial,
+            read_weight, write_plan, read_plan, scale, query_tile=16, return_edge_output=True,
+        )
         reference = sparse_readout_vjp(
             grad_output, q, event_k, event_v_new, event_g_cumsum, chunk_states,
             initial, read_weight, write_plan, read_plan, scale,
@@ -62,6 +67,13 @@ def main() -> None:
             grad_output, q, event_k, event_v_new, event_g_cumsum, chunk_states,
             initial, read_weight, write_plan, read_plan, scale, query_tile=16,
         )
+        task_edges = read_plan.task_edge_ids.to(torch.long)
+        task_query = read_plan.task_query_ids.to(torch.long)
+        task_weights = read_weight.reshape(-1).index_select(0, task_edges).float()
+        grad_tasks = grad_output.reshape(batch * args.length, heads, value_dim).index_select(0, task_query).float()
+        response_tasks = candidate_edges / (task_weights[:, None, None] * scale)
+        self_dread = torch.zeros_like(read_weight).reshape(-1)
+        self_dread.index_add_(0, task_edges, (response_tasks * grad_tasks).sum(dim=(1, 2)) * scale)
     records = []
     all_passed = True
     for name, actual, expected in zip(
@@ -92,6 +104,7 @@ def main() -> None:
         "records": records,
         "dread_reference_head": reference[6].reshape(-1)[:32].float().tolist(),
         "dread_candidate_head": candidate[6].reshape(-1)[:32].float().tolist(),
+        "dread_self_from_forward_head": self_dread[:32].float().tolist(),
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2) + "\n")

@@ -292,7 +292,10 @@ class ReadPlan:
         owner_chunk = torch.where(has_event, write_plan.event_chunk.index_select(0, safe_event), torch.full_like(event_ids, -1))
         owner_local = torch.where(has_event, write_plan.event_local_rank.index_select(0, safe_event), torch.full_like(event_ids, -1))
 
-        owner_key = torch.where(owner_chunk >= 0, owner_chunk.to(torch.int64), torch.full_like(owner_chunk.to(torch.int64), write_plan.num_chunks))
+        # Keep the no-history sentinel bucket first.  ``owner_offsets[1]`` is
+        # the start of compact chunk 0, so task order and bucket metadata must
+        # use the same sentinel-first convention.
+        owner_key = torch.where(owner_chunk >= 0, owner_chunk.to(torch.int64) + 1, torch.zeros_like(owner_chunk, dtype=torch.int64))
         stable_key = owner_key * max(1, edge_ids.numel()) + torch.arange(edge_ids.numel(), device=read_idx.device, dtype=torch.int64)
         order = torch.argsort(stable_key, stable=True)
         task_query_ids = query_ids.index_select(0, order)

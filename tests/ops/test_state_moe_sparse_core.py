@@ -47,6 +47,11 @@ def test_plans_keep_real_writes_and_build_initial_sentinel_owner():
     assert (read_plan.latest_rank >= -1).all()
     assert (read_plan.task_owner_chunk >= -1).all()
     assert (read_plan.owner_chunk == -1).any()
+    sentinel_count = int((read_plan.task_owner_chunk < 0).sum())
+    assert int(read_plan.owner_offsets[1]) == sentinel_count
+    assert torch.equal(read_plan.task_owner_chunk[:sentinel_count], torch.full((sentinel_count,), -1, dtype=torch.int32))
+    if sentinel_count < read_plan.num_tasks:
+        assert (read_plan.task_owner_chunk[sentinel_count:] >= 0).all()
     assert write_plan.sorted_token_ids.dtype == torch.int32
     assert write_plan.stream_offsets.dtype == torch.int32
 

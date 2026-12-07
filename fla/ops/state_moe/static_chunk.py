@@ -519,6 +519,7 @@ def static_state_moe_write_only(
             read_plan=read_plan,
             scale=float(scale),
             backend='triton',
+            query_tile=16,
         )
         final_state = compact_final.reshape(batch, int(num_experts), heads, key_dim, value_dim).permute(
             0, 2, 1, 3, 4

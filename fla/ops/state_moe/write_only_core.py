@@ -17,7 +17,10 @@ from __future__ import annotations
 import torch
 
 from fla.ops.state_moe.sparse_plan import ReadPlan, SequencePlan, WritePlan
-from fla.ops.state_moe.sparse_readout import owner_major_sparse_readout
+from fla.ops.state_moe.sparse_readout import (
+    owner_major_sparse_readout,
+    owner_major_sparse_readout_query_tiles,
+)
 from fla.ops.state_moe.transition_adjoint import (
     TransitionAdjointBackend,
     TransitionAdjointPlan,
@@ -260,6 +263,7 @@ class _FixedRouteWriteReadoutFunction(torch.autograd.Function):
         read_plan: ReadPlan,
         scale: float,
         backend: TransitionAdjointBackend,
+        query_tile: int | None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         initial_view = compact_initial[0] if compact_initial.ndim == 5 else compact_initial
         batch = write_plan.sequence.batch
@@ -277,18 +281,33 @@ class _FixedRouteWriteReadoutFunction(torch.autograd.Function):
             write_plan,
             event_gate=raw_event_gate,
         )
-        output = owner_major_sparse_readout(
-            q,
-            raw_event_k,
-            event_v_new,
-            event_g_cumsum,
-            chunk_states,
-            initial_public,
-            read_weight,
-            write_plan,
-            read_plan,
-            scale,
-        )
+        if query_tile is None:
+            output = owner_major_sparse_readout(
+                q,
+                raw_event_k,
+                event_v_new,
+                event_g_cumsum,
+                chunk_states,
+                initial_public,
+                read_weight,
+                write_plan,
+                read_plan,
+                scale,
+            )
+        else:
+            output = owner_major_sparse_readout_query_tiles(
+                q,
+                raw_event_k,
+                event_v_new,
+                event_g_cumsum,
+                chunk_states,
+                initial_public,
+                read_weight,
+                write_plan,
+                read_plan,
+                scale,
+                query_tile=query_tile,
+            )
         ctx.save_for_backward(
             q,
             raw_event_k,
@@ -306,6 +325,7 @@ class _FixedRouteWriteReadoutFunction(torch.autograd.Function):
         ctx.read_plan = read_plan
         ctx.scale = float(scale)
         ctx.backend = backend
+        ctx.query_tile = query_tile
         return output, final_state
 
     @staticmethod
@@ -373,6 +393,7 @@ class _FixedRouteWriteReadoutFunction(torch.autograd.Function):
             None,
             None,
             None,
+            None,
         )
 
 
@@ -390,6 +411,7 @@ def fixed_route_write_readout(
     raw_event_gate: torch.Tensor | None = None,
     scale: float | None = None,
     backend: TransitionAdjointBackend = "cpu_reference",
+    query_tile: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Run fixed-route compact writes and sparse reads with an explicit VJP."""
     if scale is None:
@@ -407,6 +429,7 @@ def fixed_route_write_readout(
         read_plan,
         float(scale),
         backend,
+        query_tile,
     )
 
 

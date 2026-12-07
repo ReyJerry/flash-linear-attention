@@ -1,0 +1,11 @@
+run_id: refine_d_fused_readout_h20_20261207_fe75f930
+job_id: 20fe0c6c555f409385897720356dd8a9
+source_sha: fe75f93063dd505d7e49f93e3af51de0e852c3c0
+variant: D fused selected-state readout H20 parity and aligned layer gate
+hardware: 1x NVIDIA H20
+dtype: BF16-compatible Triton path with FP32 accumulation
+shape: H8_T4096_K64_V128_E16_readtopk2
+tests: fused-vs-buffered parity, D2 BF16 transition parity, chunk-boundary causality
+status: passed_h20_fused_readout_gate
+layer_raw_results: iteration/state_moe_gdn_round1/runs/refine_d_fused_readout_h20_20261207/layer_raw_results.json
+pytest_log: iteration/state_moe_gdn_round1/runs/refine_d_fused_readout_h20_20261207/pytest.log

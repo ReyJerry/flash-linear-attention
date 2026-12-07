@@ -1,0 +1,17 @@
+run_id: refine_d_aligned_full_model_h20_fe75f930
+job_id: fe8ee45ded6a44d5acd3370601fd7787
+source_sha: fe75f93063dd505d7e49f93e3af51de0e852c3c0
+variant: D fused selected-state readout aligned 340M-shaped full-model smoke
+hardware: 8x NVIDIA H20
+dtype: BF16 model and inputs with FP32 accumulation
+shape: H1024_layers24_T4096_H8_K64_V128_E16_readtopk2_indexdim4_chunk64
+global_batch_tokens: 131072
+gradient_accumulation_steps: 4
+optimizer: AdamW_fused
+activation_checkpoint: reentrant D layer checkpoint plus internal D chunk checkpoint
+transition: Triton transition-first with fused selected-state readout
+route_health_scope: not measured in timed smoke
+warmup_steps: 1
+measure_steps: 3
+status: passed_aligned_full_model_smoke
+raw_results: iteration/state_moe_gdn_round1/runs/refine_d_fused_readout_full_model_h20_20261207/raw_results.json

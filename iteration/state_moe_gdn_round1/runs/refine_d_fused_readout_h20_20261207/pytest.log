@@ -1,0 +1,6 @@
+
+tests/ops/test_state_moe_exact.py::test_triton_tiled_selected_readout_matches_buffered_readout PASSED [ 33%]
+tests/ops/test_state_moe_exact.py::test_exact_d2_triton_transition_matches_bf16_reference PASSED [ 66%]
+tests/ops/test_state_moe_exact.py::test_exact_transition_first_is_causal_across_chunk_boundaries PASSED [100%]
+
+======================= 3 passed, 19 deselected in 3.37s =======================

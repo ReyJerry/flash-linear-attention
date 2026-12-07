@@ -268,7 +268,8 @@ def _boundary_index_only_scan_triton(
     refresh_interval: int,
     kernel_tile_size: int,
     state: torch.Tensor,
-) -> torch.Tensor:
+    return_metadata: bool = False,
+) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     batch, length, heads, key_dim = q.shape
     event_tokens, event_is_write, streams, cu_seqlens = _build_compact_write_events(
         write_idx,
@@ -339,9 +340,12 @@ def _boundary_index_only_scan_triton(
     next_valid = torch.cummin(next_valid.flip(1), dim=1).values.flip(1)
     gather_index = next_valid.unsqueeze(-1).unsqueeze(-1).expand(-1, -1, -1, key_dim, index_dim)
     checkpoints = torch.gather(checkpoints, dim=1, index=gather_index)
-    return checkpoints[:, :num_boundaries].reshape(batch, num_experts, num_boundaries, heads, key_dim, index_dim).permute(
+    output = checkpoints[:, :num_boundaries].reshape(batch, num_experts, num_boundaries, heads, key_dim, index_dim).permute(
         0, 2, 3, 1, 4, 5
     ).contiguous()
+    if return_metadata:
+        return output, event_tokens, cu_seqlens
+    return output
 
 
 def _boundary_index_only_scan_reference(
@@ -431,6 +435,8 @@ def _boundary_index_only_scan_chunkwise_backward(
     index_dim: int,
     refresh_interval: int,
     kernel_tile_size: int,
+    event_tokens: torch.Tensor | None = None,
+    write_cu_seqlens: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]:
     """Propagate boundary-state gradients through one official GDN stream.
 
@@ -456,6 +462,31 @@ def _boundary_index_only_scan_chunkwise_backward(
     write_count = batch * length
     probe_count = batch * num_experts * num_boundaries * index_dim
 
+    # Compact write events are already expert-major and time-sorted.  Probes
+    # can therefore be inserted by rank inside each stream.  The previous
+    # implementation concatenated all probes and writes and performed a
+    # global stable argsort over both classes.  At production shape this
+    # sorted 8,192 events per layer and then gathered every event field by the
+    # same permutation.  The direct layout below keeps the exact
+    # probe-before-write ordering while reducing the metadata work to one
+    # write-only sort plus bounded searchsorted rank queries.
+    if event_tokens is None or write_cu_seqlens is None:
+        (
+            event_tokens,
+            _event_is_write,
+            _sequence_streams,
+            write_cu_seqlens,
+        ) = _build_compact_write_events(write_idx, num_experts)
+    else:
+        event_tokens = event_tokens.to(device=device, dtype=torch.long)
+        write_cu_seqlens = write_cu_seqlens.to(device=device, dtype=torch.long)
+    write_counts = write_cu_seqlens[1:] - write_cu_seqlens[:-1]
+    write_stream = torch.repeat_interleave(
+        torch.arange(batch * num_experts, device=device, dtype=torch.long),
+        write_counts,
+    )
+    write_time = event_tokens.remainder(length)
+
     # Compact probe order is [batch, boundary, expert, value-column].  The
     # output gradient follows the same order, with all heads retained in each
     # probe.  A column probe carries a complete K-vector in its query.
@@ -468,27 +499,42 @@ def _boundary_index_only_scan_chunkwise_backward(
     probe_expert = probe_offset // index_dim
     probe_value = probe_offset.remainder(index_dim)
     probe_stream = probe_batch * num_experts + probe_expert
-    probe_time = probe_boundary * refresh_interval
 
-    token_ids = torch.arange(write_count, device=device, dtype=torch.long)
-    token_batch = token_ids // length
-    token_time = token_ids.remainder(length)
-    write_stream = token_batch * num_experts + write_idx.reshape(-1).long()
-
-    # Reads sort before writes at the same logical time.  Multiplying by two
-    # leaves the low bit as an event priority while preserving stream/time
-    # order for the official varlen layout.
-    probe_sort_key = (probe_stream * length + probe_time) * 2
-    write_sort_key = (write_stream * length + token_time) * 2 + 1
-    sort_keys = torch.cat((probe_sort_key, write_sort_key), dim=0)
-    order = torch.argsort(sort_keys, stable=True)
-    # Stream counts do not depend on the merge order.  Avoid gathering the
-    # sorted stream IDs solely to build cu_seqlens.
-    sequence_lengths = (
-        torch.bincount(probe_stream, minlength=batch * num_experts)
-        + torch.bincount(write_stream, minlength=batch * num_experts)
+    # ``event_tokens`` is sorted by stream and then local token.  Search for
+    # each boundary key in that already sorted key space to get the number of
+    # writes strictly before the probe.  This gives the same placement as
+    # the old key ``probe_time * 2`` / ``write_time * 2 + 1`` ordering.
+    stream_key_stride = length + 1
+    write_keys = write_stream * stream_key_stride + write_time
+    boundary_time = probe_boundary * refresh_interval
+    boundary_keys = probe_stream * stream_key_stride + boundary_time
+    write_rank = torch.searchsorted(write_keys, boundary_keys, right=False)
+    write_rank = write_rank - write_cu_seqlens.index_select(0, probe_stream)
+    write_rank = torch.minimum(
+        write_rank,
+        write_counts.index_select(0, probe_stream),
     )
-    cu_seqlens = torch.cat((sequence_lengths.new_zeros(1), sequence_lengths.cumsum(0)))
+
+    probe_count_per_stream = num_boundaries * index_dim
+    combined_counts = write_counts + probe_count_per_stream
+    combined_cu_seqlens = torch.cat(
+        (combined_counts.new_zeros(1), combined_counts.cumsum(0))
+    )
+    write_local_rank = torch.arange(write_count, device=device, dtype=torch.long)
+    write_local_rank = write_local_rank - write_cu_seqlens.index_select(0, write_stream)
+    # Every write at local time t follows all probes at boundaries <= t.
+    write_probe_prefix = (write_time // refresh_interval + 1) * index_dim
+    write_positions = (
+        combined_cu_seqlens.index_select(0, write_stream)
+        + write_local_rank
+        + write_probe_prefix
+    )
+    probe_positions = (
+        combined_cu_seqlens.index_select(0, probe_stream)
+        + probe_boundary * index_dim
+        + probe_value
+        + write_rank
+    )
 
     # The recurrent write transition never reads q.  The probe queries are
     # the boundary-gradient columns.  They are cast to the BF16 production
@@ -496,6 +542,13 @@ def _boundary_index_only_scan_chunkwise_backward(
     probe_q = grad_output.permute(0, 1, 3, 5, 2, 4).reshape(
         probe_count, heads, key_dim
     ).to(dtype=q.dtype)
+    # Encode the same merge as one permutation.  Keeping the existing
+    # ``cat + index_select`` field gathers avoids five independent zero-fill
+    # and scatter passes while still removing the global event argsort.
+    total_events = write_count + probe_count
+    order = torch.empty(total_events, device=device, dtype=torch.long)
+    order.scatter_(0, probe_positions, probe_ids)
+    order.scatter_(0, write_positions, probe_count + event_tokens)
     write_q = torch.zeros(write_count, heads, key_dim, device=device, dtype=q.dtype)
     event_q = torch.cat((probe_q, write_q), dim=0).index_select(0, order).unsqueeze(0).contiguous()
 
@@ -548,7 +601,7 @@ def _boundary_index_only_scan_chunkwise_backward(
         initial_state=compact_initial,
         output_final_state=False,
         state_v_first=False,
-        cu_seqlens=cu_seqlens,
+        cu_seqlens=combined_cu_seqlens,
         chunk_size=kernel_tile_size,
     )
     targets = [k, v, log_decay, beta, state]
@@ -584,13 +637,12 @@ class _IndexOnlyScanCheckpoint(torch.autograd.Function):
         refresh_interval,
         kernel_tile_size,
     ):
-        ctx.save_for_backward(q, k, v, log_decay, beta, write_idx, state)
         ctx.num_experts = num_experts
         ctx.index_dim = index_dim
         ctx.refresh_interval = refresh_interval
         ctx.kernel_tile_size = kernel_tile_size
         with torch.no_grad():
-            output = _boundary_index_only_scan_triton(
+            output, event_tokens, write_cu_seqlens = _boundary_index_only_scan_triton(
                 q,
                 k,
                 v,
@@ -602,15 +654,31 @@ class _IndexOnlyScanCheckpoint(torch.autograd.Function):
                 refresh_interval=refresh_interval,
                 kernel_tile_size=kernel_tile_size,
                 state=state,
+                return_metadata=True,
             )
+        # The forward scan already sorted the compact write events.  Keep
+        # this small integer metadata with the checkpoint so backward does
+        # not rebuild and sort the same write stream a second time.
+        ctx.save_for_backward(
+            q,
+            k,
+            v,
+            log_decay,
+            beta,
+            write_idx,
+            state,
+            event_tokens,
+            write_cu_seqlens,
+        )
         return output
 
     @staticmethod
     def backward(ctx, grad_output):
-        saved = ctx.saved_tensors
+        q, k, v, log_decay, beta, write_idx, state, event_tokens, write_cu_seqlens = ctx.saved_tensors
+        saved_inputs = (q, k, v, log_decay, beta, write_idx, state)
         recomputed = []
         differentiable = []
-        for position, tensor in enumerate(saved):
+        for position, tensor in enumerate(saved_inputs):
             value = tensor.detach()
             if tensor.is_floating_point() or tensor.is_complex():
                 value.requires_grad_(tensor.requires_grad)
@@ -631,6 +699,8 @@ class _IndexOnlyScanCheckpoint(torch.autograd.Function):
                 index_dim=ctx.index_dim,
                 refresh_interval=ctx.refresh_interval,
                 kernel_tile_size=ctx.kernel_tile_size,
+                event_tokens=event_tokens,
+                write_cu_seqlens=write_cu_seqlens,
             )
         result = [None] * 11
         for position, gradient in zip((1, 2, 3, 4, 6), gradients):

@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "run_id": "refine_b_probe_layout_full_model_h20_20261207",
+  "variant": "B_index_only_full_model_probe_metadata_reuse",
+  "status": "blocked_before_compute",
+  "source_commit": "931b5136",
+  "hardware": "NVIDIA H20 launcher target",
+  "training_contract": {
+    "world_size": 8,
+    "context_length": 4096,
+    "global_batch_tokens": 131072,
+    "dtype": "bfloat16",
+    "benchmark_mode": "full_model_warm"
+  },
+  "failure": {
+    "type": "torchrun_tcpstore_dns_timeout",
+    "message": "pytorch-1863942247-worker-1 could not be resolved from the launcher",
+    "accepted_throughput_result": false,
+    "job_id": "b_probe_layout_full_model_h20_53929fc4"
+  }
+}

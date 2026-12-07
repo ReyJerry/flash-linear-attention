@@ -5,8 +5,10 @@ import torch
 import torch.nn.functional as F
 
 from fla.ops.state_moe.boundary import state_moe_boundary_ref
+from fla.ops.state_moe import boundary_index_only as boundary_index_only_module
 from fla.ops.state_moe.boundary_index_only import (
     _boundary_index_only_scan_reference,
+    _boundary_index_only_scan_chunkwise_backward,
     boundary_index_only_scan_write_first,
     boundary_index_write_first_adjoint,
     boundary_state_moe_write_only,
@@ -116,6 +118,105 @@ def test_write_first_boundary_z_matches_independent_reference_with_empty_streams
     assert int((plan["stream_counts"] == 0).sum()) == 3
     assert adapter["boundary_chunk"].shape == plan["boundary_rank"].shape
     assert adapter["valid_boundary"].dtype == torch.bool
+
+
+def test_chunkwise_backward_probe_layout_matches_legacy_causal_merge(monkeypatch):
+    """Direct stream insertion preserves the former probe/write event order."""
+    torch.manual_seed(3407)
+    batch, length, heads, key_dim, index_dim, experts = 2, 19, 2, 5, 3, 4
+    refresh_interval = 5
+    write_idx = torch.tensor(
+        [
+            [0, 1, 0, 3, 1, 2, 0, 3, 2, 1, 0, 3, 1, 2, 0, 3, 2, 1, 0],
+            [3, 3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 3, 2],
+        ],
+        dtype=torch.long,
+    )
+    q = torch.zeros(batch, length, heads, key_dim, requires_grad=True)
+    k = torch.arange(batch * length * heads * key_dim, dtype=torch.float32).reshape(
+        batch, length, heads, key_dim
+    ).requires_grad_()
+    v = torch.arange(batch * length * heads * index_dim, dtype=torch.float32).reshape(
+        batch, length, heads, index_dim
+    ).requires_grad_()
+    log_decay = torch.zeros(batch, length, heads, requires_grad=True)
+    beta = torch.ones(batch, length, heads, requires_grad=True)
+    num_boundaries = (length + refresh_interval - 1) // refresh_interval
+    grad_output = torch.zeros(
+        batch, num_boundaries, heads, experts, key_dim, index_dim
+    )
+    for b in range(batch):
+        for boundary in range(num_boundaries):
+            for expert in range(experts):
+                for value in range(index_dim):
+                    grad_output[b, boundary, 0, expert, 0, value] = (
+                        1000 + (((b * num_boundaries + boundary) * experts + expert) * index_dim + value)
+                    )
+    state = torch.zeros(batch, heads, experts, key_dim, index_dim, requires_grad=True)
+    captured = {}
+
+    def fake_chunk_gated_delta_rule(*, q, k, v, g, beta, **kwargs):
+        captured["q"] = q.detach().clone()
+        captured["k"] = k.detach().clone()
+        captured["v"] = v.detach().clone()
+        captured["g"] = g.detach().clone()
+        captured["beta"] = beta.detach().clone()
+        captured["cu_seqlens"] = kwargs["cu_seqlens"].detach().clone()
+        return v, None
+
+    monkeypatch.setattr(
+        boundary_index_only_module,
+        "chunk_gated_delta_rule",
+        fake_chunk_gated_delta_rule,
+    )
+    _boundary_index_only_scan_chunkwise_backward(
+        q,
+        k,
+        v,
+        log_decay,
+        beta,
+        write_idx,
+        state,
+        grad_output,
+        num_experts=experts,
+        index_dim=index_dim,
+        refresh_interval=refresh_interval,
+        kernel_tile_size=4,
+    )
+
+    probe_count = batch * num_boundaries * experts * index_dim
+    write_count = batch * length
+    probe_ids = torch.arange(probe_count)
+    probes_per_batch = num_boundaries * experts * index_dim
+    probe_batch = probe_ids // probes_per_batch
+    probe_offset = probe_ids.remainder(probes_per_batch)
+    probe_boundary = probe_offset // (experts * index_dim)
+    probe_offset = probe_offset.remainder(experts * index_dim)
+    probe_expert = probe_offset // index_dim
+    probe_stream = probe_batch * experts + probe_expert
+    probe_time = probe_boundary * refresh_interval
+    token_ids = torch.arange(write_count)
+    token_batch = token_ids // length
+    token_time = token_ids.remainder(length)
+    write_stream = token_batch * experts + write_idx.reshape(-1)
+    old_keys = torch.cat(
+        (
+            (probe_stream * length + probe_time) * 2,
+            (write_stream * length + token_time) * 2 + 1,
+        )
+    )
+    old_order = torch.argsort(old_keys, stable=True)
+    old_probe_labels = torch.cat((probe_ids, torch.full((write_count,), -1))).index_select(0, old_order)
+    old_write_labels = torch.cat((torch.full((probe_count,), -1), token_ids)).index_select(0, old_order)
+
+    captured_probe_labels = captured["q"][0, :, 0, 0]
+    captured_write_labels = captured["k"][0, :, 0, 0]
+    torch.testing.assert_close(captured_probe_labels, torch.where(old_probe_labels >= 0, 1000 + old_probe_labels, 0).float())
+    expected_write_values = torch.zeros_like(captured_write_labels)
+    flat_k = k.detach().reshape(write_count, heads, key_dim)
+    expected_write_values[old_write_labels >= 0] = flat_k[old_write_labels[old_write_labels >= 0], 0, 0]
+    torch.testing.assert_close(captured_write_labels, expected_write_values)
+    assert int(captured["cu_seqlens"][-1]) == write_count + probe_count
 
 
 def test_write_first_boundary_z_is_causal_and_has_no_probe_rows():

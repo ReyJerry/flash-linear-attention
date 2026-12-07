@@ -44,9 +44,6 @@ def build_m1_write_plan(write_idx: torch.Tensor, num_experts: int) -> dict[str, 
     batch, length = write_idx.shape
     device = write_idx.device
     total_tokens = batch * length
-    token_ids = torch.arange(total_tokens, device=device, dtype=torch.long)
-    batch_ids = token_ids // length
-    stream_ids = batch_ids * num_experts + write_idx.reshape(-1).long()
     if write_idx.is_cuda and triton is not None:
         sort_keys = torch.empty(total_tokens, device=device, dtype=torch.int64)
         _m1_write_keys_kernel[(triton.cdiv(total_tokens, 256),)](
@@ -59,12 +56,18 @@ def build_m1_write_plan(write_idx: torch.Tensor, num_experts: int) -> dict[str, 
         )
         metadata_backend = "triton_write_key_kernel"
     else:
+        token_ids = torch.arange(total_tokens, device=device, dtype=torch.long)
+        batch_ids = token_ids // length
+        stream_ids = batch_ids * num_experts + write_idx.reshape(-1).long()
         local_tokens = token_ids.remainder(length)
         sort_keys = stream_ids * length + local_tokens
         metadata_backend = "torch_stable_sort"
     sorted_keys, sorted_token_ids = torch.sort(sort_keys, stable=True)
     sorted_stream_ids = sorted_keys.div(length, rounding_mode="floor")
-    stream_counts = torch.bincount(stream_ids, minlength=batch * num_experts).to(torch.int32)
+    # The sorted stream IDs already contain one entry for every token.  Counting
+    # them avoids rebuilding the same batch/expert stream IDs in the CUDA path,
+    # where the Triton key kernel has already materialized the exact same route.
+    stream_counts = torch.bincount(sorted_stream_ids, minlength=batch * num_experts).to(torch.int32)
     cu_seqlens = torch.cat((stream_counts.new_zeros(1), stream_counts.cumsum(0, dtype=torch.int32)))
     inverse = torch.empty(total_tokens, device=device, dtype=torch.int32)
     inverse.scatter_(0, sorted_token_ids, torch.arange(total_tokens, device=device, dtype=torch.int32))

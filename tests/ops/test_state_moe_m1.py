@@ -23,6 +23,8 @@ def test_m1_write_plan_is_stable_int32_and_lossless_for_empty_streams():
     assert int(plan['stream_counts'][2]) == 0
     assert int(plan['stream_counts'][4]) == 0
     assert int(plan['stream_counts'][5]) == 0
+    expected_counts = torch.bincount(plan['sorted_stream_ids'].long(), minlength=16).to(torch.int32)
+    assert torch.equal(plan['stream_counts'], expected_counts)
     assert plan['write_rows'] == write_idx.numel()
     assert plan['metadata_backend'] == 'torch_stable_sort'
 

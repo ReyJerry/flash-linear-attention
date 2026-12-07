@@ -539,10 +539,12 @@ if triton is not None:
 
         dq_base = batch[:, None] * stride_dq_b + token[:, None] * stride_dq_t + head * stride_dq_h
         tl.atomic_add(dq_ptr + dq_base + k_offsets[None, :] * stride_dq_k, dq_task, mask=valid_rows[:, None] & valid_k[None, :])
-        chunk_grad = query[:, :, None] * (d * decay_end[:, None])[:, None, :]
-        chunk_base = owner * stride_dcs_n + head * stride_dcs_h + k_offsets[None, :, None] * stride_dcs_k + v_offsets[None, None, :]
-        chunk_base = tl.broadcast_to(chunk_base, [QUERY_TILE, BK, BV])
-        tl.atomic_add(dchunk_ptr + chunk_base, chunk_grad, mask=valid_rows[:, None, None] & valid_k[None, :, None] & valid_v[None, None, :])
+        chunk_grad = tl.sum(
+            query[:, :, None] * (d * decay_end[:, None])[:, None, :],
+            axis=0,
+        )
+        chunk_base = owner * stride_dcs_n + head * stride_dcs_h + k_offsets[:, None] * stride_dcs_k + v_offsets[None, :]
+        tl.atomic_add(dchunk_ptr + chunk_base, chunk_grad, mask=valid_k[:, None] & valid_v[None, :])
         tl.atomic_add(devent_g_ptr + task_event * stride_deg_n + head, end_adj * log2_factor, mask=valid_rows)
         tl.atomic_add(dread_task_ptr + task * stride_dread_n, scale * tl.sum(response * grad, axis=1), mask=valid_rows)
 

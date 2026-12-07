@@ -308,6 +308,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="run exactly two optimizer steps with find_unused_parameters=True and no static graph",
     )
+    parser.add_argument(
+        "--dynamic-ddp",
+        action="store_true",
+        help="run the full warm profile with find_unused_parameters=False and static_graph=False",
+    )
     parser.add_argument("--controller-sha", required=True)
     parser.add_argument("--controller-branch", default="research/state_moe_gdn_round1")
     parser.add_argument("--script-sha256", required=True)
@@ -393,6 +398,8 @@ def failure_record(
 
 def main() -> None:
     args = parse_args()
+    if args.diagnostic_ddp and args.dynamic_ddp:
+        raise ValueError("diagnostic-ddp and dynamic-ddp are mutually exclusive")
     if args.seq_len != 4096:
         raise ValueError("the B refinement benchmark is fixed at seq_len=4096")
     if args.batch_size_per_rank != 1:
@@ -433,7 +440,7 @@ def main() -> None:
         model = BoundaryIndexOnlyForCausalLM().to(device=device, dtype=torch.bfloat16)
         parameter_count = sum(parameter.numel() for parameter in model.parameters())
         find_unused_parameters = bool(args.diagnostic_ddp)
-        static_graph = not args.diagnostic_ddp
+        static_graph = not args.diagnostic_ddp and not args.dynamic_ddp
         if distributed:
             model = DistributedDataParallel(
                 model,
@@ -521,6 +528,8 @@ def main() -> None:
             "status": (
                 "safety_only_pass_find_unused_parameters"
                 if args.diagnostic_ddp and rank == 0
+                else "passed_dynamic_ddp_profile"
+                if args.dynamic_ddp and rank == 0
                 else "passed"
                 if rank == 0
                 else "worker"
@@ -565,7 +574,7 @@ def main() -> None:
                 "micro_batch_size_per_rank": args.batch_size_per_rank,
                 "gradient_accumulation_steps": args.grad_accumulation_steps,
                 "global_batch_tokens": world_size * args.batch_size_per_rank * args.seq_len * args.grad_accumulation_steps,
-                "benchmark_mode": "bounded_ddp_reducer_diagnosis" if args.diagnostic_ddp else "full_model_warm",
+                "benchmark_mode": "bounded_ddp_reducer_diagnosis" if args.diagnostic_ddp else "dynamic_ddp_profile" if args.dynamic_ddp else "full_model_warm",
                 "formal_training": not args.diagnostic_ddp,
                 "optimizer": "AdamW(fused=True)",
                 "lr": 3e-4,
@@ -600,6 +609,8 @@ def main() -> None:
                 "interpretation": (
                     "two optimizer steps only, find_unused_parameters=True overhead included, safety evidence only"
                     if args.diagnostic_ddp
+                    else "find_unused_parameters=False and static_graph=False"
+                    if args.dynamic_ddp
                     else "cold/JIT excluded from steady-state"
                 ),
             },

@@ -36,7 +36,7 @@ from torch.optim import AdamW
 from transformers import AutoTokenizer
 
 from fla.layers.state_moe_boundary import StateMoEBoundary
-from fla.modules import FusedCrossEntropyLoss, GatedMLP, RMSNorm
+from fla.modules import GatedMLP, RMSNorm
 
 
 DEFAULT_DATA_ROOT = "/mnt/cephfs/akseli/fineweb-edu/sample/100BT"
@@ -149,17 +149,9 @@ class BoundaryIndexOnlyForCausalLM(nn.Module):
         if labels is None:
             return hidden_states
         logits = self.lm_head(hidden_states)
-        shift_labels = torch.cat(
-            (
-                labels[..., 1:],
-                torch.full_like(labels[..., :1], -100),
-            ),
-            dim=-1,
-        )
-        criterion = FusedCrossEntropyLoss(inplace_backward=True, reduction="mean")
-        return criterion(
-            logits.reshape(-1, logits.shape[-1]),
-            shift_labels.reshape(-1),
+        return F.cross_entropy(
+            logits[:, :-1].float().reshape(-1, logits.shape[-1]),
+            labels[:, 1:].reshape(-1),
         )
 
 

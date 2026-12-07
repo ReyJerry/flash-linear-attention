@@ -1579,7 +1579,7 @@ def _sparse_readout_partial_backward(
     ) * scale
     d_dynamic = d_shared_per_head * gamma_by_head
     d_q = d_q + torch.einsum(
-        'bthr,btrhkj->bthk', d_dynamic, selected_state_index
+        'bthr,bthr,btrhkj->bthk', d_dynamic, projected_query, selected_state_index
     )
     d_projected_query = d_dynamic.unsqueeze(-1) * projected_query_state
     d_q = d_q + torch.einsum(

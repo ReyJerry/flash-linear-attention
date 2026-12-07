@@ -155,7 +155,6 @@ def static_state_moe_chunk(
     output_final_state: bool = False,
     num_experts: int | None = None,
     chunk_size: int = 64,
-    query_tile: int | None = None,
     checkpoint_chunks: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """Run the independent static State MoE with chunk checkpoints.
@@ -449,6 +448,7 @@ def static_state_moe_write_only(
     output_final_state: bool = False,
     num_experts: int | None = None,
     chunk_size: int = 64,
+    query_tile: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """Run S with write-only WY/UT and causal sparse readout.
 

@@ -345,6 +345,154 @@ if triton is not None:
         tl.store(edge_output_ptr + output_base, output, mask=valid_rows[:, None] & valid_v[None, :])
 
 
+    @triton.jit
+    def _owner_query_tile_vjp_kernel(
+        q_ptr, event_k_ptr, event_v_ptr, event_g_ptr, chunk_state_ptr, grad_output_ptr,
+        task_query_ptr, task_event_ptr, task_local_ptr, task_edge_ptr, task_weight_ptr,
+        owner_offsets_ptr, dq_ptr, devent_k_ptr, devent_v_ptr, devent_g_ptr,
+        dchunk_ptr, dread_ptr,
+        length, heads, key_dim, value_dim, scale,
+        stride_q_b, stride_q_t, stride_q_h,
+        stride_ek_n, stride_ek_h, stride_ev_n, stride_ev_h, stride_eg_n,
+        stride_cs_n, stride_cs_h, stride_cs_k,
+        stride_do_b, stride_do_t, stride_do_h, stride_do_v,
+        stride_task_q, stride_task_event, stride_task_local, stride_task_edge,
+        stride_task_weight, stride_dq_b, stride_dq_t, stride_dq_h, stride_dq_k,
+        stride_dek_n, stride_dek_h, stride_dek_k,
+        stride_dev_n, stride_dev_h, stride_dev_v, stride_deg_n,
+        stride_dcs_n, stride_dcs_h, stride_dcs_k,
+        stride_dread_n,
+        TILE_COUNT: tl.constexpr, QUERY_TILE: tl.constexpr, CHUNK: tl.constexpr,
+        BK: tl.constexpr, BV: tl.constexpr,
+    ):
+        """Owner-major fixed-route VJP for real compact write chunks.
+
+        One program owns a compact chunk, query tile, and head.  It keeps the
+        query-side state and local K/U rows in registers and atomically reduces
+        event and chunk cotangents.  ``BV=128`` matches the admitted S shape and
+        avoids materializing a per-edge [chunk, head, K, V] workspace.
+        """
+        pid = tl.program_id(0).to(tl.int64)
+        owner = pid // TILE_COUNT
+        query_tile = pid - owner * TILE_COUNT
+        head = tl.program_id(1).to(tl.int64)
+        row = query_tile * QUERY_TILE + tl.arange(0, QUERY_TILE)
+        owner_start = tl.load(owner_offsets_ptr + owner + 1).to(tl.int64)
+        owner_end = tl.load(owner_offsets_ptr + owner + 2).to(tl.int64)
+        task = owner_start + row
+        valid_rows = task < owner_end
+
+        task_query = tl.load(task_query_ptr + task * stride_task_q, mask=valid_rows, other=0).to(tl.int64)
+        task_event = tl.load(task_event_ptr + task * stride_task_event, mask=valid_rows, other=0).to(tl.int64)
+        task_local = tl.load(task_local_ptr + task * stride_task_local, mask=valid_rows, other=0).to(tl.int64)
+        task_edge = tl.load(task_edge_ptr + task * stride_task_edge, mask=valid_rows, other=0).to(tl.int64)
+        task_weight = tl.load(task_weight_ptr + task * stride_task_weight, mask=valid_rows, other=0).to(tl.float32)
+
+        k_offsets = tl.arange(0, BK)
+        v_offsets = tl.arange(0, BV)
+        valid_k = k_offsets < key_dim
+        valid_v = v_offsets < value_dim
+        batch = task_query // length
+        token = task_query - batch * length
+        q_base = batch[:, None] * stride_q_b + token[:, None] * stride_q_t + head * stride_q_h
+        query = tl.load(
+            q_ptr + q_base + k_offsets[None, :],
+            mask=valid_rows[:, None] & valid_k[None, :],
+            other=0.0,
+        ).to(tl.float32)
+        do_base = batch[:, None] * stride_do_b + token[:, None] * stride_do_t + head * stride_do_h
+        grad = tl.load(
+            grad_output_ptr + do_base + v_offsets[None, :] * stride_do_v,
+            mask=valid_rows[:, None] & valid_v[None, :],
+            other=0.0,
+        ).to(tl.float32)
+        d = grad * task_weight[:, None] * scale
+
+        state_base = owner * stride_cs_n + head * stride_cs_h + k_offsets[:, None] * stride_cs_k + v_offsets[None, :]
+        chunk_state = tl.load(
+            chunk_state_ptr + state_base,
+            mask=valid_k[:, None] & valid_v[None, :],
+            other=0.0,
+        ).to(tl.float32)
+        end_g = tl.load(
+            event_g_ptr + task_event * stride_eg_n + head,
+            mask=valid_rows,
+            other=0.0,
+        ).to(tl.float32)
+        base = tl.exp2(end_g)[:, None] * tl.dot(query, chunk_state, input_precision="ieee")
+        dq_task = tl.dot(d * tl.exp2(end_g)[:, None], tl.trans(chunk_state), input_precision="ieee")
+        end_adj = tl.sum(base * d, axis=1)
+
+        chunk_start_event = task_event - task_local
+        log2_factor = 0.6931471805599453
+        for position in range(CHUNK):
+            active = valid_rows & (position <= task_local)
+            current_event = chunk_start_event + position
+            safe_event = tl.where(active, current_event, 0)
+            key = tl.load(
+                event_k_ptr + safe_event[:, None] * stride_ek_n + head * stride_ek_h + k_offsets[None, :],
+                mask=active[:, None] & valid_k[None, :],
+                other=0.0,
+            ).to(tl.float32)
+            value = tl.load(
+                event_v_ptr + safe_event[:, None] * stride_ev_n + head * stride_ev_h + v_offsets[None, :],
+                mask=active[:, None] & valid_v[None, :],
+                other=0.0,
+            ).to(tl.float32)
+            gate = tl.load(
+                event_g_ptr + safe_event * stride_eg_n + head,
+                mask=active,
+                other=0.0,
+            ).to(tl.float32)
+            decay = tl.exp2(end_g - gate) * active
+            qk = tl.sum(query * key, axis=1)
+            ud = tl.sum(value * d, axis=1)
+            local_scalar = decay * qk * ud
+            dq_task += (decay * ud)[:, None] * key
+            end_adj += local_scalar
+
+            event_v_grad = decay[:, None] * qk[:, None] * d
+            event_k_grad = decay[:, None] * ud[:, None] * query
+            event_base_v = safe_event[:, None] * stride_dev_n + head * stride_dev_h + v_offsets[None, :] * stride_dev_v
+            event_base_k = safe_event[:, None] * stride_dek_n + head * stride_dek_h + k_offsets[None, :] * stride_dek_k
+            tl.atomic_add(
+                devent_v_ptr + event_base_v,
+                event_v_grad,
+                mask=active[:, None] & valid_v[None, :],
+            )
+            tl.atomic_add(
+                devent_k_ptr + event_base_k,
+                event_k_grad,
+                mask=active[:, None] & valid_k[None, :],
+            )
+            tl.atomic_add(
+                devent_g_ptr + safe_event * stride_deg_n + head,
+                -local_scalar * log2_factor,
+                mask=active,
+            )
+
+        dq_base = batch[:, None] * stride_dq_b + token[:, None] * stride_dq_t + head * stride_dq_h
+        tl.atomic_add(
+            dq_ptr + dq_base + k_offsets[None, :] * stride_dq_k,
+            dq_task,
+            mask=valid_rows[:, None] & valid_k[None, :],
+        )
+        chunk_grad = query[:, :, None] * (d * tl.exp2(end_g)[:, None])[:, None, :]
+        chunk_base = owner * stride_dcs_n + head * stride_dcs_h + k_offsets[None, :, None] * stride_dcs_k + v_offsets[None, None, :]
+        tl.atomic_add(
+            dchunk_ptr + chunk_base,
+            chunk_grad,
+            mask=valid_rows[:, None, None] & valid_k[None, :, None] & valid_v[None, None, :],
+        )
+        tl.atomic_add(
+            devent_g_ptr + task_event * stride_deg_n + head,
+            end_adj * log2_factor,
+            mask=valid_rows,
+        )
+        read_grad = scale * tl.sum(base * grad, axis=1)
+        tl.store(dread_ptr + task_edge * stride_dread_n, read_grad, mask=valid_rows)
+
+
 def _triton_forward(
     q: torch.Tensor,
     event_k: torch.Tensor,
@@ -613,6 +761,107 @@ def sparse_readout_vjp(
     )
 
 
+def owner_major_sparse_readout_vjp_query_tiles(
+    grad_output: torch.Tensor,
+    q: torch.Tensor,
+    event_k: torch.Tensor,
+    event_v_new: torch.Tensor,
+    event_g_cumsum: torch.Tensor,
+    chunk_states: torch.Tensor,
+    initial_state: torch.Tensor,
+    read_weight: torch.Tensor,
+    write_plan: WritePlan,
+    read_plan: ReadPlan,
+    scale: float,
+    query_tile: int = 16,
+) -> tuple[torch.Tensor, ...]:
+    """Owner-major Triton VJP for the admitted S geometry.
+
+    Real compact-write tasks are reduced directly by the owner query-tile
+    kernel.  Initial-state sentinel tasks are handled by a small dense path,
+    which avoids putting invalid event IDs into the Triton work queue.
+    """
+    if triton is None or not q.is_cuda:
+        raise RuntimeError("owner-major query-tile VJP requires CUDA and Triton")
+    event_k, event_v_new, event_g_cumsum, chunk_states = _validate_readout_inputs(
+        q, event_k, event_v_new, event_g_cumsum, chunk_states, initial_state,
+        read_weight, write_plan, read_plan,
+    )
+    heads, key_dim = q.shape[2], q.shape[3]
+    value_dim = event_v_new.shape[-1]
+    if query_tile not in (8, 16, 32) or heads not in (2, 8) or key_dim != 64 or value_dim != 128:
+        raise ValueError("owner-major query-tile VJP requires H2/H8, K64, V128, and tile 8/16/32")
+
+    q_flat = q.reshape(read_plan.batch * read_plan.length, heads, key_dim)
+    grad_flat = grad_output.reshape(read_plan.batch * read_plan.length, heads, value_dim)
+    dtype_q = q.dtype
+    dtype_k = event_k.dtype
+    dtype_v = event_v_new.dtype
+    dtype_g = event_g_cumsum.dtype
+    dtype_h = chunk_states.dtype
+    dtype_i = initial_state.dtype
+    dq = torch.zeros_like(q, dtype=torch.float32)
+    devent_k = torch.zeros_like(event_k, dtype=torch.float32)
+    devent_v = torch.zeros_like(event_v_new, dtype=torch.float32)
+    devent_g = torch.zeros_like(event_g_cumsum, dtype=torch.float32)
+    dchunk = torch.zeros_like(chunk_states, dtype=torch.float32)
+    dinitial = torch.zeros_like(initial_state, dtype=torch.float32)
+    dread_flat = torch.zeros(read_plan.batch * read_plan.length * read_plan.topk, device=q.device, dtype=torch.float32)
+
+    initial_tasks = int(read_plan.owner_offsets[1].item()) if read_plan.owner_offsets.numel() > 1 else 0
+    if initial_tasks:
+        task_query = read_plan.task_query_ids[:initial_tasks].to(torch.long)
+        task_batch = read_plan.task_query_batch[:initial_tasks].to(torch.long)
+        task_expert = read_plan.task_experts[:initial_tasks].to(torch.long)
+        task_edge = read_plan.task_edge_ids[:initial_tasks].to(torch.long)
+        task_q = q_flat.index_select(0, task_query).float()
+        task_dy = grad_flat.index_select(0, task_query).float()
+        task_weight = read_weight.reshape(-1).index_select(0, task_edge).float()
+        task_d = task_dy * (task_weight[:, None, None] * float(scale))
+        task_initial = initial_state[task_batch, :, task_expert].float()
+        task_response = torch.einsum("nhk,nhkv->nhv", task_q, task_initial)
+        dq.index_add_(0, task_query, torch.einsum("nhv,nhkv->nhk", task_d, task_initial))
+        initial_flat = dinitial.permute(0, 2, 1, 3, 4).reshape(
+            read_plan.batch * write_plan.num_experts, heads, key_dim, value_dim
+        )
+        initial_index = task_batch * write_plan.num_experts + task_expert
+        initial_flat.index_add_(0, initial_index, torch.einsum("nhk,nhv->nhkv", task_q, task_d))
+        dinitial = initial_flat.reshape(
+            read_plan.batch, write_plan.num_experts, heads, key_dim, value_dim
+        ).permute(0, 2, 1, 3, 4).contiguous()
+        dread_flat.index_add_(0, task_edge, float(scale) * (task_response * task_dy).sum(dim=(1, 2)))
+
+    owner_counts = read_plan.owner_offsets[2:] - read_plan.owner_offsets[1:-1]
+    max_tasks = int(owner_counts.max().item()) if owner_counts.numel() else 0
+    if max_tasks:
+        task_weights = read_weight.reshape(-1).index_select(0, read_plan.task_edge_ids.to(torch.long))
+        tile_count = math.ceil(max_tasks / query_tile)
+        _owner_query_tile_vjp_kernel[(write_plan.num_chunks * tile_count, heads, 1)](
+            q, event_k, event_v_new, event_g_cumsum, chunk_states, grad_output,
+            read_plan.task_query_ids, read_plan.task_event_ids, read_plan.task_owner_local_rank,
+            read_plan.task_edge_ids, task_weights, read_plan.owner_offsets,
+            dq, devent_k, devent_v, devent_g, dchunk, dread_flat,
+            read_plan.length, heads, key_dim, value_dim, float(scale),
+            q.stride(0), q.stride(1), q.stride(2),
+            event_k.stride(0), event_k.stride(1), event_v_new.stride(0), event_v_new.stride(1), event_g_cumsum.stride(0),
+            chunk_states.stride(0), chunk_states.stride(1), chunk_states.stride(2),
+            grad_output.stride(0), grad_output.stride(1), grad_output.stride(2), grad_output.stride(3),
+            read_plan.task_query_ids.stride(0), read_plan.task_event_ids.stride(0), read_plan.task_owner_local_rank.stride(0),
+            read_plan.task_edge_ids.stride(0), task_weights.stride(0),
+            dq.stride(0), dq.stride(1), dq.stride(2), dq.stride(3),
+            devent_k.stride(0), devent_k.stride(1), devent_k.stride(2),
+            devent_v.stride(0), devent_v.stride(1), devent_v.stride(2), devent_g.stride(0),
+            dchunk.stride(0), dchunk.stride(1), dchunk.stride(2), dread_flat.stride(0),
+            TILE_COUNT=tile_count, QUERY_TILE=query_tile, CHUNK=write_plan.chunk_size, BK=key_dim, BV=128,
+            num_warps=4, num_stages=2,
+        )
+
+    return (
+        dq.to(dtype_q), devent_k.to(dtype_k), devent_v.to(dtype_v), devent_g.to(dtype_g),
+        dchunk.to(dtype_h), dinitial.to(dtype_i), dread_flat.reshape_as(read_weight).to(read_weight.dtype),
+    )
+
+
 def selected_state_vjp(
     d_selected_state: torch.Tensor,
     q: torch.Tensor,
@@ -868,6 +1117,7 @@ def owner_major_sparse_readout(
 __all__ = [
     "owner_major_sparse_readout",
     "owner_major_sparse_readout_query_tiles",
+    "owner_major_sparse_readout_vjp_query_tiles",
     "sparse_readout_vjp",
     "selected_state_vjp",
 ]

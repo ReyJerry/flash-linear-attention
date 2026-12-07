@@ -800,28 +800,25 @@ def compact_transition_adjoint_from_readout(
     event_gate: torch.Tensor | None = None,
     plan: TransitionAdjointPlan | None = None,
     backend: TransitionAdjointBackend = "cpu_reference",
+    readout_query_tile: int | None = None,
 ) -> tuple[TransitionAdjointResult, tuple[torch.Tensor, ...] | None]:
     """Compose sparse-readout VJP with the CPU compact transition adjoint."""
     if grad_output is None:
         readout_grads = None
         d_event_k = d_event_v_new = d_event_g = d_chunk = d_initial = None
     else:
-        from fla.ops.state_moe.sparse_readout import sparse_readout_vjp
+        from fla.ops.state_moe.sparse_readout import (
+            owner_major_sparse_readout_vjp_query_tiles,
+            sparse_readout_vjp,
+        )
 
         if scale is None:
             scale = q.shape[-1] ** -0.5
-        readout_grads = sparse_readout_vjp(
-            grad_output,
-            q,
-            event_k,
-            event_v_new,
-            event_g_cumsum,
-            chunk_states,
-            initial_state,
-            read_weight,
-            write_plan,
-            read_plan,
-            float(scale),
+        readout_vjp = sparse_readout_vjp if readout_query_tile is None else owner_major_sparse_readout_vjp_query_tiles
+        readout_grads = readout_vjp(
+            grad_output, q, event_k, event_v_new, event_g_cumsum, chunk_states,
+            initial_state, read_weight, write_plan, read_plan, float(scale),
+            **({"query_tile": readout_query_tile} if readout_query_tile is not None else {}),
         )
         d_event_k, d_event_v_new, d_event_g, d_chunk, d_initial = readout_grads[1:6]
     result = compact_transition_adjoint(

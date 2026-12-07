@@ -213,6 +213,7 @@ def fixed_route_write_backward_bridge(
     raw_event_gate: torch.Tensor | None = None,
     plan: TransitionAdjointPlan | None = None,
     backend: TransitionAdjointBackend = "cpu_reference",
+    query_tile: int | None = None,
 ) -> tuple[TransitionAdjointResult, tuple[torch.Tensor, ...] | None]:
     """Compose fixed-route sparse readout VJP with the transition adjoint.
 
@@ -242,6 +243,7 @@ def fixed_route_write_backward_bridge(
         event_gate=raw_event_gate,
         plan=plan,
         backend=backend,
+        readout_query_tile=query_tile,
     )
 
 
@@ -369,6 +371,7 @@ class _FixedRouteWriteReadoutFunction(torch.autograd.Function):
             scale=ctx.scale,
             raw_event_gate=ctx.raw_event_gate,
             backend=ctx.backend,
+            query_tile=ctx.query_tile,
         )
         d_q = None if readout_grads is None else readout_grads[0]
         d_read_weight = None if readout_grads is None else readout_grads[6]

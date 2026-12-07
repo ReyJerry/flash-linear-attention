@@ -1,0 +1,15 @@
+run_id: refine_m1_route_health_25m_h20_114e5f66
+job_id: aba29fa4c2fd4826ba7b6b65d9b89321
+source_sha: 114e5f665e04d7970f8de653736f127dac4e5be2
+variant: M1 strict route-health 25M-token BF16 probe
+hardware: 8x NVIDIA H20
+dtype: BF16 model and inputs with official GDN FP32 accumulation
+shape: H1024_layers24_T4096_H8_K64_V128_E16_chunk64
+global_batch_tokens: 131072
+gradient_accumulation_steps: 4
+optimizer: AdamW_fused
+optimizer_steps: 191
+effective_tokens: 25034752
+route_health_scope: initialization and post-25M no-grad snapshots on a fixed FineWeb batch
+status: passed_m1_route_health_25m_probe_collapse_suspected
+raw_results: iteration/state_moe_gdn_round1/runs/refine_m1_route_health_25m_h20_20261207/raw_results.json

@@ -432,6 +432,122 @@ if triton is not None:
 
 
     @triton.jit
+    def _owner_query_tile_vjp_bv64_kernel(
+        q_ptr, event_k_ptr, event_v_ptr, event_g_ptr, chunk_state_ptr, grad_output_ptr,
+        task_query_ptr, task_event_ptr, task_local_ptr, task_weight_ptr,
+        owner_offsets_ptr, dq_ptr, devent_k_ptr, devent_v_ptr, devent_g_ptr,
+        dchunk_ptr, dread_task_ptr,
+        length, heads, key_dim, value_dim, scale,
+        stride_q_b, stride_q_t, stride_q_h,
+        stride_ek_n, stride_ek_h, stride_ev_n, stride_ev_h, stride_eg_n,
+        stride_cs_n, stride_cs_h, stride_cs_k,
+        stride_do_b, stride_do_t, stride_do_h, stride_do_v,
+        stride_task_q, stride_task_event, stride_task_local, stride_task_weight,
+        stride_dq_b, stride_dq_t, stride_dq_h, stride_dq_k,
+        stride_dek_n, stride_dek_h, stride_dek_k,
+        stride_dev_n, stride_dev_h, stride_dev_v, stride_deg_n,
+        stride_dcs_n, stride_dcs_h, stride_dcs_k,
+        stride_dread_n,
+        TILE_COUNT: tl.constexpr, QUERY_TILE: tl.constexpr, CHUNK: tl.constexpr,
+        BK: tl.constexpr, BV: tl.constexpr,
+    ):
+        pid = tl.program_id(0).to(tl.int64)
+        owner = pid // TILE_COUNT
+        query_tile = pid - owner * TILE_COUNT
+        head = tl.program_id(1).to(tl.int64)
+        value_tile = tl.program_id(2).to(tl.int64)
+        row = query_tile * QUERY_TILE + tl.arange(0, QUERY_TILE)
+        owner_start = tl.load(owner_offsets_ptr + owner + 1).to(tl.int64)
+        owner_end = tl.load(owner_offsets_ptr + owner + 2).to(tl.int64)
+        task = owner_start + row
+        valid_rows = task < owner_end
+        task_query = tl.load(task_query_ptr + task * stride_task_q, mask=valid_rows, other=0).to(tl.int64)
+        task_event = tl.load(task_event_ptr + task * stride_task_event, mask=valid_rows, other=0).to(tl.int64)
+        task_local = tl.load(task_local_ptr + task * stride_task_local, mask=valid_rows, other=0).to(tl.int64)
+        task_weight = tl.load(task_weight_ptr + task * stride_task_weight, mask=valid_rows, other=0.0).to(tl.float32)
+
+        k_offsets = tl.arange(0, BK)
+        v_offsets = value_tile * BV + tl.arange(0, BV)
+        valid_k = k_offsets < key_dim
+        valid_v = v_offsets < value_dim
+        batch = task_query // length
+        token = task_query - batch * length
+        q_base = batch[:, None] * stride_q_b + token[:, None] * stride_q_t + head * stride_q_h
+        query = tl.load(
+            q_ptr + q_base + k_offsets[None, :],
+            mask=valid_rows[:, None] & valid_k[None, :],
+            other=0.0,
+        ).to(tl.float32)
+        grad_base = batch[:, None] * stride_do_b + token[:, None] * stride_do_t + head * stride_do_h
+        grad = tl.load(
+            grad_output_ptr + grad_base + v_offsets[None, :] * stride_do_v,
+            mask=valid_rows[:, None] & valid_v[None, :],
+            other=0.0,
+        ).to(tl.float32)
+        d = grad * task_weight[:, None] * scale
+        state_base = owner * stride_cs_n + head * stride_cs_h + k_offsets[:, None] * stride_cs_k + v_offsets[None, :]
+        chunk_state = tl.load(
+            chunk_state_ptr + state_base,
+            mask=valid_k[:, None] & valid_v[None, :],
+            other=0.0,
+        ).to(tl.float32)
+        end_g = tl.load(
+            event_g_ptr + task_event * stride_eg_n + head,
+            mask=valid_rows,
+            other=0.0,
+        ).to(tl.float32)
+        decay_end = tl.exp2(end_g)
+        response = decay_end[:, None] * tl.dot(query, chunk_state, input_precision="ieee")
+        dq_task = tl.dot(d * decay_end[:, None], tl.trans(chunk_state), input_precision="ieee")
+        end_adj = tl.sum(response * d, axis=1)
+        chunk_start_event = task_event - task_local
+        log2_factor = 0.6931471805599453
+        for position in range(CHUNK):
+            active = valid_rows & (position <= task_local)
+            current_event = chunk_start_event + position
+            safe_event = tl.where(active, current_event, 0)
+            key = tl.load(
+                event_k_ptr + safe_event[:, None] * stride_ek_n + head * stride_ek_h + k_offsets[None, :],
+                mask=active[:, None] & valid_k[None, :],
+                other=0.0,
+            ).to(tl.float32)
+            value = tl.load(
+                event_v_ptr + safe_event[:, None] * stride_ev_n + head * stride_ev_h + v_offsets[None, :],
+                mask=active[:, None] & valid_v[None, :],
+                other=0.0,
+            ).to(tl.float32)
+            gate = tl.load(
+                event_g_ptr + safe_event * stride_eg_n + head,
+                mask=active,
+                other=0.0,
+            ).to(tl.float32)
+            local_decay = tl.exp2(end_g - gate) * active
+            qk = tl.sum(query * key, axis=1)
+            ud = tl.sum(value * d, axis=1)
+            local_scalar = local_decay * qk * ud
+            dq_task += (local_decay * ud)[:, None] * key
+            end_adj += local_scalar
+            response += (qk * local_decay)[:, None] * value
+
+            event_v_grad = local_decay[:, None] * qk[:, None] * d
+            event_k_grad = local_decay[:, None] * ud[:, None] * query
+            event_v_base = safe_event[:, None] * stride_dev_n + head * stride_dev_h + v_offsets[None, :] * stride_dev_v
+            event_k_base = safe_event[:, None] * stride_dek_n + head * stride_dek_h + k_offsets[None, :] * stride_dek_k
+            tl.atomic_add(devent_v_ptr + event_v_base, event_v_grad, mask=active[:, None] & valid_v[None, :])
+            tl.atomic_add(devent_k_ptr + event_k_base, event_k_grad, mask=active[:, None] & valid_k[None, :])
+            tl.atomic_add(devent_g_ptr + safe_event * stride_deg_n + head, -local_scalar * log2_factor, mask=active)
+
+        dq_base = batch[:, None] * stride_dq_b + token[:, None] * stride_dq_t + head * stride_dq_h
+        tl.atomic_add(dq_ptr + dq_base + k_offsets[None, :] * stride_dq_k, dq_task, mask=valid_rows[:, None] & valid_k[None, :])
+        chunk_grad = query[:, :, None] * (d * decay_end[:, None])[:, None, :]
+        chunk_base = owner * stride_dcs_n + head * stride_dcs_h + k_offsets[None, :, None] * stride_dcs_k + v_offsets[None, None, :]
+        chunk_base = tl.broadcast_to(chunk_base, [QUERY_TILE, BK, BV])
+        tl.atomic_add(dchunk_ptr + chunk_base, chunk_grad, mask=valid_rows[:, None, None] & valid_k[None, :, None] & valid_v[None, None, :])
+        tl.atomic_add(devent_g_ptr + task_event * stride_deg_n + head, end_adj * log2_factor, mask=valid_rows)
+        tl.atomic_add(dread_task_ptr + task * stride_dread_n, scale * tl.sum(response * grad, axis=1), mask=valid_rows)
+
+
+    @triton.jit
     def _owner_query_tile_vjp_kernel(
         q_ptr, event_k_ptr, event_v_ptr, event_g_ptr, chunk_state_ptr, grad_output_ptr,
         task_query_ptr, task_event_ptr, task_local_ptr, task_edge_ptr, task_weight_ptr,
@@ -923,37 +1039,21 @@ def owner_major_sparse_readout_vjp_query_tiles(
     if max_tasks:
         task_weights = read_weight.reshape(-1).index_select(0, read_plan.task_edge_ids.to(torch.long))
         tile_count = math.ceil(max_tasks / query_tile)
-        _owner_query_tile_vjp_kernel[(write_plan.num_chunks * tile_count, heads, 1)](
+        _owner_query_tile_vjp_bv64_kernel[(write_plan.num_chunks * tile_count, heads, triton.cdiv(value_dim, 64))](
             q, event_k, event_v_new, event_g_cumsum, chunk_states, grad_output,
             read_plan.task_query_ids, read_plan.task_event_ids, read_plan.task_owner_local_rank,
-            read_plan.task_edge_ids, task_weights, read_plan.owner_offsets,
+            task_weights, read_plan.owner_offsets,
             dq, devent_k, devent_v, devent_g, dchunk, dread_tasks,
             read_plan.length, heads, key_dim, value_dim, float(scale),
             q.stride(0), q.stride(1), q.stride(2),
             event_k.stride(0), event_k.stride(1), event_v_new.stride(0), event_v_new.stride(1), event_g_cumsum.stride(0),
             chunk_states.stride(0), chunk_states.stride(1), chunk_states.stride(2),
             grad_output.stride(0), grad_output.stride(1), grad_output.stride(2), grad_output.stride(3),
-            read_plan.task_query_ids.stride(0), read_plan.task_event_ids.stride(0), read_plan.task_owner_local_rank.stride(0),
-            read_plan.task_edge_ids.stride(0), task_weights.stride(0),
+            read_plan.task_query_ids.stride(0), read_plan.task_event_ids.stride(0), read_plan.task_owner_local_rank.stride(0), task_weights.stride(0),
             dq.stride(0), dq.stride(1), dq.stride(2), dq.stride(3),
             devent_k.stride(0), devent_k.stride(1), devent_k.stride(2),
             devent_v.stride(0), devent_v.stride(1), devent_v.stride(2), devent_g.stride(0),
             dchunk.stride(0), dchunk.stride(1), dchunk.stride(2), dread_tasks.stride(0),
-            TILE_COUNT=tile_count, QUERY_TILE=query_tile, CHUNK=write_plan.chunk_size, BK=key_dim, BV=128,
-            num_warps=4, num_stages=2,
-        )
-        dread_tasks.zero_()
-        _owner_query_tile_readgrad_kernel[(write_plan.num_chunks * tile_count, heads, triton.cdiv(value_dim, 64))](
-            q, event_k, event_v_new, event_g_cumsum, chunk_states, grad_output,
-            read_plan.task_query_ids, read_plan.task_event_ids, read_plan.task_owner_local_rank,
-            task_weights, read_plan.owner_offsets, dread_tasks,
-            read_plan.length, heads, key_dim, value_dim, float(scale),
-            q.stride(0), q.stride(1), q.stride(2),
-            event_k.stride(0), event_k.stride(1), event_v_new.stride(0), event_v_new.stride(1), event_g_cumsum.stride(0),
-            chunk_states.stride(0), chunk_states.stride(1), chunk_states.stride(2),
-            grad_output.stride(0), grad_output.stride(1), grad_output.stride(2), grad_output.stride(3),
-            read_plan.task_query_ids.stride(0), read_plan.task_event_ids.stride(0), read_plan.task_owner_local_rank.stride(0),
-            task_weights.stride(0), dread_tasks.stride(0),
             TILE_COUNT=tile_count, QUERY_TILE=query_tile, CHUNK=write_plan.chunk_size, BK=key_dim, BV=64,
             num_warps=4, num_stages=2,
         )

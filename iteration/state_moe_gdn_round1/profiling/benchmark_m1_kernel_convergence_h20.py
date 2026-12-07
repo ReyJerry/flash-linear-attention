@@ -172,7 +172,7 @@ def time_operator(
 
 
 class M1Block(nn.Module):
-    def __init__(self, hidden_size: int, intermediate_size: int, write_gate_mode: str = "selected_sigmoid", router_noise_std: float = 0.0, router_bias_enabled: bool = False, router_bias_step: float = 0.05, router_bias_momentum: float = 0.9, router_bias_max: float = 2.0) -> None:
+    def __init__(self, hidden_size: int, intermediate_size: int, write_gate_mode: str = "selected_sigmoid", router_noise_std: float = 0.0, router_bias_enabled: bool = False, router_bias_step: float = 0.05, router_bias_momentum: float = 0.9, router_bias_max: float = 2.0, router_bias_update_interval: int = 1) -> None:
         super().__init__()
         self.attn_norm = nn.RMSNorm(hidden_size, eps=1e-5)
         self.attn = StateMoEMoM(
@@ -193,6 +193,7 @@ class M1Block(nn.Module):
             router_bias_step=router_bias_step,
             router_bias_momentum=router_bias_momentum,
             router_bias_max=router_bias_max,
+            router_bias_update_interval=router_bias_update_interval,
         )
         self.mlp_norm = nn.RMSNorm(hidden_size, eps=1e-5)
         self.mlp = GatedMLP(
@@ -209,10 +210,10 @@ class M1Block(nn.Module):
 
 
 class M1Backbone(nn.Module):
-    def __init__(self, write_gate_mode: str = "selected_sigmoid", router_noise_std: float = 0.0, router_bias_enabled: bool = False, router_bias_step: float = 0.05, router_bias_momentum: float = 0.9, router_bias_max: float = 2.0) -> None:
+    def __init__(self, write_gate_mode: str = "selected_sigmoid", router_noise_std: float = 0.0, router_bias_enabled: bool = False, router_bias_step: float = 0.05, router_bias_momentum: float = 0.9, router_bias_max: float = 2.0, router_bias_update_interval: int = 1) -> None:
         super().__init__()
         self.embed_tokens = nn.Embedding(32000, 1024)
-        self.layers = nn.ModuleList([M1Block(1024, 2816, write_gate_mode, router_noise_std, router_bias_enabled, router_bias_step, router_bias_momentum, router_bias_max) for _ in range(24)])
+        self.layers = nn.ModuleList([M1Block(1024, 2816, write_gate_mode, router_noise_std, router_bias_enabled, router_bias_step, router_bias_momentum, router_bias_max, router_bias_update_interval) for _ in range(24)])
         self.final_norm = nn.RMSNorm(1024, eps=1e-5)
         self.lm_head = nn.Linear(1024, 32000, bias=False)
 

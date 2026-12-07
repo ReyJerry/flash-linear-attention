@@ -1,0 +1,87 @@
+{
+  "run_id": "refine_m2_aligned_full_model_h20_0626c407",
+  "variant": "M2 coupled Write-Top1 Read-Top2 aligned 340M-shaped full-model smoke",
+  "status": "passed_aligned_full_model_smoke",
+  "formal_training": false,
+  "source_sha": "0626c4074aad6369f94447eac2c32e26f13b9f85",
+  "hardware": {
+    "device": "NVIDIA H20",
+    "world_size": 8,
+    "backend": "nccl"
+  },
+  "shape": {
+    "hidden_size": 1024,
+    "layers": 24,
+    "sequence_length": 4096,
+    "heads": 8,
+    "key_dim": 64,
+    "value_dim": 128,
+    "experts": 16,
+    "write_topk": 1,
+    "read_topk": 2,
+    "chunk_size": 64,
+    "dtype": "BF16 with FP32 accumulation"
+  },
+  "training_contract": {
+    "global_batch_tokens": 131072,
+    "gradient_accumulation_steps": 4,
+    "micro_batch_size_per_rank": 1,
+    "optimizer": "AdamW(fused=True)"
+  },
+  "routing_contract": {
+    "include_write_in_read": true,
+    "selected_write_gate": true,
+    "route_mode": "m2"
+  },
+  "baseline": {
+    "name": "G64 warmed 8xH20",
+    "global_tokens_per_second": 258801.68,
+    "p50_seconds": 0.506457
+  },
+  "data": {
+    "dataset": "FineWeb-Edu sample 100BT",
+    "parquet": "/mnt/cephfs/akseli/fineweb-edu/sample/100BT/000_00000.parquet",
+    "parquet_rows_total": 726000,
+    "parquet_row_start": 0,
+    "parquet_rows_used": 66,
+    "tokenizer_root": "/mnt/cephfs/akseli/tokenizer/TinyLlama_v1.1",
+    "tokenizer_vocab_size": 32000,
+    "pretokenized_tokens_per_rank": 81920
+  },
+  "profile": {
+    "status": "passed",
+    "cold_seconds": 27.890329990535975,
+    "cold_includes_first_use_jit_and_optimizer_state": true,
+    "warmup_seconds": [
+      1.2574077621102333
+    ],
+    "samples_seconds": [
+      0.7716551460325718,
+      0.7819815501570702,
+      0.7853922098875046
+    ],
+    "p50_seconds": 0.7819815501570702,
+    "p90_seconds": 0.7847100779414177,
+    "global_tokens_per_second": 167615.20776759073,
+    "global_tokens_per_second_samples": [
+      169858.2594490563,
+      167615.20776759073,
+      166887.3186541716
+    ],
+    "peak_allocated_gib_max_rank": 10.391769886016846,
+    "peak_reserved_gib_max_rank": 11.900390625,
+    "loss_last": 8.662278175354004,
+    "optimizer_included": true,
+    "global_batch_tokens": 131072,
+    "parameter_count": 374854016
+  },
+  "provenance": {
+    "controller_git_sha": "0626c4074aad6369f94447eac2c32e26f13b9f85",
+    "source_sha": "0626c4074aad6369f94447eac2c32e26f13b9f85",
+    "source_file_sha256": {
+      "fla/layers/state_moe_mom.py": "ead7dba0ed52689d5f8041534d10dc337a7c02099efad90ef7962494aca58fed",
+      "fla/ops/state_moe/mom.py": "7eb735fcd997ec3f8f716542d50a9efe2c7daaf47bb0caa3382627ff575faed2",
+      "iteration/state_moe_gdn_round1/profiling/benchmark_m2_aligned_full_model_h20.py": "67889671d23bd239603d5d85967bc0e3d51c9ffed413d1b54f41d7704630ef3b"
+    }
+  }
+}

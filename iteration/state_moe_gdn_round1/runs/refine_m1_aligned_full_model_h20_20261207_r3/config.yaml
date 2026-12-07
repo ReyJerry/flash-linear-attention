@@ -1,0 +1,13 @@
+run_id: refine_m1_aligned_8gpu_h20_267ce884e4
+job_id: refine-m1-aligned-full-model-h20-20261207-267ce884-r2
+source_sha: 267ce884e418be78329e643b441be78329e643b
+variant: M1 strict aligned 8GPU layer and full-model profile with post-smoke route health
+hardware: 8x NVIDIA H20
+dtype: BF16 model and inputs with FP32 accumulation
+shape: H1024_layers24_T4096_H8_K64_V128_E16_chunk64
+global_batch_tokens: 131072
+gradient_accumulation_steps: 4
+optimizer: AdamW_fused
+route_health_scope: after optimizer-inclusive smoke; diagnostic pass excluded from timing
+status: passed_aligned_8gpu_layer_full_model_profile
+raw_results: iteration/state_moe_gdn_round1/runs/refine_m1_aligned_full_model_h20_20261207_r3/raw_results.json

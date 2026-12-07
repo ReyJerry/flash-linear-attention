@@ -31,3 +31,19 @@ This audit records the current evidence against the active Refinement Goal. It d
 The Refinement Goal is still active. The evidence supports continued operator and algorithm work. It does not support selecting S as a winner or declaring any State MoE candidate formally accepted.
 
 The main technical blocker is the gap between the B index-only prototype's fast path and a production backward. The first common FineWeb smoke matrix now shows G64 as the control, M2 at about 0.63x, S at about 0.53x, and B at about 0.0165x warm throughput. These early points are diagnostic and do not replace 250M acceptance. D has the same gap at the exact projected-state level. The next aligned training decision remains deferred until these gates and the common G64 e2e denominator are available.
+
+## Current evidence refresh
+
+This refresh supersedes stale candidate wording above while preserving the
+historical audit table.
+
+| Candidate | Current evidence | Current status |
+|---|---|---|
+| M1 | Base aligned 8xH20 P50 `0.679083s`, `0.746 G64`. A 25M probe collapsed to E_eff min `1.055`. `softmax_top1` and noise probes also collapsed. EMA bias restored 25M E_eff min `3.536`, but interval-1 full-model P50 was `0.754013s`; interval-4 batching improved it to `0.731866s`, `0.692 G64`. | Route guardrail candidate, quality and throughput tradeoff open |
+| M2 | Current aligned full-model P50 `0.775296s`, `0.653 G64`. The 25M route probe reached E_eff min `1.011`, six layers below E_eff 2, max write share `0.999`. | BLOCKED/PARTIAL on route collapse and efficiency |
+| S | Production backward and aligned full-model smoke exist, but full-model P50 is `8.987s`, `0.0564 G64`, with historical route collapse evidence. | BLOCKED/PARTIAL |
+| B | Current dynamic no-checkpoint profile P50 `2.327s`, `0.218 G64`; direct low-dimensional adjoint and production backward remain open. | BLOCKED/PARTIAL |
+| D | Buffered full-model smoke P50 `128.557s`, `0.00394 G64`; fused readout passes H20 parity and lowers memory but P50 is `132.883s`, `0.00381 G64`. | BLOCKED/PARTIAL on full backward and algorithmic efficiency |
+
+The current branch head is `3c76a3d1`. All rows above have corresponding raw
+records in `REFINEMENT_ACCEPTANCE.csv`, `GPU_JOBS.csv`, and `EXPERIMENTS.csv`.

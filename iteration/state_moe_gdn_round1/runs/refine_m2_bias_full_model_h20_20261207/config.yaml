@@ -1,0 +1,22 @@
+run_id: refine_m2_bias_full_model_h20_4cc95a1e
+job_id: a0427587b7da471587d8462ce9f09789
+source_sha: 4cc95a1ec25fe6ef53ac841bc8ae943c797e333c
+variant: M2 coupled softmax_top1 EMA router bias aligned full-model smoke
+hardware: 8x NVIDIA H20
+dtype: BF16 model and inputs with official GDN FP32 accumulation
+shape: H1024_layers24_T4096_H8_K64_V128_E16_readtopk2_chunk64
+global_batch_tokens: 131072
+gradient_accumulation_steps: 4
+optimizer: AdamW_fused
+route_mode: m2
+include_write_in_read: true
+selected_write_gate: true
+router_bias_enabled: true
+router_bias_step: 0.05
+router_bias_momentum: 0.9
+router_bias_max: 2.0
+router_bias_update_interval: 8
+warmup_steps: 1
+measure_steps: 3
+status: passed_aligned_full_model_smoke
+raw_results: iteration/state_moe_gdn_round1/runs/refine_m2_bias_full_model_h20_20261207/raw_results.json

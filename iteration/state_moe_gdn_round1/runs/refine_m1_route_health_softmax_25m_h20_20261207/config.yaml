@@ -1,0 +1,16 @@
+run_id: refine_m1_route_health_25m_h20_82d6e252
+job_id: 585d776b21fe45eca6a5b2f3d5a683c0
+source_sha: 82d6e25271c182d64a5582758d16bc2ba0846a82
+variant: M1 strict softmax_top1 gate route-health 25M probe
+hardware: 8x NVIDIA H20
+dtype: BF16 model and inputs with official GDN FP32 accumulation
+shape: H1024_layers24_T4096_H8_K64_V128_E16_chunk64
+global_batch_tokens: 131072
+gradient_accumulation_steps: 4
+optimizer: AdamW_fused
+optimizer_steps: 191
+effective_tokens: 25034752
+write_gate_mode: softmax_top1
+route_health_scope: initialization and post-25M no-grad snapshots on a fixed FineWeb batch
+status: passed_m1_route_health_25m_probe_collapse_suspected
+raw_results: iteration/state_moe_gdn_round1/runs/refine_m1_route_health_softmax_25m_h20_20261207/raw_results.json

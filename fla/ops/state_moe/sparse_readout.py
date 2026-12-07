@@ -307,8 +307,8 @@ if triton is not None:
         chunk_length = tl.load(chunk_lengths_ptr + owner * stride_chunk_lengths).to(tl.int64)
         state_base = owner * stride_cs_n + head * stride_cs_h + k_offsets[:, None] * stride_cs_k + v_offsets[None, :]
         state = tl.load(chunk_state_ptr + state_base, mask=valid_k[:, None] & valid_v[None, :], other=0.0).to(tl.float32)
-        response = tl.dot(query, state)
         end_g = tl.load(event_g_ptr + task_event * stride_eg_n + head, mask=valid_rows, other=0.0).to(tl.float32)
+        response = tl.exp2(end_g)[:, None] * tl.dot(query, state)
         for position in range(CHUNK):
             event_valid = position < chunk_length
             event_id = chunk_start + position

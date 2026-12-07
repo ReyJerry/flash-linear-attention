@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "run_id": "refine_b_probe_layout_h20_20261207",
+  "variant": "B_index_only_backward_probe_metadata_reuse",
+  "status": "passed_component_gate",
+  "source_commit": "931b5136",
+  "baseline_commit": "e477ce67",
+  "hardware": "NVIDIA H20",
+  "dtype": "BF16 IO with FP32 gate and recurrent-state arithmetic",
+  "shape": {
+    "batch": 1,
+    "sequence_length": 4096,
+    "heads": 8,
+    "key_dim": 64,
+    "value_dim": 128,
+    "experts": 16,
+    "index_dim": 4,
+    "refresh_interval": 64,
+    "kernel_tile_size": 64
+  },
+  "algorithm_change": {
+    "forward_metadata_reused_in_backward": true,
+    "saved_metadata": ["event_tokens", "cu_seqlens"],
+    "removed_operation": "rebuild and sort the compact write event stream during backward",
+    "causal_order": "per-stream probe insertion before writes at equal boundary time"
+  },
+  "correctness": {
+    "cpu_probe_layout": {
+      "job_id": "b_probe_layout_test_9a7d021b",
+      "result": "1 passed, 11 deselected"
+    },
+    "h20_reference_parity": {
+      "job_id": "b_probe_backward_h20_9a7d021b",
+      "result": "1 passed, 11 deselected"
+    },
+    "h20_real_shape_finite_gate": {
+      "job_id": "b_index_realshape_h20_931b5136",
+      "result": "1 passed, 11 deselected",
+      "source_commit": "931b5136"
+    }
+  },
+  "component_benchmark": {
+    "baseline": {
+      "job_id": "b_probe_layout_microbench_baseline_e477",
+      "p50_seconds": 0.0026295557618141174,
+      "p90_seconds": 0.002657230943441391,
+      "tokens_per_second": 1557677.5588794474
+    },
+    "optimized_cached_metadata": {
+      "job_id": "b_probe_layout_microbench_cached_931b5136",
+      "p50_seconds": 0.002602502703666687,
+      "p90_seconds": 0.002635303884744644,
+      "tokens_per_second": 1573869.6425671768,
+      "metadata_reused": true
+    },
+    "p50_speedup_fraction": 0.010287,
+    "measurement": "two warmup calls and five warmed H20 calls, T4096 component only"
+  },
+  "full_model_benchmark": {
+    "job_id": "b_probe_layout_full_model_h20_53929fc4",
+    "status": "blocked_before_compute",
+    "failure": "torchrun inherited an unresolved worker hostname pytorch-1863942247-worker-1 and timed out in TCPStore DNS connection",
+    "accepted_full_model_throughput": false
+  },
+  "provenance": {
+    "pod": "mpi-1923653251-launcher",
+    "org_id": 0,
+    "model_id": 2102819,
+    "controller_branch": "codex/b-bounded-efficiency"
+  }
+}

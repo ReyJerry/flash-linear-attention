@@ -1,0 +1,9 @@
+run_id: refine_b_probe_layout_h20_20261207
+variant: B_index_only_backward_probe_metadata_reuse
+source_commit: 931b5136
+baseline_commit: e477ce67
+hardware: NVIDIA H20
+dtype: BF16 IO with FP32 accumulation, gate, decay, and optimizer precision
+shape: B1/T4096/H8/dk64/dv128/E16/index_dim4/refresh64/chunk64
+correctness: H20 reference parity and finite real-shape gate
+full_model_throughput: not accepted because launcher DNS failed before compute

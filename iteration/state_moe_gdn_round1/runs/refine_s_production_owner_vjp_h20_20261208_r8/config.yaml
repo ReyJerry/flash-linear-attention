@@ -1,0 +1,9 @@
+run_id: refine_s_production_owner_vjp_h20_00eaaa01
+job_id: gate_s_owner_vjp_20261208_00eaaa01
+source_sha: 00eaaa01
+variant: fused BV64 owner-major production VJP
+hardware: 1x NVIDIA H20
+dtype: BF16 I/O with FP32 accumulation
+shape: H8_K64_V128_E16_readtopk2_chunk64_querytile16_T512
+status: passed_production_backward_gate
+raw_results: iteration/state_moe_gdn_round1/runs/refine_s_production_owner_vjp_h20_20261208_r8/raw_results.json

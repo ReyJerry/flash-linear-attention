@@ -55,15 +55,13 @@ and `6.983 ms` for the per-edge kernel. Raw records are under
 
 The owner-major VJP now performs real-write query-tile reductions with direct
 atomic accumulation into `dQ`, compact event gradients, chunk-entry State
-gradients, and read-weight gradients. The T512 H20 production gate passes
-with finite gradients, P50 `6.890 ms`, peak allocated memory `0.096 GiB`,
-output RMS `1.48e-5`, and final-State RMS `2.07e-4`. Its raw record is
-`runs/refine_s_production_owner_vjp_h20_20261208_r3/raw_results.json`.
-The independent component parity gate shows `dQ/dK/dV/dG/dChunk/dInitial`
-relative RMS below `2.6e-5`, while `dread_weight` remains incorrect. The
-owner VJP is therefore a partial backward candidate pending the read-weight
-reduction fix. Raw parity attempts are retained under
-`runs/refine_s_owner_vjp_parity_h20_20261208/`.
+gradients, and read-weight gradients. The fused BV64 H20 production gate
+passes with finite gradients, P50 `13.573 ms`, peak allocated memory
+`1.666 GiB`, output RMS `1.48e-5`, and final-State RMS `2.07e-4`. The
+independent component parity gate passes all seven gradients, with maximum
+relative RMS `2.2e-5`. Raw records are under
+`runs/refine_s_production_owner_vjp_h20_20261208_r8/` and
+`runs/refine_s_owner_vjp_parity_h20_20261208_r7/`.
 
 The query-tile forward and VJP remain explicit candidates because the short
 operator gain has not transferred to the full model. The current metadata-
@@ -77,6 +75,13 @@ cross-layer reduction costs are removed. Raw records are under
 `runs/refine_s_aligned_full_model_baseline_h20_20261208_r2/`,
 `runs/refine_s_aligned_full_model_owner_tile_h20_20261208/`, and
 `runs/refine_s_aligned_full_model_owner_vjp_h20_20261208/`.
+
+After moving the VJP to a single fused `BV=64` owner/value-tile kernel, the
+exact owner-tile full-model candidate reaches P50 `7.631 s`, P90 `8.642 s`,
+and `17,176.4` global tokens/s with `5.534 GiB` allocated. This improves the
+current metadata-fixed baseline by about 18%, while remaining below the G64
+efficiency target. Raw evidence is in
+`runs/refine_s_aligned_full_model_exact_fused_h20_20261208/`.
 
 ## Current validation state
 

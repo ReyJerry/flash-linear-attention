@@ -1,0 +1,10 @@
+run_id: refine_s_aligned_full_model_h20_00eaaa01
+job_id: s_full_model_exact_fused_20261208_00eaaa01
+source_sha: 00eaaa01
+variant: S exact owner-major forward and fused BV64 VJP
+hardware: 8x NVIDIA H20
+dtype: BF16 with FP32 accumulation
+shape: H1024_layers24_T4096_H8_K64_V128_E16_readtopk2_chunk64
+global_batch_tokens: 131072
+status: passed_aligned_full_model_candidate
+raw_results: iteration/state_moe_gdn_round1/runs/refine_s_aligned_full_model_exact_fused_h20_20261208/raw_results.json

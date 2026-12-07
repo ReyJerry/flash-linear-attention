@@ -1,0 +1,9 @@
+run_id: refine_s_owner_query_tiles_v2_h20_20261208_fixed_t2048
+job_id: s_meta_fix_20261208_t2048_9f509980
+source_sha: 9f509980
+variant: S owner-major query-tile forward with sentinel-first owner metadata
+hardware: 1x NVIDIA H20
+dtype: BF16 I/O with FP32 accumulation
+shape: H8_K64_V128_E16_readtopk2_chunk64_querytile16_T2048_normalized
+status: passed_forward_parity
+raw_results: iteration/state_moe_gdn_round1/runs/refine_s_owner_query_tiles_v2_h20_20261208_fixed_t2048/raw_results.json

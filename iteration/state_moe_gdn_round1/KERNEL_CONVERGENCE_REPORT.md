@@ -35,6 +35,49 @@ dispatches only admitted CUDA shapes to the FLA WY/UT adapter. The CPU contract
 raw record is
 `runs/refine_transition_adjoint_backend_contract_20261206/raw_results.json`.
 
+## S owner-major query-tile convergence update
+
+The owner-major task contract had a real metadata defect. `ReadPlan` sorted
+sentinel edges after real owners while `owner_offsets` interpreted the
+sentinel bucket as the first range. Commit `9f509980` makes the sentinel
+bucket first, so every owner range is contiguous and agrees with
+`task_owner_chunk`. The regression assertion is in
+`tests/ops/test_state_moe_sparse_core.py`.
+
+The corrected BF16 H20 owner-query-tile forward matches the per-edge path on
+normalized H8/K64/V128 inputs. T512, T2048, and T4096 edge relative RMS are
+`7.75e-8`, `8.55e-8`, and `8.62e-8`, with finite outputs. The tiled P50 is
+`0.304 ms`, `0.683 ms`, and `1.111 ms`, compared with `0.986 ms`, `3.551 ms`,
+and `6.983 ms` for the per-edge kernel. Raw records are under
+`runs/refine_s_owner_query_tiles_v2_h20_20261208_fixed_t512/`,
+`runs/refine_s_owner_query_tiles_v2_h20_20261208_fixed_t2048/`, and
+`runs/refine_s_owner_query_tiles_v2_h20_20261208_fixed_t4096/`.
+
+The owner-major VJP now performs real-write query-tile reductions with direct
+atomic accumulation into `dQ`, compact event gradients, chunk-entry State
+gradients, and read-weight gradients. The T512 H20 production gate passes
+with finite gradients, P50 `6.890 ms`, peak allocated memory `0.096 GiB`,
+output RMS `1.48e-5`, and final-State RMS `2.07e-4`. Its raw record is
+`runs/refine_s_production_owner_vjp_h20_20261208_r3/raw_results.json`.
+The independent component parity gate shows `dQ/dK/dV/dG/dChunk/dInitial`
+relative RMS below `2.6e-5`, while `dread_weight` remains incorrect. The
+owner VJP is therefore a partial backward candidate pending the read-weight
+reduction fix. Raw parity attempts are retained under
+`runs/refine_s_owner_vjp_parity_h20_20261208/`.
+
+The query-tile forward and VJP remain explicit candidates because the short
+operator gain has not transferred to the full model. The current metadata-
+fixed S per-edge baseline has P50 `9.034 s` and `14,509.5` global tokens/s
+on the aligned 8xH20 smoke. Forward-only owner tiles reach `10.044 s` and
+`13,049.2` tokens/s. Owner-tile forward plus VJP reaches `11.680 s` and
+`11,221.5` tokens/s, while reducing peak allocation to `5.535 GiB`. These
+full-model candidate records are retained as slow-candidate evidence, and
+the formal default remains the compatible per-edge path until launch and
+cross-layer reduction costs are removed. Raw records are under
+`runs/refine_s_aligned_full_model_baseline_h20_20261208_r2/`,
+`runs/refine_s_aligned_full_model_owner_tile_h20_20261208/`, and
+`runs/refine_s_aligned_full_model_owner_vjp_h20_20261208/`.
+
 ## Current validation state
 
 - Python compilation and whitespace checks are run locally.

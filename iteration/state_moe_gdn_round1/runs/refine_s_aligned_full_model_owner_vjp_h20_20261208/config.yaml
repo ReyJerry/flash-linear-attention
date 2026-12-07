@@ -1,0 +1,10 @@
+run_id: refine_s_aligned_full_model_h20_e3b46122
+job_id: s_full_model_owner_vjp_20261208_e3b46122
+source_sha: e3b46122
+variant: S aligned owner-major query-tile forward and VJP
+hardware: 8x NVIDIA H20
+dtype: BF16 with FP32 accumulation
+shape: H1024_layers24_T4096_H8_K64_V128_E16_readtopk2_chunk64
+global_batch_tokens: 131072
+status: passed_smoke_slow_candidate
+raw_results: iteration/state_moe_gdn_round1/runs/refine_s_aligned_full_model_owner_vjp_h20_20261208/raw_results.json

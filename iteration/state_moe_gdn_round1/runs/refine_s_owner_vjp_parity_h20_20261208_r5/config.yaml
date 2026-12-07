@@ -1,0 +1,9 @@
+run_id: refine_s_owner_vjp_parity_h20_f0583706_t512
+job_id: gate_s_owner_vjp_parity_20261208_f0583706
+source_sha: f0583706
+variant: S owner-major VJP component parity against analytic reference
+hardware: 1x NVIDIA H20
+dtype: BF16 I/O with FP32 accumulation
+shape: H8_K64_V128_E16_readtopk2_chunk64_querytile16_T512
+status: failed_dread_weight_parity
+raw_results: iteration/state_moe_gdn_round1/runs/refine_s_owner_vjp_parity_h20_20261208_r5/raw_results.json

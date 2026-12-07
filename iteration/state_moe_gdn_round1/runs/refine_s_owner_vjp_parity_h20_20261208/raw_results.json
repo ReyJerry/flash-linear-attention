@@ -1,0 +1,69 @@
+{
+  "run_id": "refine_s_owner_vjp_parity_h20_3c4949c8_t512",
+  "status": "failed_owner_vjp_parity",
+  "source_sha": "3c4949c8",
+  "device": "NVIDIA H20",
+  "precision": "BF16 I/O with FP32 accumulation",
+  "shape": {
+    "length": 512,
+    "heads": 8,
+    "key_dim": 64,
+    "value_dim": 128,
+    "experts": 16,
+    "topk": 2,
+    "chunk_size": 64,
+    "query_tile": 16
+  },
+  "initial_tasks": 24,
+  "records": [
+    {
+      "name": "dq",
+      "max_abs": 0.000244140625,
+      "rms": 6.546279109898023e-07,
+      "relative_rms": 1.2481690646382049e-05,
+      "finite": true
+    },
+    {
+      "name": "devent_k",
+      "max_abs": 0.0001220703125,
+      "rms": 3.393581380350952e-07,
+      "relative_rms": 6.3870947997202165e-06,
+      "finite": true
+    },
+    {
+      "name": "devent_v",
+      "max_abs": 0.00048828125,
+      "rms": 9.961230489352602e-07,
+      "relative_rms": 2.4524788386770524e-05,
+      "finite": true
+    },
+    {
+      "name": "devent_g",
+      "max_abs": 8.940696716308594e-08,
+      "rms": 1.130003912663824e-08,
+      "relative_rms": 2.298954342450088e-07,
+      "finite": true
+    },
+    {
+      "name": "dchunk",
+      "max_abs": 0.00048828125,
+      "rms": 1.2881082511739805e-06,
+      "relative_rms": 2.5834600819507614e-05,
+      "finite": true
+    },
+    {
+      "name": "dinitial",
+      "max_abs": 1.4901161193847656e-08,
+      "rms": 2.5684068760689627e-10,
+      "relative_rms": 2.183677771938619e-08,
+      "finite": true
+    },
+    {
+      "name": "dread",
+      "max_abs": 0.789333701133728,
+      "rms": 0.18033689260482788,
+      "relative_rms": 1.0,
+      "finite": true
+    }
+  ]
+}

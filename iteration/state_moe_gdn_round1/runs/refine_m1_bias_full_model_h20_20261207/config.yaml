@@ -1,0 +1,19 @@
+run_id: refine_m1_bias_full_model_h20_27f66c58
+job_id: a42594f19fac492bb066671889ce290c
+source_sha: 27f66c58d2a066021cd1f2b76c4cd30b7e715883
+variant: M1 softmax_top1 loss-free EMA router bias aligned full-model smoke
+hardware: 8x NVIDIA H20
+dtype: BF16 model and inputs with official GDN FP32 accumulation
+shape: H1024_layers24_T4096_H8_K64_V128_E16_chunk64
+global_batch_tokens: 131072
+gradient_accumulation_steps: 4
+optimizer: AdamW_fused
+write_gate_mode: softmax_top1
+router_bias_enabled: true
+router_bias_step: 0.05
+router_bias_momentum: 0.9
+router_bias_max: 2.0
+warmup_steps: 1
+measure_steps: 3
+status: passed_aligned_full_model_smoke
+raw_results: iteration/state_moe_gdn_round1/runs/refine_m1_bias_full_model_h20_20261207/raw_results.json

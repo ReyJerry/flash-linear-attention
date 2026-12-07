@@ -1,0 +1,11 @@
+Detected NVIDIA Hopper (sm90) with Triton 3.5.0. Triton 3.9.0 or newer is recommended for Hopper and Blackwell. Please consider upgrading Triton.
+Detected NVIDIA Hopper (sm90) with Triton 3.5.0. Triton 3.9.0 or newer is recommended for Hopper and Blackwell. Please consider upgrading Triton.
+Detected NVIDIA Hopper (sm90) with Triton 3.5.0. Triton 3.9.0 or newer is recommended for Hopper and Blackwell. Please consider upgrading Triton.
+Detected NVIDIA Hopper (sm90) with Triton 3.5.0. Triton 3.9.0 or newer is recommended for Hopper and Blackwell. Please consider upgrading Triton.
+Detected NVIDIA Hopper (sm90) with Triton 3.5.0. Triton 3.9.0 or newer is recommended for Hopper and Blackwell. Please consider upgrading Triton.
+Detected NVIDIA Hopper (sm90) with Triton 3.5.0. Triton 3.9.0 or newer is recommended for Hopper and Blackwell. Please consider upgrading Triton.
+Detected NVIDIA Hopper (sm90) with Triton 3.5.0. Triton 3.9.0 or newer is recommended for Hopper and Blackwell. Please consider upgrading Triton.
+Detected NVIDIA Hopper (sm90) with Triton 3.5.0. Triton 3.9.0 or newer is recommended for Hopper and Blackwell. Please consider upgrading Triton.
+/opt/conda/lib/python3.11/site-packages/torch/distributed/distributed_c10d.py:4876: UserWarning: barrier(): using the device under current context. You can specify `device_id` in `init_process_group` to mute this warning.
+  warnings.warn(  # warn only once
+{"run_id": "refine_m1_aligned_8gpu_h20_cfa271f139", "status": "passed_aligned_8gpu_layer_full_model_profile", "output": "/mnt/cephfs/akseli/flash-linear-attention-state-moe-round1/iteration/state_moe_gdn_round1/runs/refine_m1_metadata_opt_h20_20261207/raw_results.json"}

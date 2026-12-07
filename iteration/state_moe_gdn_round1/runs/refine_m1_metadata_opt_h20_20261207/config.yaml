@@ -1,0 +1,16 @@
+run_id: refine_m1_aligned_8gpu_h20_cfa271f139
+job_id: 5db30d753ba941ebba96fe209925b79f
+source_sha: e4708be326235eb390f56fe7190bbc1e9a45c307
+variant: M1 strict aligned metadata optimization H20 profile
+hardware: 8x NVIDIA H20
+dtype: BF16 model and inputs with official GDN FP32 accumulation
+shape: H1024_layers24_T4096_H8_K64_V128_E16_chunk64
+global_batch_tokens: 131072
+gradient_accumulation_steps: 4
+optimizer: AdamW_fused
+warmup_steps: 3
+measure_steps: 7
+optimization: reuse sorted_stream_ids for stream_counts in CUDA metadata path
+status: passed_aligned_8gpu_layer_full_model_profile
+comparison_reference: runs/refine_m1_aligned_full_model_h20_20261207_r3/raw_results.json
+raw_results: iteration/state_moe_gdn_round1/runs/refine_m1_metadata_opt_h20_20261207/raw_results.json

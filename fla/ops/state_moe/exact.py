@@ -1338,7 +1338,7 @@ def _run_transition_first_chunk_triton(
             BLOCK_K=64,
             BLOCK_V=value_block,
             READ_TOPK=read_topk,
-            num_warps=8,
+            num_warps=4,
             num_stages=2,
         )
     final_state = state_after.permute(0, 2, 1, 3, 4).contiguous()

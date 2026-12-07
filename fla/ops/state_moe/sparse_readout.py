@@ -411,8 +411,8 @@ def owner_major_sparse_readout_query_tiles(
     """
     if triton is None or not q.is_cuda:
         raise RuntimeError("owner-major query tiles require CUDA and Triton")
-    if query_tile not in (8, 16, 32):
-        raise ValueError("query_tile must be 8, 16, or 32")
+    if query_tile not in (1, 8, 16, 32):
+        raise ValueError("query_tile must be 1, 8, 16, or 32")
     event_k = _compact_view(event_k, "event_k").contiguous()
     event_v_new = _compact_view(event_v_new, "event_v_new").contiguous()
     event_g_cumsum = _compact_view(event_g_cumsum, "event_g_cumsum").contiguous().float()

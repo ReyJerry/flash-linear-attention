@@ -106,6 +106,7 @@ def main() -> None:
     parser.add_argument("--warmup", type=int, default=2)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--normalized", action="store_true")
+    parser.add_argument("--query-tile", type=int, default=16)
     args = parser.parse_args()
     if not torch.cuda.is_available():
         raise RuntimeError("H20 benchmark requires CUDA")
@@ -120,7 +121,7 @@ def main() -> None:
     def candidate():
         return owner_major_sparse_readout_query_tiles(
             q, event_k, event_v_new, event_g, chunk_states, initial,
-            read_weight, write_plan, read_plan, scale, query_tile=16,
+            read_weight, write_plan, read_plan, scale, query_tile=args.query_tile,
             return_edge_output=True,
         )
 
@@ -168,7 +169,7 @@ def main() -> None:
         "run_id": f"refine_s_owner_query_tiles_v2_h20_{args.source_sha[:8]}_t{args.length}",
         "source_sha": args.source_sha,
         "device": torch.cuda.get_device_name(0),
-        "shape": {"length": args.length, "heads": 8, "key_dim": 64, "value_dim": 128, "experts": 16, "topk": 2, "chunk_size": 64, "query_tile": 16},
+        "shape": {"length": args.length, "heads": 8, "key_dim": 64, "value_dim": 128, "experts": 16, "topk": 2, "chunk_size": 64, "query_tile": args.query_tile},
         "normalized_inputs": args.normalized,
         "tasks": read_plan.num_tasks,
         "write_events": write_plan.num_events,

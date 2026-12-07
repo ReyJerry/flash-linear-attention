@@ -129,6 +129,19 @@ def main() -> None:
 
     edge_error = (baseline_edge - tiled_edges).abs().amax(dim=(1, 2))
     edge_rms = (baseline_edge - tiled_edges).square().mean(dim=(1, 2)).sqrt()
+    top_values, top_indices = torch.topk(edge_error, k=min(8, edge_error.numel()))
+    top_edge_mismatch = []
+    for error, index in zip(top_values.tolist(), top_indices.tolist()):
+        top_edge_mismatch.append({
+            "task": index,
+            "owner": int(read_plan.task_owner_chunk[index].item()),
+            "query": int(read_plan.task_query_ids[index].item()),
+            "event": int(read_plan.task_event_ids[index].item()),
+            "local": int(read_plan.task_owner_local_rank[index].item()),
+            "max_abs": float(error),
+            "baseline_head0_v0_8": baseline_edge[index, 0, :8].tolist(),
+            "tiled_head0_v0_8": tiled_edges[index, 0, :8].tolist(),
+        })
     owner_error = []
     for owner in range(write_plan.num_chunks):
         start = int(read_plan.owner_offsets[owner + 1].item())
@@ -158,6 +171,7 @@ def main() -> None:
         "max_abs_edge_error": float(edge_error.max().item()),
         "rms_edge_error": float(edge_rms.square().mean().sqrt().item()),
         "initial_tasks": int(read_plan.owner_offsets[1].item()),
+        "top_edge_mismatch": top_edge_mismatch,
         "owner_error": owner_error,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -46,6 +46,30 @@ def test_m1_rejects_read_routes_that_are_not_strict_write_routes():
         )
 
 
+def test_m1_softmax_top1_write_gate_has_continuous_router_path_on_cpu():
+    torch.manual_seed(20261207)
+    layer = StateMoEMoM(
+        hidden_size=16,
+        head_dim=4,
+        num_heads=2,
+        num_experts=4,
+        read_topk=1,
+        use_gate=False,
+        use_short_conv=False,
+        route_mode='m1_strict',
+        write_gate_mode='softmax_top1',
+    )
+    hidden = torch.randn(2, 9, 16, requires_grad=True)
+    metadata = layer.route_health_metadata(hidden)
+    assert torch.equal(metadata['read_idx'][..., 0], metadata['write_idx'])
+    assert torch.isfinite(metadata['write_gate']).all()
+    metadata['write_gate'].square().mean().backward()
+    gradient = layer.router.weight.grad
+    assert gradient is not None
+    assert torch.isfinite(gradient).all()
+    assert (gradient.abs() > 0).sum().item() > layer.num_experts
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA is required for M1 H20 tests.')
 def test_m1_bf16_varlen_matches_reference_and_m2_singleton():
     torch.manual_seed(20261206)

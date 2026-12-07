@@ -61,6 +61,7 @@ def main() -> None:
     parser.add_argument("--tokenizer-root", default="/mnt/cephfs/akseli/tokenizer/TinyLlama_v1.1")
     parser.add_argument("--parquet", default="000_00000.parquet")
     parser.add_argument("--optimizer-steps", type=int, default=191)
+    parser.add_argument("--write-gate-mode", choices=("selected_sigmoid", "softmax_top1"), default="softmax_top1")
     args = parser.parse_args()
 
     rank, world_size, local_rank, distributed = initialize_distributed()
@@ -79,7 +80,7 @@ def main() -> None:
         batch_size=1,
         device=device,
     )
-    model = M1Backbone().to(device=device, dtype=torch.bfloat16).train()
+    model = M1Backbone(write_gate_mode=args.write_gate_mode).to(device=device, dtype=torch.bfloat16).train()
     wrapped = DistributedDataParallel(
         model,
         device_ids=[local_rank],
@@ -121,7 +122,7 @@ def main() -> None:
             "hardware": {"device": torch.cuda.get_device_name(device), "world_size": world_size, "backend": "nccl"},
             "precision": "BF16 model and inputs with official GDN FP32 accumulation",
             "shape": {"hidden_size": 1024, "layers": 24, "sequence_length": 4096, "heads": 8, "key_dim": 64, "value_dim": 128, "experts": 16, "read_topk": 1, "chunk_size": 64},
-            "training_contract": {"global_batch_tokens": 131072, "gradient_accumulation_steps": 4, "micro_batch_size_per_rank": 1, "optimizer": "AdamW(fused=True)", "lr": 3e-4, "betas": [0.9, 0.95], "weight_decay": 0.1, "seed": 3407},
+            "training_contract": {"global_batch_tokens": 131072, "gradient_accumulation_steps": 4, "micro_batch_size_per_rank": 1, "optimizer": "AdamW(fused=True)", "lr": 3e-4, "betas": [0.9, 0.95], "weight_decay": 0.1, "seed": 3407, "write_gate_mode": args.write_gate_mode},
             "data": data_meta,
             "optimizer_steps": args.optimizer_steps,
             "effective_tokens": args.optimizer_steps * 131072,

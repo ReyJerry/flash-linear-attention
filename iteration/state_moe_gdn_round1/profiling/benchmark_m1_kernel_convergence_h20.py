@@ -172,7 +172,7 @@ def time_operator(
 
 
 class M1Block(nn.Module):
-    def __init__(self, hidden_size: int, intermediate_size: int) -> None:
+    def __init__(self, hidden_size: int, intermediate_size: int, write_gate_mode: str = "selected_sigmoid") -> None:
         super().__init__()
         self.attn_norm = nn.RMSNorm(hidden_size, eps=1e-5)
         self.attn = StateMoEMoM(
@@ -187,6 +187,7 @@ class M1Block(nn.Module):
             chunk_size=64,
             route_mode="m1_strict",
             use_selected_write_gate=True,
+            write_gate_mode=write_gate_mode,
         )
         self.mlp_norm = nn.RMSNorm(hidden_size, eps=1e-5)
         self.mlp = GatedMLP(
@@ -203,10 +204,10 @@ class M1Block(nn.Module):
 
 
 class M1Backbone(nn.Module):
-    def __init__(self) -> None:
+    def __init__(self, write_gate_mode: str = "selected_sigmoid") -> None:
         super().__init__()
         self.embed_tokens = nn.Embedding(32000, 1024)
-        self.layers = nn.ModuleList([M1Block(1024, 2816) for _ in range(24)])
+        self.layers = nn.ModuleList([M1Block(1024, 2816, write_gate_mode) for _ in range(24)])
         self.final_norm = nn.RMSNorm(1024, eps=1e-5)
         self.lm_head = nn.Linear(1024, 32000, bias=False)
 

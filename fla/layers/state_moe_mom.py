@@ -42,6 +42,7 @@ class StateMoEMoM(nn.Module):
         chunk_size: int = 64,
         include_write_in_read: bool = True,
         use_selected_write_gate: bool = True,
+        write_gate_mode: str = 'selected_sigmoid',
         route_mode: str = 'm2',
     ) -> None:
         super().__init__()
@@ -53,6 +54,8 @@ class StateMoEMoM(nn.Module):
             raise ValueError("route_mode must be 'm1_strict' or 'm2'.")
         if route_mode == 'm1_strict' and read_topk != 1:
             raise ValueError('m1_strict requires read_topk=1.')
+        if write_gate_mode not in ('selected_sigmoid', 'softmax_top1'):
+            raise ValueError("write_gate_mode must be 'selected_sigmoid' or 'softmax_top1'.")
         self.hidden_size = hidden_size
         self.head_dim = head_dim
         self.num_heads = num_heads
@@ -67,6 +70,7 @@ class StateMoEMoM(nn.Module):
         self.chunk_size = chunk_size
         self.include_write_in_read = include_write_in_read
         self.use_selected_write_gate = use_selected_write_gate
+        self.write_gate_mode = write_gate_mode
         self.route_mode = route_mode
 
         self.q_proj = nn.Linear(hidden_size, self.key_dim, bias=False)
@@ -168,7 +172,13 @@ class StateMoEMoM(nn.Module):
         router_logits = self.router(hidden_states).float()
         write_idx = router_logits.argmax(dim=-1)
         write_score = router_logits.gather(-1, write_idx.unsqueeze(-1)).squeeze(-1)
-        write_gate = torch.sigmoid(write_score)
+        if self.write_gate_mode == 'selected_sigmoid':
+            write_gate = torch.sigmoid(write_score)
+        else:
+            probabilities = torch.softmax(router_logits, dim=-1)
+            selected_probability = probabilities.gather(-1, write_idx.unsqueeze(-1)).squeeze(-1)
+            scaled_probability = selected_probability * self.num_experts
+            write_gate = scaled_probability / (1.0 + scaled_probability)
         if self.route_mode == 'm1_strict':
             read_idx = write_idx.unsqueeze(-1)
             read_weight = torch.ones(

@@ -11,6 +11,12 @@ This protocol is the shared contract for G, M, S, B, and D screening runs.
 - State MoE default `E=16`, `dk=64`, `dv=128`, Write Top-1, Read Top-2, head-shared routing.
 - Ordinary GDN controls use `dk=128` and an additional `dk=64` operator control.
 
+## CPU reference scope
+
+- CPU implementations may use an independent FP32 reference path for mathematical checks, metadata parity, causal tests, and small gradient comparisons.
+- CPU timings and CPU execution choices do not enter candidate throughput ratios or GPU acceptance decisions.
+- GPU comparisons must use the same H20 topology, BF16 I/O, FP32 accumulation contract, model shape, context length, global batch, optimizer, warmup separation, and steady-state sampling protocol.
+
 ## Token schedule
 
 - Global batch tokens 131,072.

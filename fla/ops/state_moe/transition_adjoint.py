@@ -814,12 +814,17 @@ def compact_transition_adjoint_from_readout(
 
         if scale is None:
             scale = q.shape[-1] ** -0.5
-        readout_vjp = sparse_readout_vjp if readout_query_tile is None else owner_major_sparse_readout_vjp_query_tiles
-        readout_grads = readout_vjp(
-            grad_output, q, event_k, event_v_new, event_g_cumsum, chunk_states,
-            initial_state, read_weight, write_plan, read_plan, float(scale),
-            **({"query_tile": readout_query_tile} if readout_query_tile is not None else {}),
-        )
+        if readout_query_tile is None:
+            readout_grads = sparse_readout_vjp(
+                grad_output, q, event_k, event_v_new, event_g_cumsum, chunk_states,
+                initial_state, read_weight, write_plan, read_plan, float(scale),
+            )
+        else:
+            readout_grads = owner_major_sparse_readout_vjp_query_tiles(
+                grad_output, q, event_k, event_v_new, event_g_cumsum, chunk_states,
+                initial_state, read_weight, write_plan, read_plan, float(scale),
+                query_tile=readout_query_tile,
+            )
         d_event_k, d_event_v_new, d_event_g, d_chunk, d_initial = readout_grads[1:6]
     result = compact_transition_adjoint(
         raw_event_k,

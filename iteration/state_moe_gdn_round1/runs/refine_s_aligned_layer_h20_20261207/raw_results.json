@@ -1,0 +1,42 @@
+{
+  "run_id": "refine_s_aligned_layer_h20_20261207_32c8a63c",
+  "status": "PASSED_S_ALIGNED_LAYER_PRODUCTION_BWD_H20",
+  "variant": "S aligned static write-only layer production backward",
+  "source_sha": "32c8a63cb32fa6a1621e6aa75a514d75b268e8ca",
+  "device": "NVIDIA H20",
+  "precision": "BF16 normalized Q/K/V with FP32 decay/beta/state accumulation",
+  "shape": {
+    "batch": 1,
+    "length": 4096,
+    "hidden_size": 1024,
+    "heads": 8,
+    "key_dim": 64,
+    "value_dim": 128,
+    "experts": 16,
+    "read_topk": 2,
+    "chunk_size": 64
+  },
+  "timing": {
+    "warmup": 1,
+    "repeats": 2,
+    "p50_seconds": 0.07938018254935741,
+    "p90_seconds": 0.07827441021800041,
+    "tokens_per_second": 51599.780555470104,
+    "samples_seconds": [
+      0.07827441021800041,
+      0.08048595488071442
+    ]
+  },
+  "memory": {
+    "peak_allocated_gib": 13.552930355072021,
+    "peak_reserved_gib": 14.3671875
+  },
+  "finite_gradients": true,
+  "production_backward": true,
+  "reference_backward_fallback": false,
+  "source_file_sha256": {
+    "fla/layers/state_moe_static.py": "d5f9851cf0ce77049f7fdbd43a519e1d974cd142279d8f3fb5b6eaccc37d31fb",
+    "fla/ops/state_moe/static_chunk.py": "b366ab56e2fa6227fa1dbcd0e3a30643bc3a4911a8f92ea340ac288bbc879e78",
+    "iteration/state_moe_gdn_round1/profiling/benchmark_s_static_layer_h20.py": "4f7a097fed512ad0b07a7881256e6104ac96d337a43eef6464fa8ddf655ca5f2"
+  }
+}

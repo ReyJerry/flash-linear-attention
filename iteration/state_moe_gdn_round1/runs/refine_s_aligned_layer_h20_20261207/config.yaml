@@ -1,0 +1,11 @@
+run_id: refine_s_aligned_layer_h20_20261207_32c8a63c
+job_id: refine-s-aligned-layer-h20-20261207-32c8a63c
+source_sha: 32c8a63cb32fa6a1621e6aa75a514d75b268e8ca
+variant: S aligned static write-only layer production backward
+hardware: NVIDIA H20
+dtype: BF16 normalized Q/K/V with FP32 decay/beta/state accumulation
+shape: B1_T4096_H1024_H8_K64_V128_E16_readtopk2_chunk64
+status: PASSED_S_ALIGNED_LAYER_PRODUCTION_BWD_H20
+production_backward: true
+reference_backward_fallback: false
+raw_results: iteration/state_moe_gdn_round1/runs/refine_s_aligned_layer_h20_20261207/raw_results.json

@@ -176,7 +176,7 @@ if triton is not None:
         q_ptr, event_k_ptr, event_v_ptr, event_g_ptr, chunk_state_ptr, initial_ptr,
         task_query_ptr, task_batch_ptr, task_expert_ptr, task_event_ptr,
         task_chunk_ptr, task_local_ptr, task_weight_ptr, out_ptr,
-        task_offset, length, num_experts, heads, key_dim, value_dim, scale,
+        length, num_experts, heads, key_dim, value_dim, scale,
         stride_q_b, stride_q_t, stride_q_h,
         stride_ek_n, stride_ek_h, stride_ev_n, stride_ev_h, stride_eg_n,
         stride_cs_n, stride_cs_h, stride_cs_k,
@@ -184,7 +184,7 @@ if triton is not None:
         stride_o_n, stride_o_h,
         N_TASKS: tl.constexpr, CHUNK: tl.constexpr, BK: tl.constexpr, BV: tl.constexpr,
     ):
-        task = tl.program_id(0) + task_offset
+        task = tl.program_id(0)
         head = tl.program_id(1)
         value_tile = tl.program_id(2)
         v = value_tile * BV + tl.arange(0, BV)
@@ -252,79 +252,6 @@ if triton is not None:
         tl.store(out_ptr + token * heads * value_dim + head * value_dim + v, acc, mask=valid_v)
 
 
-    @triton.jit
-    def _owner_query_tile_kernel(
-        q_ptr, event_k_ptr, event_v_ptr, event_g_ptr, chunk_state_ptr,
-        chunk_offsets_ptr, chunk_lengths_ptr, chunk_stream_ptr,
-        task_query_ptr, task_event_ptr, task_local_ptr, task_weight_ptr,
-        owner_offsets_ptr, edge_output_ptr,
-        length, heads, key_dim, value_dim, scale,
-        stride_q_b, stride_q_t, stride_q_h,
-        stride_ek_n, stride_ek_h, stride_ev_n, stride_ev_h, stride_eg_n,
-        stride_cs_n, stride_cs_h, stride_cs_k,
-        stride_chunk_stream, stride_chunk_offsets, stride_chunk_lengths,
-        stride_task_q, stride_task_event, stride_task_local,
-        stride_task_weight, stride_edge_n, stride_edge_h,
-        MAX_TASKS: tl.constexpr, QUERY_TILE: tl.constexpr, CHUNK: tl.constexpr,
-        BK: tl.constexpr, BV: tl.constexpr,
-    ):
-        """Experimental owner-major query tile forward.
-
-        A program handles one compact write chunk, a query tile, one head and
-        one value tile. K/U and the chunk-entry state are shared across the
-        query rows. The no-write initial-state bucket is intentionally handled
-        by the existing edge kernel.
-        """
-        pid = tl.program_id(0).to(tl.int64)
-        value_tiles = tl.cdiv(value_dim, BV)
-        value_tile = pid % value_tiles
-        pid = pid // value_tiles
-        head = pid % heads
-        pid = pid // heads
-        query_tiles = tl.cdiv(MAX_TASKS, QUERY_TILE)
-        query_tile = pid % query_tiles
-        owner = pid // query_tiles
-
-        owner_start = tl.load(owner_offsets_ptr + owner + 1).to(tl.int64)
-        owner_end = tl.load(owner_offsets_ptr + owner + 2).to(tl.int64)
-        task_ids = owner_start + query_tile * QUERY_TILE + tl.arange(0, QUERY_TILE)
-        valid_rows = task_ids < owner_end
-        task_query = tl.load(task_query_ptr + task_ids * stride_task_q, mask=valid_rows, other=0).to(tl.int64)
-        task_event = tl.load(task_event_ptr + task_ids * stride_task_event, mask=valid_rows, other=0).to(tl.int64)
-        task_local = tl.load(task_local_ptr + task_ids * stride_task_local, mask=valid_rows, other=0).to(tl.int64)
-        task_weight = tl.load(task_weight_ptr + task_ids * stride_task_weight, mask=valid_rows, other=0.0).to(tl.float32)
-
-        batch = task_query // length
-        token = task_query - batch * length
-        k_offsets = tl.arange(0, BK)
-        v_offsets = value_tile * BV + tl.arange(0, BV)
-        valid_k = k_offsets < key_dim
-        valid_v = v_offsets < value_dim
-        q_base = batch[:, None] * stride_q_b + token[:, None] * stride_q_t + head * stride_q_h
-        query = tl.load(q_ptr + q_base + k_offsets[None, :], mask=valid_rows[:, None] & valid_k[None, :], other=0.0).to(tl.float32)
-
-        chunk_start = tl.load(chunk_offsets_ptr + owner * stride_chunk_offsets).to(tl.int64)
-        chunk_length = tl.load(chunk_lengths_ptr + owner * stride_chunk_lengths).to(tl.int64)
-        state_base = owner * stride_cs_n + head * stride_cs_h + k_offsets[:, None] * stride_cs_k + v_offsets[None, :]
-        state = tl.load(chunk_state_ptr + state_base, mask=valid_k[:, None] & valid_v[None, :], other=0.0).to(tl.float32)
-        response = tl.dot(query, state)
-        end_g = tl.load(event_g_ptr + task_event[:, None] * stride_eg_n + head, mask=valid_rows[:, None], other=0.0).to(tl.float32)
-        for position in range(CHUNK):
-            event_valid = position < chunk_length
-            event_id = chunk_start + position
-            safe_event = tl.where(event_valid, event_id, 0)
-            key = tl.load(event_k_ptr + safe_event * stride_ek_n + head * stride_ek_h + k_offsets, mask=event_valid & valid_k, other=0.0).to(tl.float32)
-            value = tl.load(event_v_ptr + safe_event * stride_ev_n + head * stride_ev_h + v_offsets, mask=event_valid & valid_v, other=0.0).to(tl.float32)
-            gate = tl.load(event_g_ptr + safe_event * stride_eg_n + head, mask=event_valid, other=0.0).to(tl.float32)
-            qk = tl.sum(query * key[None, :], axis=1)
-            causal = valid_rows & (position <= task_local)
-            response += (qk * tl.exp2(end_g - gate))[:, None] * value[None, :] * causal[:, None]
-
-        output = response * task_weight[:, None] * scale
-        output_base = task_ids[:, None] * stride_edge_n + head * stride_edge_h + v_offsets[None, :]
-        tl.store(edge_output_ptr + output_base, output, mask=valid_rows[:, None] & valid_v[None, :])
-
-
 def _triton_forward(
     q: torch.Tensor,
     event_k: torch.Tensor,
@@ -351,7 +278,7 @@ def _triton_forward(
             read_plan.task_query_ids, read_plan.task_query_batch, read_plan.task_experts,
             read_plan.task_event_ids, read_plan.task_owner_chunk, read_plan.task_owner_local_rank,
             read_weight.reshape(-1).index_select(0, read_plan.task_edge_ids.to(torch.long)), edge_output,
-            0, read_plan.length, write_plan.num_experts, heads, key_dim, value_dim, float(scale),
+            read_plan.length, write_plan.num_experts, heads, key_dim, value_dim, float(scale),
             q.stride(0), q.stride(1), q.stride(2),
             event_k.stride(0), event_k.stride(1), event_v_new.stride(0), event_v_new.stride(1), event_g_cumsum.stride(0),
             chunk_states.stride(0), chunk_states.stride(1), chunk_states.stride(2),
@@ -365,72 +292,6 @@ def _triton_forward(
         edge_output, read_plan.edge_inverse.reshape(-1), output_flat,
         read_plan.batch * read_plan.length, heads, value_dim, KR=read_plan.topk, BV=64,
         num_warps=4, num_stages=2,
-    )
-    return output_flat.reshape(read_plan.batch, read_plan.length, heads, value_dim).to(q.dtype)
-
-
-def owner_major_sparse_readout_query_tiles(
-    q: torch.Tensor,
-    event_k: torch.Tensor,
-    event_v_new: torch.Tensor,
-    event_g_cumsum: torch.Tensor,
-    chunk_states: torch.Tensor,
-    initial_state: torch.Tensor,
-    read_weight: torch.Tensor,
-    write_plan: WritePlan,
-    read_plan: ReadPlan,
-    scale: float | None = None,
-    query_tile: int = 16,
-) -> torch.Tensor:
-    """Experimental owner-major query-tile forward for S profiling.
-
-    Write owners with actual compact chunks use one program per owner/query
-    tile/head/value tile. The initial-state bucket uses the existing edge
-    kernel. This entry is forward-only until its owner backward has an
-    independent gate.
-    """
-    if triton is None or not q.is_cuda:
-        raise RuntimeError("owner-major query tiles require CUDA and Triton")
-    if query_tile not in (8, 16, 32):
-        raise ValueError("query_tile must be 8, 16, or 32")
-    event_k = _compact_view(event_k, "event_k").contiguous()
-    event_v_new = _compact_view(event_v_new, "event_v_new").contiguous()
-    event_g_cumsum = _compact_view(event_g_cumsum, "event_g_cumsum").contiguous().float()
-    chunk_states = _compact_view(chunk_states, "chunk_states").contiguous()
-    initial_state = initial_state.contiguous()
-    heads, key_dim, value_dim = q.shape[2], q.shape[3], event_v_new.shape[-1]
-    edge_output = torch.empty(read_plan.num_tasks, heads, value_dim, device=q.device, dtype=torch.float32)
-    initial_tasks = int(read_plan.owner_offsets[1].item()) if read_plan.owner_offsets.numel() > 1 else 0
-    if initial_tasks:
-        _owner_readout_kernel[(initial_tasks, heads, triton.cdiv(value_dim, 64))](
-            q, event_k, event_v_new, event_g_cumsum, chunk_states, initial_state,
-            read_plan.task_query_ids, read_plan.task_query_batch, read_plan.task_experts,
-            read_plan.task_event_ids, read_plan.task_owner_chunk, read_plan.task_owner_local_rank,
-            read_weight.reshape(-1).index_select(0, read_plan.task_edge_ids.to(torch.long)), edge_output,
-            0, read_plan.length, write_plan.num_experts, heads, key_dim, value_dim, float(scale or key_dim ** -0.5),
-            q.stride(0), q.stride(1), q.stride(2), event_k.stride(0), event_k.stride(1), event_v_new.stride(0), event_v_new.stride(1), event_g_cumsum.stride(0),
-            chunk_states.stride(0), chunk_states.stride(1), chunk_states.stride(2), initial_state.stride(0), initial_state.stride(1), initial_state.stride(2), initial_state.stride(3), edge_output.stride(0), edge_output.stride(1),
-            N_TASKS=initial_tasks, CHUNK=write_plan.chunk_size, BK=key_dim, BV=64, num_warps=4, num_stages=2,
-        )
-    owner_counts = read_plan.owner_offsets[2:] - read_plan.owner_offsets[1:-1]
-    max_tasks = int(owner_counts.max().item()) if owner_counts.numel() else 0
-    if max_tasks:
-        tile_count = triton.cdiv(max_tasks, query_tile)
-        _owner_query_tile_kernel[(write_plan.num_chunks * tile_count, heads, triton.cdiv(value_dim, 64))](
-            q, event_k, event_v_new, event_g_cumsum, chunk_states,
-            write_plan.chunk_offsets, write_plan.chunk_lengths, write_plan.chunk_stream,
-            read_plan.task_query_ids, read_plan.task_event_ids, read_plan.task_owner_local_rank,
-            read_weight.reshape(-1).index_select(0, read_plan.task_edge_ids.to(torch.long)), read_plan.owner_offsets, edge_output,
-            read_plan.length, heads, key_dim, value_dim, float(scale or key_dim ** -0.5),
-            q.stride(0), q.stride(1), q.stride(2), event_k.stride(0), event_k.stride(1), event_v_new.stride(0), event_v_new.stride(1), event_g_cumsum.stride(0),
-            chunk_states.stride(0), chunk_states.stride(1), chunk_states.stride(2), write_plan.chunk_stream.stride(0), write_plan.chunk_offsets.stride(0), write_plan.chunk_lengths.stride(0),
-            read_plan.task_query_ids.stride(0), read_plan.task_event_ids.stride(0), read_plan.task_owner_local_rank.stride(0), read_weight.reshape(-1).index_select(0, read_plan.task_edge_ids.to(torch.long)).stride(0), edge_output.stride(0), edge_output.stride(1),
-            MAX_TASKS=max_tasks, QUERY_TILE=query_tile, CHUNK=write_plan.chunk_size, BK=key_dim, BV=64, num_warps=4, num_stages=2,
-        )
-    output_flat = torch.empty(read_plan.batch * read_plan.length, heads, value_dim, device=q.device, dtype=torch.float32)
-    _reduce_readout_kernel[(read_plan.batch * read_plan.length, heads, triton.cdiv(value_dim, 64))](
-        edge_output, read_plan.edge_inverse.reshape(-1), output_flat,
-        read_plan.batch * read_plan.length, heads, value_dim, KR=read_plan.topk, BV=64, num_warps=4, num_stages=2,
     )
     return output_flat.reshape(read_plan.batch, read_plan.length, heads, value_dim).to(q.dtype)
 
@@ -831,4 +692,4 @@ def owner_major_sparse_readout(
     )
 
 
-__all__ = ["owner_major_sparse_readout", "owner_major_sparse_readout_query_tiles", "sparse_readout_vjp", "selected_state_vjp"]
+__all__ = ["owner_major_sparse_readout", "sparse_readout_vjp", "selected_state_vjp"]

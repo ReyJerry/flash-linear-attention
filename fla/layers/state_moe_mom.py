@@ -44,6 +44,10 @@ class StateMoEMoM(nn.Module):
         use_selected_write_gate: bool = True,
         write_gate_mode: str = 'selected_sigmoid',
         router_noise_std: float = 0.0,
+        router_bias_enabled: bool = False,
+        router_bias_step: float = 0.05,
+        router_bias_momentum: float = 0.9,
+        router_bias_max: float = 2.0,
         route_mode: str = 'm2',
     ) -> None:
         super().__init__()
@@ -59,6 +63,8 @@ class StateMoEMoM(nn.Module):
             raise ValueError("write_gate_mode must be 'selected_sigmoid' or 'softmax_top1'.")
         if router_noise_std < 0:
             raise ValueError('router_noise_std must be non-negative.')
+        if router_bias_step < 0 or not 0 <= router_bias_momentum < 1 or router_bias_max <= 0:
+            raise ValueError('router bias parameters must be non-negative with momentum in [0, 1).')
         self.hidden_size = hidden_size
         self.head_dim = head_dim
         self.num_heads = num_heads
@@ -75,12 +81,17 @@ class StateMoEMoM(nn.Module):
         self.use_selected_write_gate = use_selected_write_gate
         self.write_gate_mode = write_gate_mode
         self.router_noise_std = float(router_noise_std)
+        self.router_bias_enabled = bool(router_bias_enabled)
+        self.router_bias_step = float(router_bias_step)
+        self.router_bias_momentum = float(router_bias_momentum)
+        self.router_bias_max = float(router_bias_max)
         self.route_mode = route_mode
 
         self.q_proj = nn.Linear(hidden_size, self.key_dim, bias=False)
         self.k_proj = nn.Linear(hidden_size, self.key_dim, bias=False)
         self.v_proj = nn.Linear(hidden_size, self.value_dim, bias=False)
         self.router = nn.Linear(hidden_size, num_experts, bias=False)
+        self.register_buffer('router_bias', torch.zeros(num_experts), persistent=True)
         self.a_proj = nn.Linear(hidden_size, num_heads, bias=False)
         self.b_proj = nn.Linear(hidden_size, num_heads, bias=False)
 
@@ -174,9 +185,20 @@ class StateMoEMoM(nn.Module):
     def _route_metadata(self, hidden_states: torch.Tensor) -> dict[str, torch.Tensor]:
         """Build the exact M2 route and state-update metadata for a sequence."""
         router_logits = self.router(hidden_states).float()
+        if self.router_bias_enabled:
+            router_logits = router_logits + self.router_bias.to(device=router_logits.device)
         if self.training and self.router_noise_std > 0:
             router_logits = router_logits + torch.randn_like(router_logits) * self.router_noise_std
         write_idx = router_logits.argmax(dim=-1)
+        if self.router_bias_enabled and self.training and torch.is_grad_enabled():
+            with torch.no_grad():
+                counts = torch.bincount(write_idx.detach().reshape(-1), minlength=self.num_experts).float()
+                if torch.distributed.is_available() and torch.distributed.is_initialized():
+                    torch.distributed.all_reduce(counts, op=torch.distributed.ReduceOp.SUM)
+                target = counts.mean()
+                correction = (target - counts) / target.clamp_min(1.0)
+                self.router_bias.mul_(self.router_bias_momentum).add_(self.router_bias_step * correction)
+                self.router_bias.clamp_(-self.router_bias_max, self.router_bias_max)
         write_score = router_logits.gather(-1, write_idx.unsqueeze(-1)).squeeze(-1)
         if self.write_gate_mode == 'selected_sigmoid':
             write_gate = torch.sigmoid(write_score)

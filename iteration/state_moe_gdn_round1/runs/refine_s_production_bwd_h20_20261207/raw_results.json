@@ -1,0 +1,48 @@
+{
+  "run_id": "refine_s_production_bwd_h20_20261207_5515479e",
+  "status": "PASSED_S_PRODUCTION_BACKWARD_H20",
+  "variant": "S static write-only production Triton WY/UT plus sparse-readout backward",
+  "source_sha": "5515479ee3b9d47cc5277957ff174c4e8d9e5f8c",
+  "device": "NVIDIA H20",
+  "precision": "BF16 normalized Q/K/V with FP32 decay/beta/state accumulation",
+  "shape": {
+    "batch": 1,
+    "length": 512,
+    "heads": 8,
+    "key_dim": 64,
+    "value_dim": 128,
+    "experts": 16,
+    "read_topk": 2,
+    "chunk_size": 64
+  },
+  "timing": {
+    "warmup": 1,
+    "repeats": 3,
+    "p50_seconds": 0.013605214655399323,
+    "p90_seconds": 0.013605214655399323,
+    "tokens_per_second": 37632.62932399301,
+    "samples_seconds": [
+      0.014598239213228226,
+      0.013550709933042526,
+      0.013605214655399323
+    ]
+  },
+  "memory": {
+    "peak_allocated_gib": 1.6657295227050781,
+    "peak_reserved_gib": 1.71484375
+  },
+  "gradients_finite": true,
+  "reference_observation": {
+    "output_max_abs": 0.0001220703125,
+    "output_rms": 1.4750424270459916e-05,
+    "final_state_max_abs": 0.001953125,
+    "final_state_rms": 0.0002072578645311296
+  },
+  "production_backward": true,
+  "reference_backward_fallback": false,
+  "source_file_sha256": {
+    "fla/ops/state_moe/static_chunk.py": "b366ab56e2fa6227fa1dbcd0e3a30643bc3a4911a8f92ea340ac288bbc879e78",
+    "fla/ops/state_moe/sparse_readout.py": "27df554fe71fbba6054613bc9a4e9209498df49316792c208abb98f704ac1ff9",
+    "iteration/state_moe_gdn_round1/profiling/benchmark_s_static_production_backward_h20.py": "4222e162a7b80b3da46a8d23bb0dc3489c4c44c4ebc830ede7f420ef10196711"
+  }
+}

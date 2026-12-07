@@ -1,0 +1,11 @@
+run_id: refine_s_production_bwd_h20_20261207_5515479e
+job_id: refine-s-production-bwd-h20-20261207-5515479e
+source_sha: 5515479ee3b9d47cc5277957ff174c4e8d9e5f8c
+variant: S static write-only production Triton WY/UT plus sparse-readout backward
+hardware: NVIDIA H20
+dtype: BF16 normalized Q/K/V with FP32 decay/beta/state accumulation
+shape: B1_T512_H8_K64_V128_E16_readtopk2_chunk64
+status: PASSED_S_PRODUCTION_BACKWARD_H20
+production_backward: true
+reference_backward_fallback: false
+raw_results: iteration/state_moe_gdn_round1/runs/refine_s_production_bwd_h20_20261207/raw_results.json

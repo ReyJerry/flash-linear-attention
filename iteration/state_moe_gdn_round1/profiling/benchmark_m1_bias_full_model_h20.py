@@ -60,6 +60,7 @@ def main() -> None:
         router_bias_step=0.05,
         router_bias_momentum=0.9,
         router_bias_max=2.0,
+            router_bias_update_interval=4,
     ).to(device=device, dtype=torch.bfloat16).train()
     profile = _profile_ddp_training(
         model,
@@ -82,7 +83,7 @@ def main() -> None:
             "source_sha": args.source_sha,
             "hardware": {"device": torch.cuda.get_device_name(device), "world_size": world_size, "backend": "nccl"},
             "shape": {"hidden_size": 1024, "layers": 24, "sequence_length": 4096, "heads": 8, "key_dim": 64, "value_dim": 128, "experts": 16, "write_topk": 1, "read_topk": 1, "chunk_size": 64, "dtype": "BF16 with FP32 accumulation"},
-            "training_contract": {"global_batch_tokens": 131072, "gradient_accumulation_steps": 4, "micro_batch_size_per_rank": 1, "optimizer": "AdamW(fused=True)", "router_gate": "softmax_top1", "router_bias_enabled": True, "router_bias_step": 0.05, "router_bias_momentum": 0.9, "router_bias_max": 2.0},
+            "training_contract": {"global_batch_tokens": 131072, "gradient_accumulation_steps": 4, "micro_batch_size_per_rank": 1, "optimizer": "AdamW(fused=True)", "router_gate": "softmax_top1", "router_bias_enabled": True, "router_bias_step": 0.05, "router_bias_momentum": 0.9, "router_bias_max": 2.0, "router_bias_update_interval": 4},
             "baseline": {"name": "G64 warmed 8xH20", "global_tokens_per_second": 258801.68, "p50_seconds": 0.506457},
             "data": data_meta,
             "profile": profile,

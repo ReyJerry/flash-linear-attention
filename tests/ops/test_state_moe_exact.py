@@ -15,6 +15,7 @@ from fla.ops.state_moe.exact import (
     _build_chunk_write_layout,
     _build_chunk_write_layout_reference,
     _build_compact_transition_adjoint_bridge,
+    _run_transition_first_chunk_triton,
     _sparse_readout_partial_backward,
     build_exact_shared_plans,
     exact_projected_state_routing,
@@ -164,6 +165,70 @@ def test_compact_write_layout_handles_strided_batch_chunks():
     reference = _build_chunk_write_layout_reference(chunk_view, experts=4)
     for candidate_tensor, reference_tensor in zip(candidate, reference):
         assert torch.equal(candidate_tensor, reference_tensor)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='Triton readout requires CUDA')
+def test_triton_tiled_selected_readout_matches_buffered_readout():
+    torch.manual_seed(20261207)
+    batch, length, heads, key_dim, value_dim, experts, index_dim, read_topk = (
+        1, 65, 2, 64, 128, 3, 4, 2
+    )
+    device = torch.device('cuda')
+    q = torch.randn(batch, length, heads, key_dim, device=device)
+    k = torch.randn_like(q)
+    v = torch.randn(batch, length, heads, value_dim, device=device)
+    log_decay = torch.full((batch, length, heads), -0.05, device=device)
+    beta = torch.full((batch, length, heads), 0.2, device=device)
+    write_expert = torch.tensor(
+        [[0, 1, 0, 2, 1, 2, 0] * 9 + [1, 2]], device=device, dtype=torch.int32
+    )[:, :length]
+    write_gate = torch.sigmoid(torch.randn(batch, length, device=device))
+    address = torch.randn(experts, key_dim, device=device)
+    index_proj = torch.randn(key_dim, index_dim, device=device)
+    gamma = torch.full((heads,), 0.1, device=device)
+    state = torch.zeros(batch, heads, experts, key_dim, value_dim, device=device)
+
+    fused = _run_transition_first_chunk_triton(
+        state,
+        q,
+        k,
+        v,
+        log_decay,
+        beta,
+        write_expert,
+        write_gate,
+        address,
+        index_proj,
+        gamma,
+        key_dim**-0.5,
+        index_dim,
+        read_topk,
+        1e-7,
+        False,
+        return_selected_state=False,
+    )
+    buffered = _run_transition_first_chunk_triton(
+        state,
+        q,
+        k,
+        v,
+        log_decay,
+        beta,
+        write_expert,
+        write_gate,
+        address,
+        index_proj,
+        gamma,
+        key_dim**-0.5,
+        index_dim,
+        read_topk,
+        1e-7,
+        False,
+        return_selected_state=True,
+    )
+
+    torch.testing.assert_close(fused[0], buffered[0], rtol=3e-4, atol=3e-4)
+    torch.testing.assert_close(fused[1], buffered[1], rtol=0.0, atol=0.0)
 
 
 def test_exact_matches_reference_and_is_chunk_invariant():

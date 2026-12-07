@@ -303,6 +303,136 @@ if triton is not None:
         tl.store(selected_state_ptr + output_offsets, state, mask=key_mask[:, None] & value_mask[None, :])
 
 
+    @triton.jit
+    def _selected_readout_kernel(
+        state_boundary_ptr,
+        chunk_states_ptr,
+        output_ptr,
+        event_k_ptr,
+        event_v_ptr,
+        event_log_decay_ptr,
+        event_beta_ptr,
+        event_gate_ptr,
+        event_mask_ptr,
+        q_ptr,
+        selected_expert_ptr,
+        selected_rank_ptr,
+        selected_has_write_ptr,
+        selected_weight_ptr,
+        experts,
+        heads,
+        length,
+        max_chunks_per_stream,
+        scale,
+        key_dim: tl.constexpr,
+        value_dim: tl.constexpr,
+        CHUNK_SIZE: tl.constexpr,
+        value_blocks: tl.constexpr,
+        BLOCK_K: tl.constexpr,
+        BLOCK_V: tl.constexpr,
+        READ_TOPK: tl.constexpr,
+    ):
+        """Read selected states and accumulate the output without a state buffer.
+
+        A program owns one ``(batch, token, head, value tile)``.  It replays
+        each selected expert only through the selected causal chunk, performs
+        the FP32 query-state contraction in registers, and accumulates the
+        read-weighted value tile.  This is algebraically the composition of
+        ``_selected_state_kernel`` and the following ``einsum`` but avoids
+        writing ``[B, T, read_topk, H, K, V]`` to global memory.
+        """
+
+        pid = tl.program_id(0).to(tl.int64)
+        value_block = pid % value_blocks
+        pid = pid // value_blocks
+        head = pid % heads
+        pid = pid // heads
+        token = pid % length
+        batch_id = pid // length
+
+        key_offsets = tl.arange(0, BLOCK_K)
+        value_offsets = value_block * BLOCK_V + tl.arange(0, BLOCK_V)
+        key_mask = key_offsets < key_dim
+        value_mask = value_offsets < value_dim
+
+        q_base = ((batch_id * length + token) * heads + head) * key_dim
+        query = tl.load(
+            q_ptr + q_base + key_offsets,
+            mask=key_mask,
+            other=0.0,
+        ).to(tl.float32) * scale
+        output = tl.zeros((BLOCK_V,), dtype=tl.float32)
+
+        for read_slot in range(READ_TOPK):
+            route_offset = (batch_id * length + token) * READ_TOPK + read_slot
+            expert = tl.load(selected_expert_ptr + route_offset).to(tl.int64)
+            target_rank = tl.load(selected_rank_ptr + route_offset).to(tl.int32)
+            has_write = tl.load(selected_has_write_ptr + route_offset).to(tl.int1)
+
+            state_base = (((batch_id * experts + expert) * heads + head) * key_dim * value_dim)
+            state_offsets = state_base + key_offsets[:, None] * value_dim + value_offsets[None, :]
+            initial_state = tl.load(
+                state_boundary_ptr + state_offsets,
+                mask=key_mask[:, None] & value_mask[None, :],
+                other=0.0,
+            ).to(tl.float32)
+
+            safe_target_rank = tl.maximum(target_rank, 0)
+            target_chunk = safe_target_rank // CHUNK_SIZE
+            chunk_state_base = (
+                ((((batch_id * experts + expert) * max_chunks_per_stream + target_chunk) * heads + head)
+                 * key_dim * value_dim)
+            )
+            chunk_state_offsets = chunk_state_base + key_offsets[:, None] * value_dim + value_offsets[None, :]
+            written_state = tl.load(
+                chunk_states_ptr + chunk_state_offsets,
+                mask=key_mask[:, None] & value_mask[None, :],
+                other=0.0,
+            ).to(tl.float32)
+            state = tl.where(has_write, written_state, initial_state)
+
+            target_local = safe_target_rank - target_chunk * CHUNK_SIZE
+            stream_base = (batch_id * experts + expert) * length
+            for event in range(CHUNK_SIZE):
+                compact_event = target_chunk * CHUNK_SIZE + event
+                event_valid = compact_event < length
+                safe_compact_event = tl.minimum(compact_event, length - 1)
+                event_base = ((stream_base + safe_compact_event) * heads + head)
+                event_active = tl.load(
+                    event_mask_ptr + (batch_id * experts + expert) * length + safe_compact_event
+                )
+                active = event_valid & event_active & has_write & (event <= target_local)
+                k = tl.load(
+                    event_k_ptr + event_base * key_dim + key_offsets,
+                    mask=key_mask,
+                    other=0.0,
+                ).to(tl.float32)
+                v = tl.load(
+                    event_v_ptr + event_base * value_dim + value_offsets,
+                    mask=value_mask,
+                    other=0.0,
+                ).to(tl.float32)
+                log_decay = tl.load(event_log_decay_ptr + event_base).to(tl.float32)
+                beta = tl.load(event_beta_ptr + event_base).to(tl.float32)
+                gate = tl.load(
+                    event_gate_ptr + (batch_id * experts + expert) * length + safe_compact_event
+                ).to(tl.float32)
+                decay = tl.where(active, tl.exp(log_decay), 1.0)
+                beta_eff = tl.where(active, beta * gate, 0.0)
+                state = state * decay
+                correction = tl.sum(k[:, None] * state, axis=0)
+                update = beta_eff * (v - correction)
+                state = state + k[:, None] * update[None, :]
+
+            read_value = tl.sum(query[:, None] * state, axis=0)
+            weight = tl.load(selected_weight_ptr + route_offset).to(tl.float32)
+            output += weight * read_value
+
+        output_base = (((batch_id * length + token) * heads + head) * value_dim)
+        output_offsets = output_base + value_offsets
+        tl.store(output_ptr + output_offsets, output, mask=value_mask)
+
+
 @dataclass(frozen=True)
 class ExactRouteMetadata:
     """Compact routing metadata for one exact projected-state pass.
@@ -892,7 +1022,10 @@ def _run_transition_first_chunk(
     projected_state = torch.where(has_write[..., None, None, None], projected_state, boundary_z)
     projected_state = projected_state.permute(0, 2, 3, 1, 4, 5).contiguous()
 
-    q_float = q.float()
+    # The fused readout indexes q as a compact [B, T, H, K] tensor.  Exact
+    # routing normally supplies a time slice, whose batch stride still refers
+    # to the full sequence, so make this boundary explicit once per chunk.
+    q_float = q.float().contiguous()
     index_proj_float = index_proj.float()
     gamma_float = _gamma_for_heads(gamma.float(), heads)
     projected_query = torch.einsum('bthk,kr->bthr', q_float, index_proj_float[:, :index_dim])
@@ -1136,41 +1269,78 @@ def _run_transition_first_chunk_triton(
         )
     selected_rank_for_kernel = selected_rank.to(torch.int32).contiguous()
     selected_expert_for_kernel = selected.to(torch.int32).contiguous()
-    selected_state = torch.empty(
-        (batch, length, read_topk, heads, key_dim, value_dim),
-        device=q.device,
-        dtype=torch.float32,
-    )
-    _selected_state_kernel[(batch * length * read_topk * heads * value_blocks,)](
-        state_boundary,
-        chunk_states,
-        selected_state,
-        event_k,
-        event_v,
-        event_decay,
-        event_beta,
-        event_gate,
-        event_mask,
-        selected_expert_for_kernel,
-        selected_rank_for_kernel,
-        selected_has_write.contiguous(),
-        batch,
-        experts,
-        heads,
-        length,
-        read_topk,
-        max_chunks_per_stream,
-        key_dim=key_dim,
-        value_dim=value_dim,
-        CHUNK_SIZE=64,
-        value_blocks=value_blocks,
-        BLOCK_K=64,
-        BLOCK_V=value_block,
-        num_warps=4,
-        num_stages=2,
-    )
-    read_value = torch.einsum('bthk,btrhkv->bthrv', q_float * scale, selected_state)
-    output = (read_value * selected_weights[:, :, None, :, None]).sum(dim=3)
+    if return_selected_state:
+        selected_state = torch.empty(
+            (batch, length, read_topk, heads, key_dim, value_dim),
+            device=q.device,
+            dtype=torch.float32,
+        )
+        _selected_state_kernel[(batch * length * read_topk * heads * value_blocks,)](
+            state_boundary,
+            chunk_states,
+            selected_state,
+            event_k,
+            event_v,
+            event_decay,
+            event_beta,
+            event_gate,
+            event_mask,
+            selected_expert_for_kernel,
+            selected_rank_for_kernel,
+            selected_has_write.contiguous(),
+            batch,
+            experts,
+            heads,
+            length,
+            read_topk,
+            max_chunks_per_stream,
+            key_dim=key_dim,
+            value_dim=value_dim,
+            CHUNK_SIZE=64,
+            value_blocks=value_blocks,
+            BLOCK_K=64,
+            BLOCK_V=value_block,
+            num_warps=4,
+            num_stages=2,
+        )
+        read_value = torch.einsum('bthk,btrhkv->bthrv', q_float * scale, selected_state)
+        output = (read_value * selected_weights[:, :, None, :, None]).sum(dim=3)
+    else:
+        output = torch.empty(
+            (batch, length, heads, value_dim),
+            device=q.device,
+            dtype=torch.float32,
+        )
+        _selected_readout_kernel[(batch * length * heads * value_blocks,)](
+            state_boundary,
+            chunk_states,
+            output,
+            event_k,
+            event_v,
+            event_decay,
+            event_beta,
+            event_gate,
+            event_mask,
+            q_float,
+            selected_expert_for_kernel,
+            selected_rank_for_kernel,
+            selected_has_write.contiguous(),
+            selected_weights.contiguous(),
+            experts,
+            heads,
+            length,
+            max_chunks_per_stream,
+            scale,
+            key_dim=key_dim,
+            value_dim=value_dim,
+            CHUNK_SIZE=64,
+            value_blocks=value_blocks,
+            BLOCK_K=64,
+            BLOCK_V=value_block,
+            READ_TOPK=read_topk,
+            num_warps=4,
+            num_stages=2,
+        )
     final_state = state_after.permute(0, 2, 1, 3, 4).contiguous()
     result: tuple[torch.Tensor, ...]
     if return_metadata:
@@ -1620,11 +1790,12 @@ def _exact_shared_transition_backward(
 class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
     """Use Triton for forward and explicit sparse-readout partial backward.
 
-    The partial backward recomputes only the bounded selected state buffer and
-    continuous read weights.  It uses the official GDN WY/UT backward for an
-    optional final-state adjoint and explicit tensor adjoints for the sparse
-    output.  Write-stream gradients from sparse state reads remain an explicit
-    follow-up composition point.
+    The forward uses the tiled selected-state readout and does not retain a
+    selected-state buffer.  The partial backward recomputes that bounded
+    buffer only when it needs the explicit sparse-state adjoint.  It uses the
+    official GDN WY/UT backward for an optional final-state adjoint and
+    explicit tensor adjoints for the sparse output.  Write-stream gradients
+    from sparse state reads remain an explicit follow-up composition point.
     """
 
     @staticmethod
@@ -1682,7 +1853,7 @@ class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
                 tie_break_epsilon,
                 True,
                 True,
-                return_selected_state=True,
+                return_selected_state=False,
             )
             output, final_state, selected_expert = result[:3]
         ctx.selected_expert = selected_expert.detach()
@@ -1690,7 +1861,11 @@ class _TritonTransitionFirstChunkFunction(torch.autograd.Function):
         ctx.compact_write_layout = tuple(tensor.detach() for tensor in result[7:10])
         ctx.selected_rank = result[10].detach()
         ctx.selected_has_write = result[11].detach()
-        ctx.selected_state = result[12].detach()
+        # The tiled forward readout writes output directly.  Keep the
+        # selected-state materialization exclusively in backward recompute,
+        # where _exact_shared_transition_backward already has the same causal
+        # selected-ID and rank replay contract.
+        ctx.selected_state = None
         ctx.production_transition = _triton_transition_supported(
             state, q, v.shape[-1], index_dim, q.shape[1]
         )

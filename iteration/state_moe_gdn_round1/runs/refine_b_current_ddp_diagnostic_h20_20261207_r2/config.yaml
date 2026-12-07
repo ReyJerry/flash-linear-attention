@@ -1,0 +1,15 @@
+run_id: refine_b_current_ddp_diagnostic_h20_20261207_r2_bbf3c9ff
+job_id: refine-b-current-ddp-diagnostic-h20-20261207-bbf3c9ff-r2
+source_sha: bbf3c9ff8c7b014e72aef1f8b4cf880a2140e85a
+variant: B current-source DDP reducer safety diagnostic
+hardware: 8x NVIDIA H20
+dtype: BF16 with FP32 accumulation
+shape: H1024_layers24_T4096_H8_K64_V128_E16_index_only_scan
+global_batch_tokens: 131072
+gradient_accumulation_steps: 4
+ddp_find_unused_parameters: true
+ddp_static_graph: false
+formal_training: false
+accepted_throughput_result: false
+status: safety_only_pass_find_unused_parameters
+raw_results: iteration/state_moe_gdn_round1/runs/refine_b_current_ddp_diagnostic_h20_20261207_r2/raw_results.json

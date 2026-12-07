@@ -493,7 +493,7 @@ if triton is not None:
             mask=valid_rows,
         )
         read_grad = scale * tl.sum(response * grad, axis=1)
-        tl.store(dread_ptr + task_edge * stride_dread_n, read_grad, mask=valid_rows)
+        tl.store(dread_ptr + task * stride_dread_n, read_grad, mask=valid_rows)
 
 
 def _triton_forward(
@@ -810,6 +810,7 @@ def owner_major_sparse_readout_vjp_query_tiles(
     dchunk = torch.zeros_like(chunk_states, dtype=torch.float32)
     dinitial = torch.zeros_like(initial_state, dtype=torch.float32)
     dread_flat = torch.zeros(read_plan.batch * read_plan.length * read_plan.topk, device=q.device, dtype=torch.float32)
+    dread_tasks = torch.zeros(read_plan.num_tasks, device=q.device, dtype=torch.float32)
 
     initial_tasks = int(read_plan.owner_offsets[1].item()) if read_plan.owner_offsets.numel() > 1 else 0
     if initial_tasks:
@@ -845,7 +846,7 @@ def owner_major_sparse_readout_vjp_query_tiles(
             q, event_k, event_v_new, event_g_cumsum, chunk_states, grad_output,
             read_plan.task_query_ids, read_plan.task_event_ids, read_plan.task_owner_local_rank,
             read_plan.task_edge_ids, task_weights, read_plan.owner_offsets,
-            dq, devent_k, devent_v, devent_g, dchunk, dread_flat,
+            dq, devent_k, devent_v, devent_g, dchunk, dread_tasks,
             read_plan.length, heads, key_dim, value_dim, float(scale),
             q.stride(0), q.stride(1), q.stride(2),
             event_k.stride(0), event_k.stride(1), event_v_new.stride(0), event_v_new.stride(1), event_g_cumsum.stride(0),
@@ -856,10 +857,11 @@ def owner_major_sparse_readout_vjp_query_tiles(
             dq.stride(0), dq.stride(1), dq.stride(2), dq.stride(3),
             devent_k.stride(0), devent_k.stride(1), devent_k.stride(2),
             devent_v.stride(0), devent_v.stride(1), devent_v.stride(2), devent_g.stride(0),
-            dchunk.stride(0), dchunk.stride(1), dchunk.stride(2), dread_flat.stride(0),
+            dchunk.stride(0), dchunk.stride(1), dchunk.stride(2), dread_tasks.stride(0),
             TILE_COUNT=tile_count, QUERY_TILE=query_tile, CHUNK=write_plan.chunk_size, BK=key_dim, BV=128,
             num_warps=4, num_stages=2,
         )
+        dread_flat.index_add_(0, read_plan.task_edge_ids.to(torch.long), dread_tasks)
 
     return (
         dq.to(dtype_q), devent_k.to(dtype_k), devent_v.to(dtype_v), devent_g.to(dtype_g),

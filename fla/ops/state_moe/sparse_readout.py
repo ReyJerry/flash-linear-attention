@@ -479,6 +479,7 @@ if triton is not None:
         )
         chunk_grad = query[:, :, None] * (d * tl.exp2(end_g)[:, None])[:, None, :]
         chunk_base = owner * stride_dcs_n + head * stride_dcs_h + k_offsets[None, :, None] * stride_dcs_k + v_offsets[None, None, :]
+        chunk_base = tl.broadcast_to(chunk_base, [QUERY_TILE, BK, BV])
         tl.atomic_add(
             dchunk_ptr + chunk_base,
             chunk_grad,

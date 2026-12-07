@@ -1,0 +1,15 @@
+run_id: refine_b_current_dynamic_ddp_h20_20261207_72955480
+job_id: refine-b-current-dynamic-ddp-h20-20261207-72955480
+source_sha: 7295548071ffce736c31ab7cd88c84bc20126ad1
+variant: B current-source dynamic DDP full model profile
+hardware: 8x NVIDIA H20
+dtype: BF16 with FP32 accumulation
+shape: H1024_layers24_T4096_H8_K64_V128_E16_index_only_scan
+global_batch_tokens: 131072
+gradient_accumulation_steps: 4
+ddp_find_unused_parameters: false
+ddp_static_graph: false
+formal_training: true
+accepted_throughput_result: true
+status: passed_dynamic_ddp_profile
+raw_results: iteration/state_moe_gdn_round1/runs/refine_b_current_dynamic_ddp_h20_20261207/raw_results.json

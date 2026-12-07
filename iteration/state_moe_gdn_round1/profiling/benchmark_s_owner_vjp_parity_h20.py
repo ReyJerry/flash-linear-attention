@@ -90,6 +90,8 @@ def main() -> None:
         "shape": {"length": args.length, "heads": heads, "key_dim": key_dim, "value_dim": value_dim, "experts": experts, "topk": topk, "chunk_size": chunk_size, "query_tile": 16},
         "initial_tasks": int(read_plan.owner_offsets[1].item()),
         "records": records,
+        "dread_reference_head": reference[6].reshape(-1)[:32].float().tolist(),
+        "dread_candidate_head": candidate[6].reshape(-1)[:32].float().tolist(),
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2) + "\n")

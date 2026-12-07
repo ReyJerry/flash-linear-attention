@@ -63,7 +63,7 @@ class DBlock(nn.Module):
         return hidden_states + self.mlp(self.mlp_norm(hidden_states))
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        return checkpoint(self._forward, hidden_states, use_reentrant=False)
+        return checkpoint(self._forward, hidden_states, use_reentrant=True)
 
 
 class DBackbone(nn.Module):
@@ -147,7 +147,7 @@ def main() -> None:
                 "gradient_accumulation_steps": 4,
                 "micro_batch_size_per_rank": 1,
                 "optimizer": "AdamW(fused=True)",
-                "activation_checkpoint": "non-reentrant D layer checkpoint plus internal D chunk checkpoint",
+                "activation_checkpoint": "reentrant D layer checkpoint plus internal D chunk checkpoint",
             },
             "routing_contract": {
                 "route": "exact projected-state scalar routing",

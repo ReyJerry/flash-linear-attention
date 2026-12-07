@@ -1,0 +1,11 @@
+run_id: refine_s_owner_query_tiles_h20_4be76159
+job_id: c558f69642064f5b8f8217e232deccb1
+source_sha: 4be76159b6183d0eced89d2f68c5e1420a113800
+variant: S owner-major query-tile forward prototype
+hardware: 1x NVIDIA H20
+dtype: BF16 I/O with FP32 accumulation
+shape: H8_K64_V128_E16_readtopk2_chunk64_querytile16
+scope: forward-only experimental owner query tiles, existing per-edge path retained as baseline
+status: rejected_forward_parity_failure
+failure: output max abs error 107.5 at T512, nonfinite errors at T2048/T4096
+raw_results: iteration/state_moe_gdn_round1/runs/refine_s_owner_query_tiles_h20_20261207_r2/raw_results.json

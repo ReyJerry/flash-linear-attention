@@ -1,0 +1,59 @@
+{
+  "run_id": "refine_s_owner_query_tiles_h20_4be76159",
+  "status": "rejected_forward_parity_failure",
+  "source_sha": "4be76159b6183d0eced89d2f68c5e1420a113800",
+  "device": "NVIDIA H20",
+  "precision": "BF16 I/O with FP32 accumulation",
+  "shape": {
+    "heads": 8,
+    "key_dim": 64,
+    "value_dim": 128,
+    "experts": 16,
+    "read_topk": 2,
+    "chunk_size": 64,
+    "query_tile": 16
+  },
+  "records": {
+    "T512": {
+      "tasks": 1024,
+      "write_events": 512,
+      "chunks": 16,
+      "baseline_p50_seconds": 0.0010162554681301117,
+      "baseline_p90_seconds": 0.0010164104402065276,
+      "baseline_peak_allocated_gib": 0.016722679138183594,
+      "tiled_p50_seconds": 0.0003773234784603119,
+      "tiled_p90_seconds": 0.00038992390036582945,
+      "tiled_peak_allocated_gib": 0.016723155975341797,
+      "max_abs_output_error": 107.5,
+      "rms_output_error": 1.0745794773101807
+    },
+    "T2048": {
+      "tasks": 4096,
+      "write_events": 2048,
+      "chunks": 36,
+      "baseline_p50_seconds": 0.0036822445690631866,
+      "baseline_p90_seconds": 0.0036958493292331696,
+      "baseline_peak_allocated_gib": 0.051737308502197266,
+      "tiled_p50_seconds": 0.0007390044629573822,
+      "tiled_p90_seconds": 0.0007453881204128266,
+      "tiled_peak_allocated_gib": 0.05173778533935547,
+      "max_abs_output_error": 3.232509030581985e+31,
+      "rms_output_error": Infinity
+    },
+    "T4096": {
+      "tasks": 8192,
+      "write_events": 4096,
+      "chunks": 68,
+      "baseline_p50_seconds": 0.007245838642120361,
+      "baseline_p90_seconds": 0.007253172993659973,
+      "baseline_peak_allocated_gib": 0.0990743637084961,
+      "tiled_p50_seconds": 0.0011584535241127014,
+      "tiled_p90_seconds": 0.0011650219559669495,
+      "tiled_peak_allocated_gib": 0.0990748405456543,
+      "max_abs_output_error": NaN,
+      "rms_output_error": NaN
+    }
+  },
+  "parity_gate": "failed",
+  "failure": "T512 max_abs 107.5, T2048/T4096 nonfinite error"
+}

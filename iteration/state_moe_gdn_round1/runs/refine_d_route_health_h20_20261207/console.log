@@ -1,0 +1,2 @@
+Detected NVIDIA Hopper (sm90) with Triton 3.5.0. Triton 3.9.0 or newer is recommended for Hopper and Blackwell. Please consider upgrading Triton.
+{"run_id": "refine_d_route_health_h20_6d633ced", "status": "passed_d_route_health_smoke", "output": "/mnt/cephfs/akseli/flash-linear-attention-state-moe-round1/iteration/state_moe_gdn_round1/runs/refine_d_route_health_h20_20261207/raw_results.json"}

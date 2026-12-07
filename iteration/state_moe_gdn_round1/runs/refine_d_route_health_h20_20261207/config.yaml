@@ -1,0 +1,11 @@
+run_id: refine_d_route_health_h20_6d633ced
+job_id: 557d74ee14ba47f09e767ae3a50cd414
+source_sha: 6d633ced74f1092e75ed407af1a4175c87827c4c
+variant: D exact projected-state one-step route-health smoke
+hardware: 1x NVIDIA H20
+dtype: BF16 activations and I/O with FP32 gate/decay/state accumulation
+shape: H1024_layers24_T4096_H8_K64_V128_E16_readtopk2_indexdim4_chunk64
+optimizer_step: one local rank with four microbatches
+route_health_scope: no-grad production Triton route snapshot after one optimizer step; diagnostic only
+status: passed_d_route_health_smoke
+raw_results: iteration/state_moe_gdn_round1/runs/refine_d_route_health_h20_20261207/raw_results.json

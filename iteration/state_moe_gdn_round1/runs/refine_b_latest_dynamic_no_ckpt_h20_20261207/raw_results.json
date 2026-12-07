@@ -1,0 +1,122 @@
+{
+  "data": {
+    "dataset": "FineWeb-Edu sample 100BT",
+    "parquet": "/mnt/cephfs/akseli/fineweb-edu/sample/100BT/000_00000.parquet",
+    "parquet_mtime_ns": 1784723443629710780,
+    "parquet_row_start": 0,
+    "parquet_rows_total": 726000,
+    "parquet_rows_used": 66,
+    "parquet_size_bytes": 2153444469,
+    "pretokenized_sequences_per_rank": 20,
+    "pretokenized_tokens_per_rank": 81920,
+    "root": "/mnt/cephfs/akseli/fineweb-edu/sample/100BT",
+    "tokenizer_config_sha256": "f514e7c3008881b6ba7e6a0cdb44c71ce47dc335920dac143ae7bc788197e53a",
+    "tokenizer_name": "TinyLlama_v1.1",
+    "tokenizer_root": "/mnt/cephfs/akseli/tokenizer/TinyLlama_v1.1",
+    "tokenizer_vocab_size": 32000
+  },
+  "hardware": "NVIDIA H20",
+  "loss": {
+    "all_steps": [
+      10.553157806396484,
+      9.977819442749023,
+      9.414854049682617,
+      9.472590446472168,
+      8.966279983520508
+    ],
+    "cold_step": 10.553157806396484,
+    "finite": true,
+    "last_step": 8.966279983520508
+  },
+  "memory": {
+    "peak_allocated_gib_max_rank": 25.07406520843506,
+    "peak_reserved_gib_max_rank": 25.494140625
+  },
+  "model": {
+    "dtype": "bfloat16",
+    "head_dim": 64,
+    "hidden_size": 1024,
+    "index_dim": 4,
+    "index_only_scan": true,
+    "kernel_tile_size": 64,
+    "num_experts": 16,
+    "num_heads": 8,
+    "num_hidden_layers": 24,
+    "parameters": 374687936,
+    "read_topk": 2,
+    "refresh_interval": 64,
+    "value_head_dim": 128,
+    "write_gate_mode": "softmax_top1"
+  },
+  "provenance": {
+    "benchmark_script_sha256": "8ee4f73c4f287c794469c3942e9d87fc405ce677a04b7f975f4ef2565ba78661",
+    "controller_git_branch": "research/state_moe_gdn_round1",
+    "controller_git_dirty_at_launch": false,
+    "controller_git_sha": "0fb2ac80d4670ce6334f5c386efa57cc61b55af3",
+    "runtime_selected_file_sha256": {
+      "fla/layers/state_moe_backbone.py": "5c159b8091bee5f0177c7308c35aaef147cad8394ccf258747ca95c15ece1094",
+      "fla/layers/state_moe_boundary.py": "91d2d971efe5c6ed1659e9b379960458567c7422a0007ee92b2a2334ee72f988",
+      "fla/modules/causal_conv1d.py": null,
+      "fla/modules/mlp.py": "a05ce896f867605c5864c636b536002cd86ae6715fcdf5125ed24ed1b2986422",
+      "fla/modules/norm.py": null,
+      "fla/ops/state_moe/boundary.py": "da6884effb2b4f41db05b7d64be007f7f2fe88ca8890dba55a3f97dfa42eb087",
+      "fla/ops/state_moe/boundary_index_only.py": "c8f38d9b8727feb4aa1b476585cdbe4d93e337eed52d71c645a95f324aca9597"
+    },
+    "runtime_source_commit_file": null,
+    "runtime_source_note": "The NiceData image exposes the B source tree without a .git directory. Selected-file hashes are recorded for exact runtime provenance.",
+    "runtime_source_root": "/mnt/cephfs/akseli/flash-linear-attention-state-moe-round1"
+  },
+  "run_id": "refine_b_latest_dynamic_no_ckpt_h20_20261207_0fb2ac80",
+  "schema_version": 1,
+  "status": "passed_dynamic_ddp_profile",
+  "timing": {
+    "accepted_throughput_result": true,
+    "cold_step_includes_first_use_jit_or_autotune": true,
+    "cold_step_seconds": 3.6071415916085243,
+    "interpretation": "find_unused_parameters=False and static_graph=False",
+    "steady_state_global_tokens_per_second": 56318.32608727874,
+    "steady_state_global_tokens_per_second_samples": [
+      59542.91300872069,
+      56318.32608727874,
+      37268.610562774746
+    ],
+    "steady_state_p50_seconds": 2.3273418992757797,
+    "steady_state_p90_seconds": 3.279031816124916,
+    "steady_state_step_seconds": [
+      2.201303116977215,
+      2.3273418992757797,
+      3.5169542953372
+    ],
+    "steady_state_steps": 3,
+    "warmup_step_seconds": [
+      2.29488106071949
+    ],
+    "warmup_steps_excluded_from_steady_state": 1
+  },
+  "topology": {
+    "activation_checkpoint": false,
+    "cuda_visible_devices": null,
+    "ddp_find_unused_parameters": false,
+    "ddp_static_graph": false,
+    "distributed_backend": "nccl",
+    "local_rank": 0,
+    "world_size": 8
+  },
+  "training_contract": {
+    "benchmark_mode": "dynamic_ddp_profile",
+    "betas": [
+      0.9,
+      0.95
+    ],
+    "context_length": 4096,
+    "formal_training": true,
+    "global_batch_tokens": 131072,
+    "gradient_accumulation_steps": 4,
+    "lr": 0.0003,
+    "micro_batch_size_per_rank": 1,
+    "optimizer": "AdamW(fused=True)",
+    "seed": 42,
+    "weight_decay": 0.1
+  },
+  "variant": "B_boundary_index_only_full_model_warm"
+}

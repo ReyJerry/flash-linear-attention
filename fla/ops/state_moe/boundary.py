@@ -1329,7 +1329,7 @@ def _boundary_impl(
                 _boundary_window,
                 *segment_args,
                 use_official,
-                use_reentrant=True,
+                use_reentrant=False,
                 preserve_rng_state=False,
             )
         else:

@@ -323,12 +323,12 @@ if triton is not None:
             current_event = chunk_start_event + position
             safe_event = tl.where(active, current_event, 0)
             key = tl.load(
-                event_k_ptr + safe_event * stride_ek_n + head * stride_ek_h + k_offsets,
+                event_k_ptr + safe_event[:, None] * stride_ek_n + head * stride_ek_h + k_offsets[None, :],
                 mask=active[:, None] & valid_k[None, :],
                 other=0.0,
             ).to(tl.float32)
             value = tl.load(
-                event_v_ptr + safe_event * stride_ev_n + head * stride_ev_h + v_offsets,
+                event_v_ptr + safe_event[:, None] * stride_ev_n + head * stride_ev_h + v_offsets[None, :],
                 mask=active[:, None] & valid_v[None, :],
                 other=0.0,
             ).to(tl.float32)

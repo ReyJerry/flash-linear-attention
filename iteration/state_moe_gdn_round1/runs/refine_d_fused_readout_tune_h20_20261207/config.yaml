@@ -1,0 +1,12 @@
+run_id: refine_d_fused_readout_tune_layer_h20_20261207_94b62a2d
+job_id: a6f5b2d9e16d4587ade2fc15d0a589d4
+source_sha: 94b62a2d265abd0d08b8241f254b1135dc36d3a4
+variant: D fused selected-state readout launch tuning with num_warps8
+hardware: 1x NVIDIA H20
+shape: H8_T4096_K64_V128_E16_readtopk2
+warmup_steps: 2
+measure_steps: 3
+status: rejected_slower_launch_configuration
+result: P50 1.321678s; P90 1.324009s; 2.765 GiB; finite gradients
+comparison: num_warps4 fused P50 1.287741s; buffered P50 1.234691s
+raw_results: iteration/state_moe_gdn_round1/runs/refine_d_fused_readout_tune_h20_20261207/layer_raw_results.json

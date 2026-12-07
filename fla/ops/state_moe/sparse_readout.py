@@ -252,6 +252,98 @@ if triton is not None:
         tl.store(out_ptr + token * heads * value_dim + head * value_dim + v, acc, mask=valid_v)
 
 
+    @triton.jit
+    def _owner_query_tile_kernel(
+        q_ptr, event_k_ptr, event_v_ptr, event_g_ptr, chunk_state_ptr,
+        task_query_ptr, task_event_ptr, task_local_ptr, task_weight_ptr,
+        owner_offsets_ptr, edge_output_ptr,
+        length, heads, key_dim, value_dim, scale,
+        stride_q_b, stride_q_t, stride_q_h,
+        stride_ek_n, stride_ek_h, stride_ev_n, stride_ev_h, stride_eg_n,
+        stride_cs_n, stride_cs_h, stride_cs_k,
+        stride_task_q, stride_task_event, stride_task_local,
+        stride_task_weight, stride_edge_n, stride_edge_h,
+        QUERY_TILE: tl.constexpr, CHUNK: tl.constexpr,
+        BK: tl.constexpr, BV: tl.constexpr,
+    ):
+        """Owner-major query tile readout with the baseline event semantics.
+
+        The first grid axis is the compact write chunk and the second axis is
+        its query tile.  The event at ``task_event`` is the last write in the
+        requested prefix, so ``task_event - task_local`` recovers the first
+        event without consulting a second chunk metadata array.  This keeps
+        the tile expression identical to the validated per-edge kernel while
+        sharing the chunk state and the K/U loads across query rows.
+        """
+        owner = tl.program_id(0).to(tl.int64)
+        query_tile = tl.program_id(1).to(tl.int64)
+        head = tl.program_id(2).to(tl.int64)
+        value_tile = tl.program_id(3).to(tl.int64)
+
+        row = query_tile * QUERY_TILE + tl.arange(0, QUERY_TILE)
+        owner_start = tl.load(owner_offsets_ptr + owner + 1).to(tl.int64)
+        owner_end = tl.load(owner_offsets_ptr + owner + 2).to(tl.int64)
+        task = owner_start + row
+        valid_rows = task < owner_end
+        task_query = tl.load(task_query_ptr + task * stride_task_q, mask=valid_rows, other=0).to(tl.int64)
+        task_event = tl.load(task_event_ptr + task * stride_task_event, mask=valid_rows, other=0).to(tl.int64)
+        task_local = tl.load(task_local_ptr + task * stride_task_local, mask=valid_rows, other=0).to(tl.int64)
+        task_weight = tl.load(task_weight_ptr + task * stride_task_weight, mask=valid_rows, other=0.0).to(tl.float32)
+
+        batch = task_query // length
+        token = task_query - batch * length
+        k_offsets = tl.arange(0, BK)
+        v_offsets = value_tile * BV + tl.arange(0, BV)
+        valid_k = k_offsets < key_dim
+        valid_v = v_offsets < value_dim
+
+        q_base = batch[:, None] * stride_q_b + token[:, None] * stride_q_t + head * stride_q_h
+        query = tl.load(
+            q_ptr + q_base + k_offsets[None, :],
+            mask=valid_rows[:, None] & valid_k[None, :],
+            other=0.0,
+        ).to(tl.float32)
+        state_base = owner * stride_cs_n + head * stride_cs_h + k_offsets[:, None] * stride_cs_k + v_offsets[None, :]
+        chunk_state = tl.load(
+            chunk_state_ptr + state_base,
+            mask=valid_k[:, None] & valid_v[None, :],
+            other=0.0,
+        ).to(tl.float32)
+        end_g = tl.load(
+            event_g_ptr + task_event * stride_eg_n + head,
+            mask=valid_rows,
+            other=0.0,
+        ).to(tl.float32)
+        response = tl.exp2(end_g)[:, None] * tl.dot(query, chunk_state)
+
+        chunk_start_event = task_event - task_local
+        for position in range(CHUNK):
+            active = valid_rows & (position <= task_local)
+            current_event = chunk_start_event + position
+            safe_event = tl.where(active, current_event, 0)
+            key = tl.load(
+                event_k_ptr + safe_event * stride_ek_n + head * stride_ek_h + k_offsets,
+                mask=active[:, None] & valid_k[None, :],
+                other=0.0,
+            ).to(tl.float32)
+            value = tl.load(
+                event_v_ptr + safe_event * stride_ev_n + head * stride_ev_h + v_offsets,
+                mask=active[:, None] & valid_v[None, :],
+                other=0.0,
+            ).to(tl.float32)
+            gate = tl.load(
+                event_g_ptr + safe_event * stride_eg_n + head,
+                mask=active,
+                other=0.0,
+            ).to(tl.float32)
+            qk = tl.sum(query * key, axis=1)
+            response += (qk * tl.exp2(end_g - gate))[:, None] * value
+
+        output = response * task_weight[:, None] * scale
+        output_base = task[:, None] * stride_edge_n + head * stride_edge_h + v_offsets[None, :]
+        tl.store(edge_output_ptr + output_base, output, mask=valid_rows[:, None] & valid_v[None, :])
+
+
 def _triton_forward(
     q: torch.Tensor,
     event_k: torch.Tensor,
@@ -294,6 +386,86 @@ def _triton_forward(
         num_warps=4, num_stages=2,
     )
     return output_flat.reshape(read_plan.batch, read_plan.length, heads, value_dim).to(q.dtype)
+
+
+def owner_major_sparse_readout_query_tiles(
+    q: torch.Tensor,
+    event_k: torch.Tensor,
+    event_v_new: torch.Tensor,
+    event_g_cumsum: torch.Tensor,
+    chunk_states: torch.Tensor,
+    initial_state: torch.Tensor,
+    read_weight: torch.Tensor,
+    write_plan: WritePlan,
+    read_plan: ReadPlan,
+    scale: float | None = None,
+    query_tile: int = 16,
+    return_edge_output: bool = False,
+) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+    """Experimental owner-major query-tile forward for S profiling.
+
+    Initial-state tasks use the validated edge kernel.  Real write tasks are
+    grouped by compact chunk and evaluated in query tiles, which shares the
+    chunk-entry state and each local K/U event across the tile rows.
+    """
+    if triton is None or not q.is_cuda:
+        raise RuntimeError("owner-major query tiles require CUDA and Triton")
+    if query_tile not in (8, 16, 32):
+        raise ValueError("query_tile must be 8, 16, or 32")
+    event_k = _compact_view(event_k, "event_k").contiguous()
+    event_v_new = _compact_view(event_v_new, "event_v_new").contiguous()
+    event_g_cumsum = _compact_view(event_g_cumsum, "event_g_cumsum").contiguous().float()
+    chunk_states = _compact_view(chunk_states, "chunk_states").contiguous()
+    initial_state = initial_state.contiguous()
+    heads, key_dim, value_dim = q.shape[2], q.shape[3], event_v_new.shape[-1]
+    edge_output = torch.empty(read_plan.num_tasks, heads, value_dim, device=q.device, dtype=torch.float32)
+    task_weights = read_weight.reshape(-1).index_select(0, read_plan.task_edge_ids.to(torch.long))
+    initial_tasks = int(read_plan.owner_offsets[1].item()) if read_plan.owner_offsets.numel() > 1 else 0
+    if initial_tasks:
+        _owner_readout_kernel[(initial_tasks, heads, triton.cdiv(value_dim, 64))](
+            q, event_k, event_v_new, event_g_cumsum, chunk_states, initial_state,
+            read_plan.task_query_ids, read_plan.task_query_batch, read_plan.task_experts,
+            read_plan.task_event_ids, read_plan.task_owner_chunk, read_plan.task_owner_local_rank,
+            task_weights, edge_output,
+            read_plan.length, write_plan.num_experts, heads, key_dim, value_dim,
+            float(scale or key_dim ** -0.5),
+            q.stride(0), q.stride(1), q.stride(2),
+            event_k.stride(0), event_k.stride(1), event_v_new.stride(0), event_v_new.stride(1), event_g_cumsum.stride(0),
+            chunk_states.stride(0), chunk_states.stride(1), chunk_states.stride(2),
+            initial_state.stride(0), initial_state.stride(1), initial_state.stride(2), initial_state.stride(3),
+            edge_output.stride(0), edge_output.stride(1),
+            N_TASKS=initial_tasks, CHUNK=write_plan.chunk_size, BK=key_dim, BV=64,
+            num_warps=4, num_stages=2,
+        )
+
+    owner_counts = read_plan.owner_offsets[2:] - read_plan.owner_offsets[1:-1]
+    max_tasks = int(owner_counts.max().item()) if owner_counts.numel() else 0
+    if max_tasks:
+        tile_count = math.ceil(max_tasks / query_tile)
+        _owner_query_tile_kernel[(write_plan.num_chunks, tile_count, heads, triton.cdiv(value_dim, 64))](
+            q, event_k, event_v_new, event_g_cumsum, chunk_states,
+            read_plan.task_query_ids, read_plan.task_event_ids, read_plan.task_owner_local_rank,
+            task_weights, read_plan.owner_offsets, edge_output,
+            read_plan.length, heads, key_dim, value_dim, float(scale or key_dim ** -0.5),
+            q.stride(0), q.stride(1), q.stride(2),
+            event_k.stride(0), event_k.stride(1), event_v_new.stride(0), event_v_new.stride(1), event_g_cumsum.stride(0),
+            chunk_states.stride(0), chunk_states.stride(1), chunk_states.stride(2),
+            read_plan.task_query_ids.stride(0), read_plan.task_event_ids.stride(0), read_plan.task_owner_local_rank.stride(0),
+            task_weights.stride(0), edge_output.stride(0), edge_output.stride(1),
+            QUERY_TILE=query_tile, CHUNK=write_plan.chunk_size, BK=key_dim, BV=64,
+            num_warps=4, num_stages=2,
+        )
+
+    output_flat = torch.empty(read_plan.batch * read_plan.length, heads, value_dim, device=q.device, dtype=torch.float32)
+    _reduce_readout_kernel[(read_plan.batch * read_plan.length, heads, triton.cdiv(value_dim, 64))](
+        edge_output, read_plan.edge_inverse.reshape(-1), output_flat,
+        read_plan.batch * read_plan.length, heads, value_dim,
+        KR=read_plan.topk, BV=64, num_warps=4, num_stages=2,
+    )
+    output = output_flat.reshape(read_plan.batch, read_plan.length, heads, value_dim).to(q.dtype)
+    if return_edge_output:
+        return output, edge_output
+    return output
 
 
 def sparse_readout_vjp(
@@ -692,4 +864,9 @@ def owner_major_sparse_readout(
     )
 
 
-__all__ = ["owner_major_sparse_readout", "sparse_readout_vjp", "selected_state_vjp"]
+__all__ = [
+    "owner_major_sparse_readout",
+    "owner_major_sparse_readout_query_tiles",
+    "sparse_readout_vjp",
+    "selected_state_vjp",
+]

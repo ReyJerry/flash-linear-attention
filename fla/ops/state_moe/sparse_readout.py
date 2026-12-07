@@ -420,6 +420,7 @@ if triton is not None:
             other=0.0,
         ).to(tl.float32)
         base = tl.exp2(end_g)[:, None] * tl.dot(query, chunk_state, input_precision="ieee")
+        response = base
         dq_task = tl.dot(d * tl.exp2(end_g)[:, None], tl.trans(chunk_state), input_precision="ieee")
         end_adj = tl.sum(base * d, axis=1)
 
@@ -450,6 +451,7 @@ if triton is not None:
             local_scalar = decay * qk * ud
             dq_task += (decay * ud)[:, None] * key
             end_adj += local_scalar
+            response += (qk * decay)[:, None] * value
 
             event_v_grad = decay[:, None] * qk[:, None] * d
             event_k_grad = decay[:, None] * ud[:, None] * query
@@ -490,7 +492,7 @@ if triton is not None:
             end_adj * log2_factor,
             mask=valid_rows,
         )
-        read_grad = scale * tl.sum(base * grad, axis=1)
+        read_grad = scale * tl.sum(response * grad, axis=1)
         tl.store(dread_ptr + task_edge * stride_dread_n, read_grad, mask=valid_rows)
 
 

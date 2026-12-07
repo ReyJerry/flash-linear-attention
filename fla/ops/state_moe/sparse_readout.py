@@ -263,7 +263,7 @@ if triton is not None:
         stride_cs_n, stride_cs_h, stride_cs_k,
         stride_task_q, stride_task_event, stride_task_local,
         stride_task_weight, stride_edge_n, stride_edge_h,
-        QUERY_TILE: tl.constexpr, CHUNK: tl.constexpr,
+        TILE_COUNT: tl.constexpr, QUERY_TILE: tl.constexpr, CHUNK: tl.constexpr,
         BK: tl.constexpr, BV: tl.constexpr,
     ):
         """Owner-major query tile readout with the baseline event semantics.
@@ -275,10 +275,11 @@ if triton is not None:
         the tile expression identical to the validated per-edge kernel while
         sharing the chunk state and the K/U loads across query rows.
         """
-        owner = tl.program_id(0).to(tl.int64)
-        query_tile = tl.program_id(1).to(tl.int64)
-        head = tl.program_id(2).to(tl.int64)
-        value_tile = tl.program_id(3).to(tl.int64)
+        pid = tl.program_id(0).to(tl.int64)
+        owner = pid // TILE_COUNT
+        query_tile = pid - owner * TILE_COUNT
+        head = tl.program_id(1).to(tl.int64)
+        value_tile = tl.program_id(2).to(tl.int64)
 
         row = query_tile * QUERY_TILE + tl.arange(0, QUERY_TILE)
         owner_start = tl.load(owner_offsets_ptr + owner + 1).to(tl.int64)
@@ -442,7 +443,7 @@ def owner_major_sparse_readout_query_tiles(
     max_tasks = int(owner_counts.max().item()) if owner_counts.numel() else 0
     if max_tasks:
         tile_count = math.ceil(max_tasks / query_tile)
-        _owner_query_tile_kernel[(write_plan.num_chunks, tile_count, heads, triton.cdiv(value_dim, 64))](
+        _owner_query_tile_kernel[(write_plan.num_chunks * tile_count, heads, triton.cdiv(value_dim, 64))](
             q, event_k, event_v_new, event_g_cumsum, chunk_states,
             read_plan.task_query_ids, read_plan.task_event_ids, read_plan.task_owner_local_rank,
             task_weights, read_plan.owner_offsets, edge_output,
@@ -452,7 +453,7 @@ def owner_major_sparse_readout_query_tiles(
             chunk_states.stride(0), chunk_states.stride(1), chunk_states.stride(2),
             read_plan.task_query_ids.stride(0), read_plan.task_event_ids.stride(0), read_plan.task_owner_local_rank.stride(0),
             task_weights.stride(0), edge_output.stride(0), edge_output.stride(1),
-            QUERY_TILE=query_tile, CHUNK=write_plan.chunk_size, BK=key_dim, BV=64,
+            TILE_COUNT=tile_count, QUERY_TILE=query_tile, CHUNK=write_plan.chunk_size, BK=key_dim, BV=64,
             num_warps=4, num_stages=2,
         )
 

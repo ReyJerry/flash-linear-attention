@@ -1,0 +1,12 @@
+run_id: refine_s_aligned_full_model_h20_20261207_6278bb69
+job_id: refine-s-aligned-full-model-h20-20261207-6278bb69
+source_sha: 6278bb699a41f7126b1fc4f35297ab19e4abd53b
+variant: S aligned static write-only 340M-shaped full-model smoke
+hardware: 8x NVIDIA H20
+dtype: BF16 with FP32 accumulation
+shape: H1024_layers24_T4096_H8_K64_V128_E16_readtopk2_chunk64
+global_batch_tokens: 131072
+gradient_accumulation_steps: 4
+activation_checkpoint: true
+status: passed_aligned_full_model_smoke
+raw_results: iteration/state_moe_gdn_round1/runs/refine_s_aligned_full_model_h20_20261207/raw_results.json

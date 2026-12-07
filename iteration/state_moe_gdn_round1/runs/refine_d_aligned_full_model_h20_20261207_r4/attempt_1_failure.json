@@ -1,0 +1,11 @@
+{
+  "run_id": "refine_d_aligned_full_model_h20_20261207_r4",
+  "job_id": "dd6b8c9e7f45496f861c2b074b80a98c",
+  "source_sha": "335d924d401b8585b34dc2db9142e1a8df9b9d97",
+  "status": "failed_before_steady_state",
+  "failure_class": "cuda_oom",
+  "failure": "Reentrant checkpoint was not yet active in this source attempt. The 24-layer smoke exhausted 95 GiB while allocating selected_state in exact.py:1139",
+  "hardware_target": "8x NVIDIA H20",
+  "shape": "H1024_layers24_T4096_H8_K64_V128_E16_readtopk2_chunk64",
+  "raw_console": "console.log"
+}

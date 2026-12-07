@@ -1,0 +1,70 @@
+[W1207 06:51:29.623345043 socket.cpp:767] [c10d] The IPv6 network addresses of (pytorch-1863942247-worker-1, 38566) cannot be retrieved (gai error: -2 - Name or service not known).
+[W1207 06:51:30.414832600 socket.cpp:767] [c10d] The IPv6 network addresses of (pytorch-1863942247-worker-1, 38566) cannot be retrieved (gai error: -2 - Name or service not known).
+[W1207 06:51:31.548702759 socket.cpp:767] [c10d] The IPv6 network addresses of (pytorch-1863942247-worker-1, 38566) cannot be retrieved (gai error: -2 - Name or service not known).
+[W1207 06:51:32.590007850 socket.cpp:767] [c10d] The IPv6 network addresses of (pytorch-1863942247-worker-1, 38566) cannot be retrieved (gai error: -2 - Name or service not known).
+[W1207 06:51:33.774084852 socket.cpp:767] [c10d] The IPv6 network addresses of (pytorch-1863942247-worker-1, 38566) cannot be retrieved (gai error: -2 - Name or service not known).
+[W1207 06:51:36.114444472 socket.cpp:767] [c10d] The IPv6 network addresses of (pytorch-1863942247-worker-1, 38566) cannot be retrieved (gai error: -2 - Name or service not known).
+[W1207 06:51:41.074397103 socket.cpp:767] [c10d] The IPv6 network addresses of (pytorch-1863942247-worker-1, 38566) cannot be retrieved (gai error: -2 - Name or service not known).
+[W1207 06:51:46.484611882 socket.cpp:767] [c10d] The IPv6 network addresses of (pytorch-1863942247-worker-1, 38566) cannot be retrieved (gai error: -2 - Name or service not known).
+[W1207 06:51:52.467385034 socket.cpp:767] [c10d] The IPv6 network addresses of (pytorch-1863942247-worker-1, 38566) cannot be retrieved (gai error: -2 - Name or service not known).
+[W1207 06:52:08.824237946 socket.cpp:767] [c10d] The IPv6 network addresses of (pytorch-1863942247-worker-1, 38566) cannot be retrieved (gai error: -2 - Name or service not known).
+[W1207 06:52:19.831754153 socket.cpp:767] [c10d] The IPv6 network addresses of (pytorch-1863942247-worker-1, 38566) cannot be retrieved (gai error: -2 - Name or service not known).
+[W1207 06:52:49.672979724 socket.cpp:767] [c10d] The IPv6 network addresses of (pytorch-1863942247-worker-1, 38566) cannot be retrieved (gai error: -2 - Name or service not known).
+[W1207 06:53:18.517957364 socket.cpp:767] [c10d] The IPv6 network addresses of (pytorch-1863942247-worker-1, 38566) cannot be retrieved (gai error: -2 - Name or service not known).
+[W1207 06:53:57.123467878 socket.cpp:767] [c10d] The IPv6 network addresses of (pytorch-1863942247-worker-1, 38566) cannot be retrieved (gai error: -2 - Name or service not known).
+[W1207 06:54:30.849360674 socket.cpp:767] [c10d] The IPv6 network addresses of (pytorch-1863942247-worker-1, 38566) cannot be retrieved (gai error: -2 - Name or service not known).
+[W1207 06:55:46.143775950 socket.cpp:767] [c10d] The IPv6 network addresses of (pytorch-1863942247-worker-1, 38566) cannot be retrieved (gai error: -2 - Name or service not known).
+[E1207 06:55:46.144073014 socket.cpp:1031] [c10d] The client socket has timed out after 300000ms while trying to connect to (pytorch-1863942247-worker-1, 38566).
+[W1207 06:55:46.144459236 TCPStore.cpp:340] [c10d] TCP client failed to connect/validate to host pytorch-1863942247-worker-1:38566 - retrying (try=0, timeout=300000ms, delay=38302ms): The client socket has timed out after 300000ms while trying to connect to (pytorch-1863942247-worker-1, 38566).
+Exception raised from throwTimeoutError at /pytorch/torch/csrc/distributed/c10d/socket.cpp:1033 (most recent call first):
+frame #0: c10::Error::Error(c10::SourceLocation, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >) + 0x80 (0x7fef89d7cb80 in /opt/conda/lib/python3.11/site-packages/torch/lib/libc10.so)
+frame #1: <unknown function> + 0x5ffd531 (0x7fef6cecf531 in /opt/conda/lib/python3.11/site-packages/torch/lib/libtorch_cpu.so)
+frame #2: <unknown function> + 0x14a0f4c (0x7fef68372f4c in /opt/conda/lib/python3.11/site-packages/torch/lib/libtorch_cpu.so)
+frame #3: <unknown function> + 0x607904b (0x7fef6cf4b04b in /opt/conda/lib/python3.11/site-packages/torch/lib/libtorch_cpu.so)
+frame #4: <unknown function> + 0x60791eb (0x7fef6cf4b1eb in /opt/conda/lib/python3.11/site-packages/torch/lib/libtorch_cpu.so)
+frame #5: <unknown function> + 0x6079584 (0x7fef6cf4b584 in /opt/conda/lib/python3.11/site-packages/torch/lib/libtorch_cpu.so)
+frame #6: <unknown function> + 0x5ff5e03 (0x7fef6cec7e03 in /opt/conda/lib/python3.11/site-packages/torch/lib/libtorch_cpu.so)
+frame #7: c10d::TCPStore::TCPStore(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, c10d::TCPStoreOptions const&) + 0x41d (0x7fef6cece82d in /opt/conda/lib/python3.11/site-packages/torch/lib/libtorch_cpu.so)
+frame #8: <unknown function> + 0xd71465 (0x7fef7c59a465 in /opt/conda/lib/python3.11/site-packages/torch/lib/libtorch_python.so)
+frame #9: <unknown function> + 0xdadda6 (0x7fef7c5d6da6 in /opt/conda/lib/python3.11/site-packages/torch/lib/libtorch_python.so)
+frame #10: <unknown function> + 0x3cc7bd (0x7fef7bbf57bd in /opt/conda/lib/python3.11/site-packages/torch/lib/libtorch_python.so)
+frame #11: <unknown function> + 0x1fcdc6 (0x55d09e4f5dc6 in /opt/conda/bin/python3.11)
+frame #12: _PyObject_MakeTpCall + 0x24b (0x55d09e4d212b in /opt/conda/bin/python3.11)
+frame #13: <unknown function> + 0x22cade (0x55d09e525ade in /opt/conda/bin/python3.11)
+frame #14: _PyObject_Call + 0x12b (0x55d09e5105eb in /opt/conda/bin/python3.11)
+frame #15: <unknown function> + 0x214e1f (0x55d09e50de1f in /opt/conda/bin/python3.11)
+frame #16: <unknown function> + 0x1d9443 (0x55d09e4d2443 in /opt/conda/bin/python3.11)
+frame #17: <unknown function> + 0x3caeab (0x7fef7bbf3eab in /opt/conda/lib/python3.11/site-packages/torch/lib/libtorch_python.so)
+frame #18: _PyObject_MakeTpCall + 0x24b (0x55d09e4d212b in /opt/conda/bin/python3.11)
+frame #19: _PyEval_EvalFrameDefault + 0x665 (0x55d09e4e0465 in /opt/conda/bin/python3.11)
+frame #20: _PyFunction_Vectorcall + 0x165 (0x55d09e506035 in /opt/conda/bin/python3.11)
+frame #21: _PyEval_EvalFrameDefault + 0x4444 (0x55d09e4e4244 in /opt/conda/bin/python3.11)
+frame #22: _PyFunction_Vectorcall + 0x165 (0x55d09e506035 in /opt/conda/bin/python3.11)
+frame #23: _PyEval_EvalFrameDefault + 0x4444 (0x55d09e4e4244 in /opt/conda/bin/python3.11)
+frame #24: _PyFunction_Vectorcall + 0x165 (0x55d09e506035 in /opt/conda/bin/python3.11)
+frame #25: _PyEval_EvalFrameDefault + 0x4444 (0x55d09e4e4244 in /opt/conda/bin/python3.11)
+frame #26: _PyFunction_Vectorcall + 0x165 (0x55d09e506035 in /opt/conda/bin/python3.11)
+frame #27: _PyObject_FastCallDictTstate + 0x65 (0x55d09e4d6e55 in /opt/conda/bin/python3.11)
+frame #28: _PyObject_Call_Prepend + 0xe7 (0x55d09e50e137 in /opt/conda/bin/python3.11)
+frame #29: <unknown function> + 0x2e7ae7 (0x55d09e5e0ae7 in /opt/conda/bin/python3.11)
+frame #30: PyObject_Call + 0xbe (0x55d09e51030e in /opt/conda/bin/python3.11)
+frame #31: _PyEval_EvalFrameDefault + 0x4444 (0x55d09e4e4244 in /opt/conda/bin/python3.11)
+frame #32: _PyFunction_Vectorcall + 0x165 (0x55d09e506035 in /opt/conda/bin/python3.11)
+frame #33: _PyEval_EvalFrameDefault + 0x4444 (0x55d09e4e4244 in /opt/conda/bin/python3.11)
+frame #34: <unknown function> + 0x2a3075 (0x55d09e59c075 in /opt/conda/bin/python3.11)
+frame #35: PyEval_EvalCode + 0x9d (0x55d09e59b7bd in /opt/conda/bin/python3.11)
+frame #36: <unknown function> + 0x2c028a (0x55d09e5b928a in /opt/conda/bin/python3.11)
+frame #37: <unknown function> + 0x2bbf83 (0x55d09e5b4f83 in /opt/conda/bin/python3.11)
+frame #38: <unknown function> + 0x2d1840 (0x55d09e5ca840 in /opt/conda/bin/python3.11)
+frame #39: _PyRun_SimpleFileObject + 0x1ba (0x55d09e5ca1ca in /opt/conda/bin/python3.11)
+frame #40: _PyRun_AnyFileObject + 0x44 (0x55d09e5c9fa4 in /opt/conda/bin/python3.11)
+frame #41: Py_RunMain + 0x271 (0x55d09e5c42e1 in /opt/conda/bin/python3.11)
+frame #42: Py_BytesMain + 0x37 (0x55d09e58b6a7 in /opt/conda/bin/python3.11)
+frame #43: <unknown function> + 0x29d90 (0x7fef8b2c1d90 in /usr/lib/x86_64-linux-gnu/libc.so.6)
+frame #44: __libc_start_main + 0x80 (0x7fef8b2c1e40 in /usr/lib/x86_64-linux-gnu/libc.so.6)
+frame #45: <unknown function> + 0x292539 (0x55d09e58b539 in /opt/conda/bin/python3.11)
+
+[W1207 06:56:25.583025737 socket.cpp:767] [c10d] The IPv6 network addresses of (pytorch-1863942247-worker-1, 38566) cannot be retrieved (gai error: -2 - Name or service not known).
+[W1207 06:57:15.158623578 socket.cpp:767] [c10d] The IPv6 network addresses of (pytorch-1863942247-worker-1, 38566) cannot be retrieved (gai error: -2 - Name or service not known).
+[W1207 06:58:14.722347278 socket.cpp:767] [c10d] The IPv6 network addresses of (pytorch-1863942247-worker-1, 38566) cannot be retrieved (gai error: -2 - Name or service not known).
+[W1207 06:59:42.126855042 socket.cpp:767] [c10d] The IPv6 network addresses of (pytorch-1863942247-worker-1, 38566) cannot be retrieved (gai error: -2 - Name or service not known).

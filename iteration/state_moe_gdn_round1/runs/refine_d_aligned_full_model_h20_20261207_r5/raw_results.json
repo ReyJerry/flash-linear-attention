@@ -1,0 +1,93 @@
+{
+  "run_id": "refine_d_aligned_full_model_h20_cfa271f1",
+  "variant": "D exact projected-state aligned 340M-shaped full-model smoke",
+  "status": "passed_aligned_full_model_smoke",
+  "formal_training": false,
+  "source_sha": "cfa271f139c018312ddcad87d9c038076eccd434",
+  "hardware": {
+    "device": "NVIDIA H20",
+    "world_size": 8,
+    "backend": "nccl"
+  },
+  "shape": {
+    "hidden_size": 1024,
+    "layers": 24,
+    "sequence_length": 4096,
+    "heads": 8,
+    "key_dim": 64,
+    "value_dim": 128,
+    "experts": 16,
+    "read_topk": 2,
+    "index_dim": 4,
+    "chunk_size": 64,
+    "dtype": "BF16 with FP32 accumulation"
+  },
+  "training_contract": {
+    "global_batch_tokens": 131072,
+    "gradient_accumulation_steps": 4,
+    "micro_batch_size_per_rank": 1,
+    "optimizer": "AdamW(fused=True)",
+    "activation_checkpoint": "reentrant D layer checkpoint plus internal D chunk checkpoint"
+  },
+  "routing_contract": {
+    "route": "exact projected-state scalar routing",
+    "transition": "Triton transition-first with selected-state replay",
+    "reference_backward_fallback": false,
+    "fp64": false
+  },
+  "baseline": {
+    "name": "G64 warmed 8xH20",
+    "global_tokens_per_second": 258801.68,
+    "p50_seconds": 0.506457
+  },
+  "data": {
+    "dataset": "FineWeb-Edu sample 100BT",
+    "parquet": "/mnt/cephfs/akseli/fineweb-edu/sample/100BT/000_00000.parquet",
+    "parquet_rows_total": 726000,
+    "parquet_row_start": 0,
+    "parquet_rows_used": 66,
+    "tokenizer_root": "/mnt/cephfs/akseli/tokenizer/TinyLlama_v1.1",
+    "tokenizer_vocab_size": 32000,
+    "pretokenized_tokens_per_rank": 81920
+  },
+  "profile": {
+    "status": "passed",
+    "cold_seconds": 129.00043705105782,
+    "cold_includes_first_use_jit_and_optimizer_state": true,
+    "warmup_seconds": [
+      128.31722853705287
+    ],
+    "samples_seconds": [
+      128.92622866854072,
+      128.55720251053572,
+      128.4555795416236
+    ],
+    "p50_seconds": 128.55720251053572,
+    "p90_seconds": 128.85242343693972,
+    "global_tokens_per_second": 1019.5617004753832,
+    "global_tokens_per_second_samples": [
+      1016.6434041670132,
+      1019.5617004753832,
+      1020.368289705381
+    ],
+    "peak_allocated_gib_max_rank": 8.725813865661621,
+    "peak_reserved_gib_max_rank": 11.314453125,
+    "loss_last": 8.921364784240723,
+    "optimizer_included": true,
+    "global_batch_tokens": 131072,
+    "parameter_count": 374491328
+  },
+  "route_health": {
+    "status": "not_measured",
+    "scope": "full-model smoke route snapshot not included in timing"
+  },
+  "provenance": {
+    "controller_git_sha": "cfa271f139c018312ddcad87d9c038076eccd434",
+    "source_sha": "cfa271f139c018312ddcad87d9c038076eccd434",
+    "source_file_sha256": {
+      "fla/layers/state_moe_exact.py": "cb2156ebdd541199685f3b107fa3e3109b37ba8f9c683faa4fe487bd2aa5592b",
+      "fla/ops/state_moe/exact.py": "c6096d44653ae5c2dfaa0686175451c44b2e4de1c7eaaa94b29e43163ffd5caf",
+      "iteration/state_moe_gdn_round1/profiling/benchmark_d_aligned_full_model_h20.py": "282df9122cb8f6376ae70ebff71769050aacc154c952610c00578b4a178fd108"
+    }
+  }
+}

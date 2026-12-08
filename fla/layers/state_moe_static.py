@@ -43,6 +43,11 @@ class StateMoEStatic(StateMoEBackbone):
         write_gate_mode: str = 'selected_sigmoid',
         write_only_readout: bool = False,
         write_only_query_tile: int | None = None,
+        router_bias_enabled: bool = False,
+        router_bias_step: float = 0.05,
+        router_bias_momentum: float = 0.9,
+        router_bias_max: float = 2.0,
+        router_bias_update_interval: int = 8,
         **kwargs,
     ) -> None:
         if kwargs:
@@ -54,6 +59,8 @@ class StateMoEStatic(StateMoEBackbone):
         if chunk_size < 1:
             raise ValueError('chunk_size must be positive.')
         write_gate_mode = StateMoEBackbone.validate_write_gate_mode(write_gate_mode)
+        if router_bias_step < 0 or not 0 <= router_bias_momentum < 1 or router_bias_max <= 0 or router_bias_update_interval < 1:
+            raise ValueError('invalid router bias settings')
 
         super().__init__(
             hidden_size=hidden_size,
@@ -73,6 +80,14 @@ class StateMoEStatic(StateMoEBackbone):
         self.write_gate_mode = write_gate_mode
         self.write_only_readout = write_only_readout
         self.write_only_query_tile = write_only_query_tile
+        self.router_bias_enabled = bool(router_bias_enabled)
+        self.router_bias_step = float(router_bias_step)
+        self.router_bias_momentum = float(router_bias_momentum)
+        self.router_bias_max = float(router_bias_max)
+        self.router_bias_update_interval = int(router_bias_update_interval)
+        self.register_buffer('router_bias_pending_counts', torch.zeros(num_experts), persistent=False)
+        self._router_bias_forward_count = 0
+        self.register_buffer('router_bias', torch.zeros(num_experts), persistent=True)
 
         # These tables are deliberately independent.  A gradient reaches the
         # write table through the selected continuous write gate, and reaches
@@ -92,6 +107,8 @@ class StateMoEStatic(StateMoEBackbone):
         write_keys = F.normalize(self.write_route_keys.float(), p=2, dim=-1)
         read_keys = F.normalize(self.read_route_keys.float(), p=2, dim=-1)
         write_logits = torch.einsum('btk,ek->bte', key_address, write_keys)
+        if self.router_bias_enabled:
+            write_logits = write_logits + self.router_bias.to(device=write_logits.device)
         read_logits = torch.einsum('btk,ek->bte', query_address, read_keys)
 
         # Route IDs are shared across heads and only need int32 on the GPU.
@@ -99,6 +116,20 @@ class StateMoEStatic(StateMoEBackbone):
         # dispatch kernel without changing the hard Top-1/Top-2 contract.
         write_idx = write_logits.argmax(dim=-1)
         write_idx = write_idx.to(dtype=torch.int32)
+        if self.router_bias_enabled and self.training and torch.is_grad_enabled():
+            with torch.no_grad():
+                counts = torch.bincount(write_idx.detach().reshape(-1), minlength=self.num_experts).float()
+                self.router_bias_pending_counts.add_(counts)
+                self._router_bias_forward_count += 1
+                if self._router_bias_forward_count % self.router_bias_update_interval == 0:
+                    aggregate_counts = self.router_bias_pending_counts.clone()
+                    if torch.distributed.is_available() and torch.distributed.is_initialized():
+                        torch.distributed.all_reduce(aggregate_counts, op=torch.distributed.ReduceOp.SUM)
+                    target = aggregate_counts.mean()
+                    correction = (target - aggregate_counts) / target.clamp_min(1.0)
+                    self.router_bias.mul_(self.router_bias_momentum).add_(self.router_bias_step * correction)
+                    self.router_bias.clamp_(-self.router_bias_max, self.router_bias_max)
+                    self.router_bias_pending_counts.zero_()
         write_gate = self.compute_write_gate(
             write_logits,
             write_idx,

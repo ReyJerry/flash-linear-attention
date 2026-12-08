@@ -31,7 +31,7 @@ from fla.modules import GatedMLP  # noqa: E402
 
 
 class SBlock(nn.Module):
-    def __init__(self, query_tile: int | None = None) -> None:
+    def __init__(self, query_tile: int | None = None, router_bias: bool = False) -> None:
         super().__init__()
         self.attn_norm = nn.RMSNorm(1024, eps=1e-5)
         self.attn = StateMoEStatic(
@@ -47,6 +47,8 @@ class SBlock(nn.Module):
             write_gate_mode="softmax_top1",
             write_only_readout=True,
             write_only_query_tile=query_tile,
+            router_bias_enabled=router_bias,
+            router_bias_update_interval=8,
         )
         self.mlp_norm = nn.RMSNorm(1024, eps=1e-5)
         self.mlp = GatedMLP(hidden_size=1024, intermediate_size=2816, hidden_act="swish", fuse_swiglu=False)
@@ -61,10 +63,10 @@ class SBlock(nn.Module):
 
 
 class SBackbone(nn.Module):
-    def __init__(self, query_tile: int | None = None) -> None:
+    def __init__(self, query_tile: int | None = None, router_bias: bool = False) -> None:
         super().__init__()
         self.embed_tokens = nn.Embedding(32000, 1024)
-        self.layers = nn.ModuleList([SBlock(query_tile=query_tile) for _ in range(24)])
+        self.layers = nn.ModuleList([SBlock(query_tile=query_tile, router_bias=router_bias) for _ in range(24)])
         self.final_norm = nn.RMSNorm(1024, eps=1e-5)
         self.lm_head = nn.Linear(1024, 32000, bias=False)
 
@@ -86,6 +88,7 @@ def main() -> None:
     parser.add_argument("--warmup-steps", type=int, default=1)
     parser.add_argument("--measure-steps", type=int, default=3)
     parser.add_argument("--query-tile", type=int, default=None)
+    parser.add_argument("--router-bias", action="store_true")
     args = parser.parse_args()
 
     rank, world_size, local_rank, distributed = initialize_distributed()
@@ -104,7 +107,7 @@ def main() -> None:
         batch_size=1,
         device=device,
     )
-    model = SBackbone(query_tile=args.query_tile).to(device=device, dtype=torch.bfloat16).train()
+    model = SBackbone(query_tile=args.query_tile, router_bias=args.router_bias).to(device=device, dtype=torch.bfloat16).train()
     profile = _profile_ddp_training(
         model,
         list(batches),

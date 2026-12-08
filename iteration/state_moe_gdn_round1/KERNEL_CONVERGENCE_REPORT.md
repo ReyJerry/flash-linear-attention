@@ -90,6 +90,11 @@ an unresolved step-tail variance and is not a stable formal throughput result.
 Raw evidence is in
 `runs/refine_s_aligned_full_model_exact_runtime_h20_20261208_stable/`.
 
+A query-tile32 sweep is slower and has worse tail variance, with P50 `15.629 s`,
+P90 `28.132 s`, and samples rising from `10.785 s` to `29.694 s`. It is
+rejected as a tuning direction. Raw evidence is in
+`runs/refine_s_aligned_full_model_exact_tile32_h20_20261208_stable/`.
+
 ## Current validation state
 
 - Python compilation and whitespace checks are run locally.

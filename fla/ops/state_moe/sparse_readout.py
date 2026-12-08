@@ -263,7 +263,7 @@ if triton is not None:
         stride_cs_n, stride_cs_h, stride_cs_k,
         stride_task_q, stride_task_event, stride_task_local,
         stride_task_weight, stride_edge_n, stride_edge_h,
-        TILE_COUNT: tl.constexpr, QUERY_TILE: tl.constexpr, CHUNK: tl.constexpr,
+        TILE_COUNT, QUERY_TILE: tl.constexpr, CHUNK: tl.constexpr,
         BK: tl.constexpr, BV: tl.constexpr,
     ):
         """Owner-major query tile readout with the baseline event semantics.
@@ -357,7 +357,7 @@ if triton is not None:
         stride_do_b, stride_do_t, stride_do_h, stride_do_v,
         stride_task_q, stride_task_event, stride_task_local, stride_task_weight,
         stride_dread_n,
-        TILE_COUNT: tl.constexpr, QUERY_TILE: tl.constexpr, CHUNK: tl.constexpr,
+        TILE_COUNT, QUERY_TILE: tl.constexpr, CHUNK: tl.constexpr,
         BK: tl.constexpr, BV: tl.constexpr,
     ):
         pid = tl.program_id(0).to(tl.int64)
@@ -448,7 +448,7 @@ if triton is not None:
         stride_dev_n, stride_dev_h, stride_dev_v, stride_deg_n,
         stride_dcs_n, stride_dcs_h, stride_dcs_k,
         stride_dread_n,
-        TILE_COUNT: tl.constexpr, QUERY_TILE: tl.constexpr, CHUNK: tl.constexpr,
+        TILE_COUNT, QUERY_TILE: tl.constexpr, CHUNK: tl.constexpr,
         BK: tl.constexpr, BV: tl.constexpr,
     ):
         pid = tl.program_id(0).to(tl.int64)
@@ -566,7 +566,7 @@ if triton is not None:
         stride_dev_n, stride_dev_h, stride_dev_v, stride_deg_n,
         stride_dcs_n, stride_dcs_h, stride_dcs_k,
         stride_dread_n,
-        TILE_COUNT: tl.constexpr, QUERY_TILE: tl.constexpr, CHUNK: tl.constexpr,
+        TILE_COUNT, QUERY_TILE: tl.constexpr, CHUNK: tl.constexpr,
         BK: tl.constexpr, BV: tl.constexpr,
     ):
         """Owner-major fixed-route VJP for real compact write chunks.
@@ -802,8 +802,8 @@ def owner_major_sparse_readout_query_tiles(
             event_k.stride(0), event_k.stride(1), event_v_new.stride(0), event_v_new.stride(1), event_g_cumsum.stride(0),
             chunk_states.stride(0), chunk_states.stride(1), chunk_states.stride(2),
             read_plan.task_query_ids.stride(0), read_plan.task_event_ids.stride(0), read_plan.task_owner_local_rank.stride(0),
-            task_weights.stride(0), edge_output.stride(0), edge_output.stride(1),
-            TILE_COUNT=tile_count, QUERY_TILE=query_tile, CHUNK=write_plan.chunk_size, BK=key_dim, BV=64,
+            task_weights.stride(0), edge_output.stride(0), edge_output.stride(1), tile_count,
+            QUERY_TILE=query_tile, CHUNK=write_plan.chunk_size, BK=key_dim, BV=64,
             num_warps=4, num_stages=2,
         )
 
@@ -1055,8 +1055,8 @@ def owner_major_sparse_readout_vjp_query_tiles(
             dq.stride(0), dq.stride(1), dq.stride(2), dq.stride(3),
             devent_k.stride(0), devent_k.stride(1), devent_k.stride(2),
             devent_v.stride(0), devent_v.stride(1), devent_v.stride(2), devent_g.stride(0),
-            dchunk.stride(0), dchunk.stride(1), dchunk.stride(2), dread_tasks.stride(0),
-            TILE_COUNT=tile_count, QUERY_TILE=query_tile, CHUNK=write_plan.chunk_size, BK=key_dim, BV=64,
+            dchunk.stride(0), dchunk.stride(1), dchunk.stride(2), dread_tasks.stride(0), tile_count,
+            QUERY_TILE=query_tile, CHUNK=write_plan.chunk_size, BK=key_dim, BV=64,
             num_warps=4, num_stages=2,
         )
         dread_flat.index_add_(0, read_plan.task_edge_ids.to(torch.long), dread_tasks)

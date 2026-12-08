@@ -1,0 +1,1087 @@
+{
+  "device": "NVIDIA H20",
+  "torch": "2.9.0+cu128",
+  "timestamp": "2026-12-08T06:17:19+0000",
+  "component_vjp": [
+    {
+      "name": "balanced_T512_bv128_split",
+      "fwd": {
+        "max_abs": 0.00044671446084976196,
+        "rel_l2": 0.002960692566524522,
+        "cos": 0.9999956488609314
+      },
+      "dq": {
+        "max_abs": 0.0028630495071411133,
+        "rel_l2": 0.002407749818079057,
+        "cos": 0.9999971389770508
+      },
+      "d_event_k": {
+        "max_abs": 0.003137528896331787,
+        "rel_l2": 0.0023467932188874917,
+        "cos": 0.9999971985816956
+      },
+      "d_event_u": {
+        "max_abs": 0.0010627061128616333,
+        "rel_l2": 0.0028768922268065313,
+        "cos": 0.9999958872795105
+      },
+      "d_event_g": {
+        "max_abs": 1.7881393432617188e-07,
+        "rel_l2": 2.898905614123589e-07,
+        "cos": 1.0
+      },
+      "d_chunk_states": {
+        "max_abs": 0.0007973760366439819,
+        "rel_l2": 0.002344610855456699,
+        "cos": 0.9999972581863403
+      },
+      "d_read_weight": {
+        "max_abs": 2.980232238769531e-07,
+        "rel_l2": 2.1719075732320728e-07,
+        "cos": 1.0
+      }
+    },
+    {
+      "name": "balanced_T512_bv128_tape",
+      "fwd": {
+        "max_abs": 0.00044671446084976196,
+        "rel_l2": 0.002960692566524522,
+        "cos": 0.9999956488609314
+      },
+      "dq": {
+        "max_abs": 0.0028630495071411133,
+        "rel_l2": 0.002407749818079057,
+        "cos": 0.9999971389770508
+      },
+      "d_event_k": {
+        "max_abs": 0.003137528896331787,
+        "rel_l2": 0.0023467932188874917,
+        "cos": 0.9999971985816956
+      },
+      "d_event_u": {
+        "max_abs": 0.0010627061128616333,
+        "rel_l2": 0.0028768922268065313,
+        "cos": 0.9999958872795105
+      },
+      "d_event_g": {
+        "max_abs": 1.7881393432617188e-07,
+        "rel_l2": 2.902210523629183e-07,
+        "cos": 1.0
+      },
+      "d_chunk_states": {
+        "max_abs": 0.0007973760366439819,
+        "rel_l2": 0.002344610855456699,
+        "cos": 0.9999972581863403
+      },
+      "d_read_weight": {
+        "max_abs": 2.980232238769531e-07,
+        "rel_l2": 2.1719075732320728e-07,
+        "cos": 1.0
+      }
+    },
+    {
+      "name": "skewed_B2_T257_init_w0_bv64_split",
+      "fwd": {
+        "max_abs": 0.0004193931818008423,
+        "rel_l2": 0.0024052756109310537,
+        "cos": 0.9999971985816956
+      },
+      "dq": {
+        "max_abs": 0.0020365118980407715,
+        "rel_l2": 0.0021240576306738785,
+        "cos": 0.9999977350234985
+      },
+      "d_event_k": {
+        "max_abs": 0.0024601221084594727,
+        "rel_l2": 0.002362610674802208,
+        "cos": 0.9999972581863403
+      },
+      "d_event_u": {
+        "max_abs": 0.0007794098928570747,
+        "rel_l2": 0.0028839607418075504,
+        "cos": 0.999995768070221
+      },
+      "d_event_g": {
+        "max_abs": 0.0007685571908950806,
+        "rel_l2": 0.0011577726144949855,
+        "cos": 0.9999992847442627
+      },
+      "d_chunk_states": {
+        "max_abs": 0.00045461952686309814,
+        "rel_l2": 0.0023103191085020727,
+        "cos": 0.9999973773956299
+      },
+      "d_read_weight": {
+        "max_abs": 0.0009742528200149536,
+        "rel_l2": 0.0008398180104322326,
+        "cos": 0.9999996423721313
+      },
+      "d_initial": {
+        "max_abs": 0.0006549656391143799,
+        "rel_l2": 0.0023918072261088935,
+        "cos": 0.9999971985816956
+      }
+    },
+    {
+      "name": "skewed_B2_T257_init_w0_bv128_tape",
+      "fwd": {
+        "max_abs": 0.0004193931818008423,
+        "rel_l2": 0.0024052756109310537,
+        "cos": 0.9999971985816956
+      },
+      "dq": {
+        "max_abs": 0.002549886703491211,
+        "rel_l2": 0.0021034488020039775,
+        "cos": 0.9999977350234985
+      },
+      "d_event_k": {
+        "max_abs": 0.0016680359840393066,
+        "rel_l2": 0.0022973288337470765,
+        "cos": 0.9999973773956299
+      },
+      "d_event_u": {
+        "max_abs": 0.0007794098928570747,
+        "rel_l2": 0.0028839607418075504,
+        "cos": 0.999995768070221
+      },
+      "d_event_g": {
+        "max_abs": 0.0007684677839279175,
+        "rel_l2": 0.001157729602523379,
+        "cos": 0.9999994039535522
+      },
+      "d_chunk_states": {
+        "max_abs": 0.00045461952686309814,
+        "rel_l2": 0.0023103191085020727,
+        "cos": 0.9999973773956299
+      },
+      "d_read_weight": {
+        "max_abs": 0.0009742528200149536,
+        "rel_l2": 0.0008398232218952772,
+        "cos": 0.9999997019767761
+      },
+      "d_initial": {
+        "max_abs": 0.0006549656391143799,
+        "rel_l2": 0.0023918072261088935,
+        "cos": 0.9999971985816956
+      }
+    },
+    {
+      "name": "collapsed100_T512_init_bv128_split",
+      "fwd": {
+        "max_abs": 0.0004409477114677429,
+        "rel_l2": 0.00230004967584445,
+        "cos": 0.9999973177909851
+      },
+      "dq": {
+        "max_abs": 0.0021523237228393555,
+        "rel_l2": 0.0018184226362511274,
+        "cos": 0.9999984502792358
+      },
+      "d_event_k": {
+        "max_abs": 0.002504795789718628,
+        "rel_l2": 0.0023412390682641237,
+        "cos": 0.9999971389770508
+      },
+      "d_event_u": {
+        "max_abs": 0.0007188692688941956,
+        "rel_l2": 0.002864903077600604,
+        "cos": 0.9999958872795105
+      },
+      "d_event_g": {
+        "max_abs": 0.0004959627985954285,
+        "rel_l2": 0.0005627144492562147,
+        "cos": 0.9999998807907104
+      },
+      "d_chunk_states": {
+        "max_abs": 0.0006416440010070801,
+        "rel_l2": 0.0023558266858567847,
+        "cos": 0.9999972581863403
+      },
+      "d_read_weight": {
+        "max_abs": 0.001455545425415039,
+        "rel_l2": 0.00032258123738278623,
+        "cos": 1.0
+      },
+      "d_initial": {
+        "max_abs": 0.0024427175521850586,
+        "rel_l2": 0.002345809311339363,
+        "cos": 0.9999971389770508
+      }
+    },
+    {
+      "name": "collapsed100_T512_init_bv128_tape",
+      "fwd": {
+        "max_abs": 0.0004409477114677429,
+        "rel_l2": 0.00230004967584445,
+        "cos": 0.9999973177909851
+      },
+      "dq": {
+        "max_abs": 0.0021523237228393555,
+        "rel_l2": 0.0018184226362511274,
+        "cos": 0.9999984502792358
+      },
+      "d_event_k": {
+        "max_abs": 0.002504795789718628,
+        "rel_l2": 0.0023412390682641237,
+        "cos": 0.9999971389770508
+      },
+      "d_event_u": {
+        "max_abs": 0.0007188692688941956,
+        "rel_l2": 0.002864903077600604,
+        "cos": 0.9999958872795105
+      },
+      "d_event_g": {
+        "max_abs": 0.0004959627985954285,
+        "rel_l2": 0.0005627144492562147,
+        "cos": 0.9999998807907104
+      },
+      "d_chunk_states": {
+        "max_abs": 0.0006416440010070801,
+        "rel_l2": 0.0023558266858567847,
+        "cos": 0.9999972581863403
+      },
+      "d_read_weight": {
+        "max_abs": 0.001455545425415039,
+        "rel_l2": 0.00032258123738278623,
+        "cos": 1.0
+      },
+      "d_initial": {
+        "max_abs": 0.0024427175521850586,
+        "rel_l2": 0.002345809311339363,
+        "cos": 0.9999971389770508
+      }
+    }
+  ],
+  "e2e_parity": {
+    "s_e2e_split_vs_ref": {
+      "fwd": {
+        "max_abs": 0.00048828125,
+        "rel_l2": 0.0033560804863066317,
+        "cos": 0.9999943971633911
+      },
+      "final_state": {
+        "max_abs": 0.0033251941204071045,
+        "rel_l2": 0.0028978795980264564,
+        "cos": 0.9999958276748657
+      },
+      "dq": {
+        "max_abs": 0.00390625,
+        "rel_l2": 0.0029016740538750775,
+        "cos": 0.9999958276748657
+      },
+      "dk": {
+        "max_abs": 0.0078125,
+        "rel_l2": 0.004168299770687366,
+        "cos": 0.9999913573265076
+      },
+      "dv": {
+        "max_abs": 0.0009765625,
+        "rel_l2": 0.003157350578517054,
+        "cos": 0.9999951124191284
+      },
+      "dg": {
+        "max_abs": 0.005879223346710205,
+        "rel_l2": 0.0022741647166387323,
+        "cos": 0.9999974370002747
+      },
+      "dbeta": {
+        "max_abs": 0.003054797649383545,
+        "rel_l2": 0.0024304238620230572,
+        "cos": 0.9999969005584717
+      },
+      "d_read_weight": {
+        "max_abs": 0.001960441470146179,
+        "rel_l2": 0.0019246834530390739,
+        "cos": 0.999998152256012
+      },
+      "d_init": {
+        "max_abs": 0.001953125,
+        "rel_l2": 0.002804598236581649,
+        "cos": 0.9999960660934448
+      }
+    },
+    "s_e2e_tape_vs_split": {
+      "fwd": {
+        "max_abs": 0.0,
+        "rel_l2": 0.0,
+        "cos": 1.0
+      },
+      "final_state": {
+        "max_abs": 0.0,
+        "rel_l2": 0.0,
+        "cos": 1.0
+      },
+      "dq": {
+        "max_abs": 0.0,
+        "rel_l2": 0.0,
+        "cos": 1.0
+      },
+      "dk": {
+        "max_abs": 0.0,
+        "rel_l2": 0.0,
+        "cos": 1.0
+      },
+      "dv": {
+        "max_abs": 0.0,
+        "rel_l2": 0.0,
+        "cos": 1.0
+      },
+      "dg": {
+        "max_abs": 0.0,
+        "rel_l2": 0.0,
+        "cos": 1.0
+      },
+      "dbeta": {
+        "max_abs": 0.0,
+        "rel_l2": 0.0,
+        "cos": 0.9999999403953552
+      },
+      "d_read_weight": {
+        "max_abs": 0.0,
+        "rel_l2": 0.0,
+        "cos": 1.0
+      },
+      "d_init": {
+        "max_abs": 0.0,
+        "rel_l2": 0.0,
+        "cos": 1.0
+      }
+    },
+    "s_e1_vs_gdn": {
+      "fwd": {
+        "max_abs": 1.52587890625e-05,
+        "rel_l2": 2.4892904465427833e-06,
+        "cos": 1.0000001192092896
+      },
+      "dq": {
+        "max_abs": 0.00390625,
+        "rel_l2": 0.0010709598823472302,
+        "cos": 0.999999463558197
+      },
+      "dk": {
+        "max_abs": 0.00390625,
+        "rel_l2": 0.0031185666860974316,
+        "cos": 0.9999951124191284
+      },
+      "dv": {
+        "max_abs": 0.0009765625,
+        "rel_l2": 0.0018994407701055471,
+        "cos": 0.9999982118606567
+      },
+      "dg": {
+        "max_abs": 0.0029256045818328857,
+        "rel_l2": 0.0020251225570098595,
+        "cos": 0.9999979734420776
+      },
+      "dbeta": {
+        "max_abs": 0.0027472078800201416,
+        "rel_l2": 0.0017060569475935994,
+        "cos": 0.9999985694885254
+      }
+    },
+    "m1_e1_vs_gdn": {
+      "fwd": {
+        "max_abs": 0.00048828125,
+        "rel_l2": 0.0040063877779917875,
+        "cos": 0.9999920129776001
+      },
+      "dq": {
+        "max_abs": 0.261962890625,
+        "rel_l2": 0.1249046337522543,
+        "cos": 0.9921687841415405
+      },
+      "dk": {
+        "max_abs": 0.234375,
+        "rel_l2": 0.12608320003576864,
+        "cos": 0.9920197129249573
+      },
+      "dv": {
+        "max_abs": 0.00146484375,
+        "rel_l2": 0.004325247465421354,
+        "cos": 0.9999905824661255
+      },
+      "dg": {
+        "max_abs": 0.0051607489585876465,
+        "rel_l2": 0.0037704585382092237,
+        "cos": 0.9999929666519165
+      },
+      "dbeta": {
+        "max_abs": 0.006106644868850708,
+        "rel_l2": 0.0040963853857436325,
+        "cos": 0.9999915361404419
+      }
+    },
+    "m1_multi_expert_vs_ref": {
+      "fwd": {
+        "max_abs": 0.00048828125,
+        "rel_l2": 0.0028688776862726318,
+        "cos": 0.9999959468841553
+      },
+      "final_state": {
+        "max_abs": 0.002747267484664917,
+        "rel_l2": 0.0024457313466367736,
+        "cos": 0.9999969601631165
+      },
+      "dq": {
+        "max_abs": 0.00390625,
+        "rel_l2": 0.003078934172347889,
+        "cos": 0.999995231628418
+      },
+      "dk": {
+        "max_abs": 0.0078125,
+        "rel_l2": 0.003988078573059937,
+        "cos": 0.9999920725822449
+      },
+      "dv": {
+        "max_abs": 0.001953125,
+        "rel_l2": 0.0031310600121488203,
+        "cos": 0.999995231628418
+      },
+      "dg": {
+        "max_abs": 0.005710233002901077,
+        "rel_l2": 0.002301631145681335,
+        "cos": 0.9999973177909851
+      },
+      "dbeta": {
+        "max_abs": 0.0027861297130584717,
+        "rel_l2": 0.0022877810331133476,
+        "cos": 0.9999974966049194
+      },
+      "d_init": {
+        "max_abs": 0.0009765625,
+        "rel_l2": 0.0016025208782523188,
+        "cos": 0.9999987483024597
+      }
+    }
+  },
+  "benchmarks": {
+    "T512_balanced": {
+      "g64": {
+        "fwd_ms": 0.6378,
+        "bwd_ms": 0.8172,
+        "total_ms": 1.4622
+      },
+      "m1_opt": {
+        "fwd_ms": 1.3518,
+        "bwd_ms": 1.0548,
+        "total_ms": 2.4064,
+        "ratio_vs_g64": 1.646
+      },
+      "s_tc_split_bv128_r256": {
+        "fwd_ms": 1.7115,
+        "bwd_ms": 1.2139,
+        "total_ms": 2.9225,
+        "ratio_vs_g64": 1.999
+      }
+    },
+    "T2048_balanced": {
+      "g64": {
+        "fwd_ms": 0.6472,
+        "bwd_ms": 0.8228,
+        "total_ms": 1.4625
+      },
+      "m1_opt": {
+        "fwd_ms": 1.3342,
+        "bwd_ms": 1.0548,
+        "total_ms": 2.3861,
+        "ratio_vs_g64": 1.632
+      },
+      "s_tc_split_bv128_r256": {
+        "fwd_ms": 1.7179,
+        "bwd_ms": 1.1929,
+        "total_ms": 2.9088,
+        "ratio_vs_g64": 1.989
+      }
+    },
+    "T4096_balanced": {
+      "g64": {
+        "fwd_ms": 0.6279,
+        "bwd_ms": 0.8201,
+        "total_ms": 1.4501
+      },
+      "m1_opt": {
+        "fwd_ms": 1.3472,
+        "bwd_ms": 1.0734,
+        "total_ms": 2.4212,
+        "ratio_vs_g64": 1.67
+      },
+      "s_tc_split_bv128_r256": {
+        "fwd_ms": 1.8025,
+        "bwd_ms": 1.1235,
+        "total_ms": 2.9229,
+        "ratio_vs_g64": 2.016
+      },
+      "s_tc_split_bv64_r256": {
+        "fwd_ms": 1.7685,
+        "bwd_ms": 1.1785,
+        "total_ms": 2.9624,
+        "ratio_vs_g64": 2.043
+      },
+      "s_tc_split_bv128_r128": {
+        "fwd_ms": 1.786,
+        "bwd_ms": 0.9938,
+        "total_ms": 2.775,
+        "ratio_vs_g64": 1.914
+      },
+      "s_tc_split_bv128_r512": {
+        "fwd_ms": 1.7873,
+        "bwd_ms": 1.1221,
+        "total_ms": 2.9153,
+        "ratio_vs_g64": 2.01
+      },
+      "s_tc_tape_bv128_r256": {
+        "fwd_ms": 1.8056,
+        "bwd_ms": 1.1747,
+        "total_ms": 2.979,
+        "ratio_vs_g64": 2.054
+      }
+    },
+    "T4096_skewed50": {
+      "g64": {
+        "fwd_ms": 0.6339,
+        "bwd_ms": 0.8243,
+        "total_ms": 1.462
+      },
+      "m1_opt": {
+        "fwd_ms": 1.3374,
+        "bwd_ms": 1.0588,
+        "total_ms": 2.3996,
+        "ratio_vs_g64": 1.641
+      },
+      "s_tc_split_bv128_r256": {
+        "fwd_ms": 1.7898,
+        "bwd_ms": 1.1093,
+        "total_ms": 2.9034,
+        "ratio_vs_g64": 1.986
+      },
+      "s_tc_split_bv64_r256": {
+        "fwd_ms": 1.7277,
+        "bwd_ms": 1.183,
+        "total_ms": 2.9142,
+        "ratio_vs_g64": 1.993
+      },
+      "s_tc_split_bv128_r128": {
+        "fwd_ms": 1.7774,
+        "bwd_ms": 0.9973,
+        "total_ms": 2.7783,
+        "ratio_vs_g64": 1.9
+      },
+      "s_tc_split_bv128_r512": {
+        "fwd_ms": 1.7797,
+        "bwd_ms": 1.1314,
+        "total_ms": 2.915,
+        "ratio_vs_g64": 1.994
+      },
+      "s_tc_tape_bv128_r256": {
+        "fwd_ms": 1.8057,
+        "bwd_ms": 1.1748,
+        "total_ms": 2.982,
+        "ratio_vs_g64": 2.04
+      }
+    },
+    "T4096_collapsed100": {
+      "g64": {
+        "fwd_ms": 0.6357,
+        "bwd_ms": 0.8067,
+        "total_ms": 1.4436
+      },
+      "m1_opt": {
+        "fwd_ms": 1.3284,
+        "bwd_ms": 1.0574,
+        "total_ms": 2.3838,
+        "ratio_vs_g64": 1.651
+      },
+      "s_tc_split_bv128_r256": {
+        "fwd_ms": 1.7245,
+        "bwd_ms": 1.1832,
+        "total_ms": 2.9012,
+        "ratio_vs_g64": 2.01
+      },
+      "s_tc_split_bv64_r256": {
+        "fwd_ms": 1.7394,
+        "bwd_ms": 1.1884,
+        "total_ms": 2.9314,
+        "ratio_vs_g64": 2.031
+      },
+      "s_tc_split_bv128_r128": {
+        "fwd_ms": 1.7441,
+        "bwd_ms": 1.0659,
+        "total_ms": 2.812,
+        "ratio_vs_g64": 1.948
+      },
+      "s_tc_split_bv128_r512": {
+        "fwd_ms": 1.7572,
+        "bwd_ms": 1.1873,
+        "total_ms": 2.9545,
+        "ratio_vs_g64": 2.047
+      },
+      "s_tc_tape_bv128_r256": {
+        "fwd_ms": 1.7432,
+        "bwd_ms": 1.2261,
+        "total_ms": 2.9716,
+        "ratio_vs_g64": 2.058
+      }
+    },
+    "T8192_balanced": {
+      "g64": {
+        "fwd_ms": 0.6529,
+        "bwd_ms": 0.8471,
+        "total_ms": 1.5136
+      },
+      "m1_opt": {
+        "fwd_ms": 1.3571,
+        "bwd_ms": 1.0647,
+        "total_ms": 2.4208,
+        "ratio_vs_g64": 1.599
+      },
+      "s_tc_split_bv128_r256": {
+        "fwd_ms": 1.9719,
+        "bwd_ms": 1.3061,
+        "total_ms": 3.2866,
+        "ratio_vs_g64": 2.171
+      }
+    }
+  },
+  "profiler_t4096": {
+    "g64": [
+      {
+        "name": "ChunkGatedDeltaRuleFunctionBackward",
+        "cuda_us": 297.79,
+        "cpu_us": 998.33,
+        "calls": 1
+      },
+      {
+        "name": "chunk_gated_delta_rule_bwd_kernel_dhu_blockdim64",
+        "cuda_us": 124.13,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "ChunkGatedDeltaRuleFunction",
+        "cuda_us": 118.31,
+        "cpu_us": 859.96,
+        "calls": 1
+      },
+      {
+        "name": "Activity Buffer Request",
+        "cuda_us": 118.31,
+        "cpu_us": 1130.7,
+        "calls": 1
+      },
+      {
+        "name": "chunk_gated_delta_rule_fwd_kernel_h_blockdim64",
+        "cuda_us": 91.14,
+        "cpu_us": 0,
+        "calls": 2
+      },
+      {
+        "name": "chunk_gated_delta_rule_bwd_kernel_wy_dqkg",
+        "cuda_us": 87.68,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "chunk_gated_delta_rule_fwd_kernel_inter_solve",
+        "cuda_us": 26.05,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "chunk_fwd_kernel_o",
+        "cuda_us": 21.82,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "aten::mul",
+        "cuda_us": 20.9,
+        "cpu_us": 92.76,
+        "calls": 2
+      },
+      {
+        "name": "chunk_gated_delta_rule_fwd_kernel_wy",
+        "cuda_us": 16.99,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "chunk_gated_delta_rule_fwd_kernel_intra_sub_chunk",
+        "cuda_us": 15.2,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "void at::native::elementwise_kernel<128, 4, at::native::gpu_kernel_impl_nocast<a",
+        "cuda_us": 13.86,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "chunk_bwd_kernel_dv_local",
+        "cuda_us": 12.74,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "l2norm_bwd_kernel",
+        "cuda_us": 8.9,
+        "cpu_us": 0,
+        "calls": 2
+      },
+      {
+        "name": "aten::sum",
+        "cuda_us": 8.48,
+        "cpu_us": 34.55,
+        "calls": 1
+      },
+      {
+        "name": "void at::native::reduce_kernel<512, 1, at::native::ReduceOp<c10::BFloat16, at::n",
+        "cuda_us": 7.68,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "l2norm_fwd_kernel",
+        "cuda_us": 7.58,
+        "cpu_us": 0,
+        "calls": 2
+      },
+      {
+        "name": "void at::native::vectorized_elementwise_kernel<8, at::native::BinaryFunctor<c10:",
+        "cuda_us": 7.04,
+        "cpu_us": 0,
+        "calls": 1
+      }
+    ],
+    "m1_opt": [
+      {
+        "name": "ChunkGatedDeltaRuleFunctionBackward",
+        "cuda_us": 218.66,
+        "cpu_us": 706.62,
+        "calls": 1
+      },
+      {
+        "name": "ChunkGatedDeltaRuleFunction",
+        "cuda_us": 113.73,
+        "cpu_us": 622.73,
+        "calls": 1
+      },
+      {
+        "name": "chunk_gated_delta_rule_bwd_kernel_wy_dqkg",
+        "cuda_us": 90.18,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "chunk_gated_delta_rule_fwd_kernel_h_blockdim64",
+        "cuda_us": 67.1,
+        "cpu_us": 0,
+        "calls": 2
+      },
+      {
+        "name": "chunk_gated_delta_rule_bwd_kernel_dhu_blockdim64",
+        "cuda_us": 51.52,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "chunk_gated_delta_rule_fwd_kernel_inter_solve",
+        "cuda_us": 29.5,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "chunk_fwd_kernel_o",
+        "cuda_us": 25.92,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "aten::mul",
+        "cuda_us": 21.22,
+        "cpu_us": 29.48,
+        "calls": 2
+      },
+      {
+        "name": "_m1_permute_qkvgb_kernel",
+        "cuda_us": 20.86,
+        "cpu_us": 0,
+        "calls": 2
+      },
+      {
+        "name": "chunk_gated_delta_rule_fwd_kernel_wy",
+        "cuda_us": 17.66,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "chunk_gated_delta_rule_fwd_kernel_intra_sub_chunk",
+        "cuda_us": 15.74,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "chunk_bwd_kernel_dv_local",
+        "cuda_us": 14.85,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "void at::native::elementwise_kernel<128, 4, at::native::gpu_kernel_impl_nocast<a",
+        "cuda_us": 13.92,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "aten::cumsum",
+        "cuda_us": 12.7,
+        "cpu_us": 60.72,
+        "calls": 4
+      },
+      {
+        "name": "_M1PackQKVGBFn",
+        "cuda_us": 11.74,
+        "cpu_us": 85.79,
+        "calls": 1
+      },
+      {
+        "name": "_write_rank_table_kernel",
+        "cuda_us": 10.59,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "_M1PackQKVGBFnBackward",
+        "cuda_us": 9.12,
+        "cpu_us": 63.38,
+        "calls": 1
+      },
+      {
+        "name": "l2norm_bwd_kernel",
+        "cuda_us": 8.99,
+        "cpu_us": 0,
+        "calls": 2
+      }
+    ],
+    "s_tc_split": [
+      {
+        "name": "_FastWriteOnlySparseReadoutFnBackward",
+        "cuda_us": 498.14,
+        "cpu_us": 775.98,
+        "calls": 1
+      },
+      {
+        "name": "_tc_owner_readout_vjp_kernel",
+        "cuda_us": 291.99,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "_FastWriteOnlySparseReadoutFn",
+        "cuda_us": 229.82,
+        "cpu_us": 1065.41,
+        "calls": 1
+      },
+      {
+        "name": "Activity Buffer Request",
+        "cuda_us": 229.82,
+        "cpu_us": 115.15,
+        "calls": 1
+      },
+      {
+        "name": "_tc_owner_readout_fwd_kernel",
+        "cuda_us": 117.68,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "chunk_gated_delta_rule_bwd_kernel_wy_dqkg",
+        "cuda_us": 90.2,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "chunk_gated_delta_rule_bwd_kernel_dhu_blockdim64",
+        "cuda_us": 84.82,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "aten::sum",
+        "cuda_us": 58.45,
+        "cpu_us": 49.9,
+        "calls": 4
+      },
+      {
+        "name": "aten::copy_",
+        "cuda_us": 55.9,
+        "cpu_us": 77.91,
+        "calls": 21
+      },
+      {
+        "name": "aten::fill_",
+        "cuda_us": 45.08,
+        "cpu_us": 61.26,
+        "calls": 19
+      },
+      {
+        "name": "aten::sort",
+        "cuda_us": 42.94,
+        "cpu_us": 35.86,
+        "calls": 1
+      },
+      {
+        "name": "void at::native::vectorized_elementwise_kernel<8, at::native::bfloat16_copy_kern",
+        "cuda_us": 31.99,
+        "cpu_us": 0,
+        "calls": 5
+      },
+      {
+        "name": "void at_cuda_detail::cub::DeviceRadixSortOnesweepKernel<at_cuda_detail::cub::Dev",
+        "cuda_us": 30.65,
+        "cpu_us": 0,
+        "calls": 4
+      },
+      {
+        "name": "void at::native::reduce_kernel<128, 4, at::native::ReduceOp<c10::BFloat16, at::n",
+        "cuda_us": 29.47,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "aten::cumsum",
+        "cuda_us": 28.31,
+        "cpu_us": 130.13,
+        "calls": 9
+      },
+      {
+        "name": "_fused_gather_kvgb_kernel",
+        "cuda_us": 28.19,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "chunk_gated_delta_rule_fwd_kernel_inter_solve",
+        "cuda_us": 27.68,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "_fused_unpack_dkvgb_kernel",
+        "cuda_us": 26.94,
+        "cpu_us": 0,
+        "calls": 1
+      }
+    ],
+    "s_tc_tape": [
+      {
+        "name": "_FastWriteOnlySparseReadoutFnBackward",
+        "cuda_us": 549.31,
+        "cpu_us": 852.84,
+        "calls": 1
+      },
+      {
+        "name": "_tc_owner_readout_vjp_tape_kernel",
+        "cuda_us": 292.19,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "_FastWriteOnlySparseReadoutFn",
+        "cuda_us": 231.68,
+        "cpu_us": 1092.22,
+        "calls": 1
+      },
+      {
+        "name": "Activity Buffer Request",
+        "cuda_us": 231.68,
+        "cpu_us": 1203.8,
+        "calls": 1
+      },
+      {
+        "name": "_tc_owner_readout_fwd_kernel",
+        "cuda_us": 117.25,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "chunk_gated_delta_rule_bwd_kernel_wy_dqkg",
+        "cuda_us": 89.7,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "chunk_gated_delta_rule_bwd_kernel_dhu_blockdim64",
+        "cuda_us": 84.7,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "aten::sum",
+        "cuda_us": 59.58,
+        "cpu_us": 48.23,
+        "calls": 4
+      },
+      {
+        "name": "aten::copy_",
+        "cuda_us": 54.56,
+        "cpu_us": 86.2,
+        "calls": 21
+      },
+      {
+        "name": "_tc_owner_tape_reduce_kernel",
+        "cuda_us": 51.78,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "aten::fill_",
+        "cuda_us": 44.22,
+        "cpu_us": 60.35,
+        "calls": 19
+      },
+      {
+        "name": "aten::sort",
+        "cuda_us": 42.46,
+        "cpu_us": 26.92,
+        "calls": 1
+      },
+      {
+        "name": "void at::native::vectorized_elementwise_kernel<8, at::native::bfloat16_copy_kern",
+        "cuda_us": 31.01,
+        "cpu_us": 0,
+        "calls": 5
+      },
+      {
+        "name": "void at_cuda_detail::cub::DeviceRadixSortOnesweepKernel<at_cuda_detail::cub::Dev",
+        "cuda_us": 30.56,
+        "cpu_us": 0,
+        "calls": 4
+      },
+      {
+        "name": "void at::native::reduce_kernel<128, 4, at::native::ReduceOp<c10::BFloat16, at::n",
+        "cuda_us": 29.89,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "chunk_gated_delta_rule_fwd_kernel_inter_solve",
+        "cuda_us": 28.86,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "_fused_gather_kvgb_kernel",
+        "cuda_us": 28.03,
+        "cpu_us": 0,
+        "calls": 1
+      },
+      {
+        "name": "aten::cumsum",
+        "cuda_us": 27.62,
+        "cpu_us": 122.61,
+        "calls": 9
+      }
+    ]
+  }
+}

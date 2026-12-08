@@ -1,0 +1,455 @@
+#!/usr/bin/env python3
+"""Unified 8xH20 DDP benchmark, diagnostic probe, and 250M aligned training/eval harness.
+
+Every candidate (g64, g128, m1, m2, s, b, d, and explicitly versioned variants)
+runs inside the exact same 24-layer ~374M GatedDeltaNetForCausalLM backbone,
+token stream, optimizer, cosine LR horizon, validation set (1,081,080 scored
+tokens), and steady-state timing contract.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import math
+import os
+import statistics
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+import torch.distributed as dist
+import torch.nn.functional as F
+from torch.nn.parallel import DistributedDataParallel
+from torch.optim import AdamW
+
+from fla.layers.state_moe_unified import (
+    build_unified_model,
+    collect_route_diagnostics,
+    step_router_bias,
+)
+
+
+def percentile(values: list[float], fraction: float) -> float:
+    ordered = sorted(values)
+    if not ordered:
+        return 0.0
+    if len(ordered) == 1:
+        return ordered[0]
+    pos = (len(ordered) - 1) * fraction
+    lo = int(pos)
+    hi = min(lo + 1, len(ordered) - 1)
+    w = pos - lo
+    return ordered[lo] * (1.0 - w) + ordered[hi] * w
+
+
+def git_sha(root: Path) -> str:
+    try:
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    except Exception:
+        return "unknown"
+
+
+def init_distributed() -> tuple[int, int, int, bool]:
+    world_size = int(os.environ.get("WORLD_SIZE", "1"))
+    rank = int(os.environ.get("RANK", "0"))
+    local_rank = int(os.environ.get("LOCAL_RANK", "0"))
+    distributed = world_size > 1
+    torch.cuda.set_device(local_rank)
+    if distributed:
+        dist.init_process_group(backend="nccl")
+    return rank, world_size, local_rank, distributed
+
+
+def lr_for_step(step: int, *, base_lr: float, warmup_steps: int, horizon_steps: int, min_lr_ratio: float = 0.1) -> float:
+    if warmup_steps > 0 and step < warmup_steps:
+        return base_lr * float(step + 1) / float(warmup_steps)
+    progress = min(1.0, max(0.0, float(step - warmup_steps) / float(max(1, horizon_steps - warmup_steps))))
+    cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+    return base_lr * (min_lr_ratio + (1.0 - min_lr_ratio) * cosine)
+
+
+def build_optimizer(model: torch.nn.Module, *, lr: float, weight_decay: float) -> AdamW:
+    decay_params, no_decay_params = [], []
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        if p.ndim < 2 or getattr(p, "_no_weight_decay", False) or "norm" in name or name.endswith(".bias"):
+            no_decay_params.append(p)
+        else:
+            decay_params.append(p)
+    groups = [
+        {"params": decay_params, "weight_decay": weight_decay},
+        {"params": no_decay_params, "weight_decay": 0.0},
+    ]
+    return AdamW(groups, lr=lr, betas=(0.9, 0.95), eps=1e-8, fused=True)
+
+
+@torch.no_grad()
+def evaluate_heldout(
+    model: torch.nn.Module,
+    val_tokens: np.memmap,
+    *,
+    val_seqs: int,
+    seq_len: int,
+    rank: int,
+    world_size: int,
+    distributed: bool,
+    device: torch.device,
+) -> dict[str, Any]:
+    """Evaluate exact FP32 held-out CE, PPL, 4 position buckets, and per-sequence CE sums."""
+    raw_model = model.module if hasattr(model, "module") else model
+    was_training = raw_model.training
+    raw_model.eval()
+
+    local_indices = list(range(rank, val_seqs, world_size))
+    seq_ce = torch.zeros(val_seqs, device=device, dtype=torch.float64)
+    bucket_nll = torch.zeros(4, device=device, dtype=torch.float64)
+    bucket_cnt = torch.zeros(4, device=device, dtype=torch.float64)
+    total_nll = torch.zeros((), device=device, dtype=torch.float64)
+    total_cnt = torch.zeros((), device=device, dtype=torch.float64)
+
+    for idx in local_indices:
+        start = idx * seq_len
+        arr = np.asarray(val_tokens[start : start + seq_len], dtype=np.int64)
+        inp = torch.from_numpy(arr).unsqueeze(0).to(device=device, non_blocking=True)
+        out = raw_model(input_ids=inp, use_cache=False)
+        logits = out.logits[:, :-1, :].float()  # [1, T-1, V]
+        targets = inp[:, 1:]                    # [1, T-1]
+        nll = F.cross_entropy(logits.reshape(-1, logits.shape[-1]), targets.reshape(-1), reduction="none").double()
+        seq_ce[idx] = nll.mean()
+        total_nll += nll.sum()
+        total_cnt += nll.numel()
+        # Exact 4 position buckets over target positions 0..4094 (1..4095)
+        bucket_nll[0] += nll[:512].sum(); bucket_cnt[0] += min(512, nll.numel())
+        bucket_nll[1] += nll[512:1024].sum(); bucket_cnt[1] += max(0, min(1024, nll.numel()) - 512)
+        bucket_nll[2] += nll[1024:2048].sum(); bucket_cnt[2] += max(0, min(2048, nll.numel()) - 1024)
+        bucket_nll[3] += nll[2048:].sum(); bucket_cnt[3] += max(0, nll.numel() - 2048)
+
+    if distributed:
+        dist.all_reduce(seq_ce, op=dist.ReduceOp.SUM)
+        dist.all_reduce(bucket_nll, op=dist.ReduceOp.SUM)
+        dist.all_reduce(bucket_cnt, op=dist.ReduceOp.SUM)
+        dist.all_reduce(total_nll, op=dist.ReduceOp.SUM)
+        dist.all_reduce(total_cnt, op=dist.ReduceOp.SUM)
+
+    if was_training:
+        raw_model.train()
+
+    mean_ce = float((total_nll / total_cnt.clamp_min(1.0)).item())
+    buckets = {
+        "pos_1_512": round(float((bucket_nll[0] / bucket_cnt[0].clamp_min(1.0)).item()), 6),
+        "pos_513_1024": round(float((bucket_nll[1] / bucket_cnt[1].clamp_min(1.0)).item()), 6),
+        "pos_1025_2048": round(float((bucket_nll[2] / bucket_cnt[2].clamp_min(1.0)).item()), 6),
+        "pos_2049_4096": round(float((bucket_nll[3] / bucket_cnt[3].clamp_min(1.0)).item()), 6),
+    }
+    return {
+        "val_ce": round(mean_ce, 6),
+        "val_ppl": round(math.exp(min(mean_ce, 20.0)), 4),
+        "scored_tokens": int(total_cnt.item()),
+        "val_seqs": val_seqs,
+        "position_buckets": buckets,
+        "per_seq_ce": [round(float(x), 6) for x in seq_ce.cpu().tolist()],
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--candidate", type=str, required=True)
+    parser.add_argument("--mode", choices=("benchmark", "train"), default="benchmark")
+    parser.add_argument("--cache-dir", type=Path, default=Path("/mnt/cephfs/akseli/state_moe_cache"))
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--seq-len", type=int, default=4096)
+    parser.add_argument("--grad-accum", type=int, default=4)
+    parser.add_argument("--warmup-steps", type=int, default=10)
+    parser.add_argument("--measure-steps", type=int, default=30)
+    parser.add_argument("--train-steps", type=int, default=1907)
+    parser.add_argument("--eval-every", type=int, default=382)
+    parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--lr-warmup-steps", type=int, default=381)
+    parser.add_argument("--lr-horizon-steps", type=int, default=22888)
+    parser.add_argument("--weight-decay", type=float, default=0.1)
+    parser.add_argument("--grad-clip", type=float, default=1.0)
+    parser.add_argument("--seed", type=int, default=3407)
+    parser.add_argument("--num-experts", type=int, default=16)
+    parser.add_argument("--read-topk", type=int, default=2)
+    parser.add_argument("--index-dim", type=int, default=4)
+    parser.add_argument("--chunk-size", type=int, default=64)
+    parser.add_argument("--refresh-interval", type=int, default=64)
+    parser.add_argument("--write-gate-mode", type=str, default="softmax_top1")
+    parser.add_argument("--write-gate-scale", type=float, default=1.0)
+    parser.add_argument("--no-router-bias", action="store_true")
+    parser.add_argument("--router-bias-step", type=float, default=0.05)
+    parser.add_argument("--router-bias-momentum", type=float, default=0.9)
+    parser.add_argument("--router-bias-max", type=float, default=2.0)
+    parser.add_argument("--rms-norm-dynamic", action="store_true")
+    parser.add_argument("--num-shared-heads", type=int, default=0)
+    parser.add_argument("--separate-address", action="store_true")
+    parser.add_argument("--deterministic-tape", action="store_true")
+    parser.add_argument("--diag-seqs", type=int, default=8)
+    args = parser.parse_args()
+
+    rank, world_size, local_rank, distributed = init_distributed()
+    device = torch.device("cuda", local_rank)
+    torch.manual_seed(args.seed)
+    torch.cuda.manual_seed_all(args.seed)
+
+    manifest = json.loads((args.cache_dir / "manifest.json").read_text(encoding="utf-8"))
+    train_tokens = np.memmap(manifest["train"]["path"], dtype=np.uint16, mode="r")
+    val_tokens = np.memmap(manifest["val"]["path"], dtype=np.uint16, mode="r")
+    val_seqs = int(manifest["val_seqs"])
+
+    model = build_unified_model(
+        args.candidate,
+        num_experts=args.num_experts,
+        read_topk=args.read_topk,
+        index_dim=args.index_dim,
+        chunk_size=args.chunk_size,
+        refresh_interval=args.refresh_interval,
+        write_gate_mode=args.write_gate_mode,
+        write_gate_scale=args.write_gate_scale,
+        router_bias_enabled=not args.no_router_bias,
+        router_bias_step=args.router_bias_step,
+        router_bias_momentum=args.router_bias_momentum,
+        router_bias_max=args.router_bias_max,
+        rms_norm_dynamic=args.rms_norm_dynamic,
+        num_shared_heads=args.num_shared_heads,
+        shared_address=not args.separate_address,
+        deterministic_tape=args.deterministic_tape,
+    ).to(device=device, dtype=torch.bfloat16)
+    param_count = sum(p.numel() for p in model.parameters())
+    if distributed:
+        model = DistributedDataParallel(
+            model, device_ids=[local_rank], output_device=local_rank, find_unused_parameters=False
+        )
+    optimizer = build_optimizer(model, lr=args.lr, weight_decay=args.weight_decay)
+
+    total_steps = (1 + args.warmup_steps + args.measure_steps) if args.mode == "benchmark" else args.train_steps
+    tokens_per_step = world_size * args.grad_accum * args.seq_len
+    diag_batches = [
+        torch.from_numpy(np.asarray(val_tokens[i * args.seq_len : (i + 1) * args.seq_len], dtype=np.int64))
+        .unsqueeze(0)
+        .to(device=device)
+        for i in range(args.diag_seqs)
+    ]
+
+    def fetch_microbatch(step_idx: int, micro_idx: int) -> torch.Tensor:
+        global_seq = (step_idx * args.grad_accum + micro_idx) * world_size + rank
+        start = global_seq * args.seq_len
+        arr = np.asarray(train_tokens[start : start + args.seq_len], dtype=np.int64)
+        return torch.from_numpy(arr).unsqueeze(0).to(device=device, non_blocking=True)
+
+    eval_history: list[dict[str, Any]] = []
+    if args.mode == "train":
+        eval0 = evaluate_heldout(
+            model, val_tokens, val_seqs=val_seqs, seq_len=args.seq_len,
+            rank=rank, world_size=world_size, distributed=distributed, device=device,
+        )
+        diag0 = collect_route_diagnostics(model, diag_batches) if rank == 0 else None
+        if rank == 0:
+            eval_history.append({
+                "step": 0,
+                "tokens": 0,
+                "val_ce": eval0["val_ce"],
+                "val_ppl": eval0["val_ppl"],
+                "position_buckets": eval0["position_buckets"],
+                "route_health": {k: v for k, v in diag0.items() if k != "per_layer"} if diag0 else None,
+            })
+            print(f"[{args.candidate}] step=0 val_ce={eval0['val_ce']:.4f} ppl={eval0['val_ppl']:.2f}", flush=True)
+
+    torch.cuda.reset_peak_memory_stats(device)
+    if distributed:
+        dist.barrier()
+    torch.cuda.synchronize(device)
+
+    step_times_s: list[float] = []
+    train_losses: list[float] = []
+    non_finite_count = 0
+    run_start = time.perf_counter()
+
+    for step in range(total_steps):
+        cur_lr = lr_for_step(
+            step, base_lr=args.lr, warmup_steps=args.lr_warmup_steps, horizon_steps=args.lr_horizon_steps
+        )
+        for pg in optimizer.param_groups:
+            pg["lr"] = cur_lr
+
+        t0 = time.perf_counter()
+        optimizer.zero_grad(set_to_none=True)
+        loss_accum = torch.zeros((), device=device, dtype=torch.float32)
+        for micro in range(args.grad_accum):
+            sync_ctx = (
+                model.no_sync() if (distributed and micro + 1 < args.grad_accum) else contextlib.nullcontext()
+            )
+            inp = fetch_microbatch(step, micro)
+            with sync_ctx:
+                out = model(input_ids=inp, labels=inp, use_cache=False)
+                loss = out.loss / float(args.grad_accum)
+                loss.backward()
+                loss_accum += loss.detach().float()
+        if args.grad_clip > 0:
+            torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)
+        optimizer.step()
+        step_router_bias(model, distributed=distributed)
+        torch.cuda.synchronize(device)
+        dt = time.perf_counter() - t0
+        step_times_s.append(dt)
+
+        loss_val = float(loss_accum.item())
+        if not math.isfinite(loss_val):
+            non_finite_count += 1
+            raise FloatingPointError(f"[{args.candidate}] Non-finite loss at step {step}: {loss_val}")
+        train_losses.append(loss_val)
+
+        if rank == 0 and (step < 5 or (step + 1) % 50 == 0 or step + 1 == total_steps):
+            toks = (step + 1) * tokens_per_step
+            recent = step_times_s[max(1, len(step_times_s) - 20):]
+            med_ms = statistics.median(recent) * 1000.0 if recent else dt * 1000.0
+            print(
+                f"[{args.candidate}] step={step+1}/{total_steps} tokens={toks:,} "
+                f"loss={loss_val:.4f} lr={cur_lr:.2e} dt={dt*1000:.1f}ms med20={med_ms:.1f}ms "
+                f"tok/s={tokens_per_step/(med_ms/1000.0):,.0f}",
+                flush=True,
+            )
+
+        if args.mode == "train" and args.eval_every > 0 and ((step + 1) % args.eval_every == 0) and (step + 1 < total_steps):
+            ev = evaluate_heldout(
+                model, val_tokens, val_seqs=val_seqs, seq_len=args.seq_len,
+                rank=rank, world_size=world_size, distributed=distributed, device=device,
+            )
+            dg = collect_route_diagnostics(model, diag_batches) if rank == 0 else None
+            if rank == 0:
+                eval_history.append({
+                    "step": step + 1,
+                    "tokens": (step + 1) * tokens_per_step,
+                    "train_loss_last20": round(sum(train_losses[-20:]) / min(20, len(train_losses)), 6),
+                    "val_ce": ev["val_ce"],
+                    "val_ppl": ev["val_ppl"],
+                    "position_buckets": ev["position_buckets"],
+                    "route_health": {k: v for k, v in dg.items() if k != "per_layer"} if dg else None,
+                })
+                print(
+                    f"[{args.candidate}] EVAL step={step+1} tokens={(step+1)*tokens_per_step:,} "
+                    f"val_ce={ev['val_ce']:.4f} ppl={ev['val_ppl']:.2f} "
+                    f"e_eff_med={dg.get('write_e_eff_median') if dg else 'n/a'}",
+                    flush=True,
+                )
+
+    peak_alloc_gib = torch.cuda.max_memory_allocated(device) / (1024.0**3)
+    peak_res_gib = torch.cuda.max_memory_reserved(device) / (1024.0**3)
+    if distributed:
+        mem_t = torch.tensor([peak_alloc_gib, peak_res_gib], device=device, dtype=torch.float64)
+        dist.all_reduce(mem_t, op=dist.ReduceOp.MAX)
+        peak_alloc_gib, peak_res_gib = float(mem_t[0].item()), float(mem_t[1].item())
+
+    final_eval = None
+    final_diag = None
+    if args.mode == "train":
+        final_eval = evaluate_heldout(
+            model, val_tokens, val_seqs=val_seqs, seq_len=args.seq_len,
+            rank=rank, world_size=world_size, distributed=distributed, device=device,
+        )
+    if rank == 0:
+        final_diag = collect_route_diagnostics(model, diag_batches)
+
+    if args.mode == "benchmark":
+        steady_s = step_times_s[1 + args.warmup_steps :]
+    else:
+        steady_s = step_times_s[max(10, len(step_times_s) - 100) :]
+    steady_ms = [x * 1000.0 for x in steady_s]
+    p50_ms = percentile(steady_ms, 0.50)
+    p90_ms = percentile(steady_ms, 0.90)
+    mean_ms = statistics.mean(steady_ms) if steady_ms else 0.0
+
+    if rank == 0:
+        report = {
+            "candidate": args.candidate,
+            "mode": args.mode,
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "git_sha": git_sha(Path.cwd()),
+            "device": torch.cuda.get_device_name(device),
+            "world_size": world_size,
+            "parameter_count": param_count,
+            "config": {
+                "seq_len": args.seq_len,
+                "grad_accum": args.grad_accum,
+                "tokens_per_step": tokens_per_step,
+                "total_steps": total_steps,
+                "effective_tokens": total_steps * tokens_per_step,
+                "lr": args.lr,
+                "lr_warmup_steps": args.lr_warmup_steps,
+                "lr_horizon_steps": args.lr_horizon_steps,
+                "weight_decay": args.weight_decay,
+                "grad_clip": args.grad_clip,
+                "seed": args.seed,
+                "num_experts": args.num_experts,
+                "read_topk": args.read_topk,
+                "index_dim": args.index_dim,
+                "chunk_size": args.chunk_size,
+                "refresh_interval": args.refresh_interval,
+                "write_gate_mode": args.write_gate_mode,
+                "write_gate_scale": args.write_gate_scale,
+                "router_bias_enabled": not args.no_router_bias,
+                "rms_norm_dynamic": args.rms_norm_dynamic,
+                "num_shared_heads": args.num_shared_heads,
+                "shared_address": not args.separate_address,
+                "deterministic_tape": args.deterministic_tape,
+            },
+            "data_manifest": {
+                "train_sha256": manifest["train"]["sha256"],
+                "val_sha256": manifest["val"]["sha256"],
+                "val_scored_tokens": manifest["val_scored_tokens"],
+                "train_val_shard_overlap": manifest["train_val_shard_overlap"],
+            },
+            "throughput": {
+                "cold_step_ms": round(step_times_s[0] * 1000.0, 2),
+                "steady_window_steps": len(steady_ms),
+                "steady_p50_ms": round(p50_ms, 2),
+                "steady_p90_ms": round(p90_ms, 2),
+                "steady_mean_ms": round(mean_ms, 2),
+                "steady_tokens_per_s_p50": round(tokens_per_step / max(p50_ms / 1000.0, 1e-9), 1),
+                "steady_tokens_per_s_mean": round(tokens_per_step / max(mean_ms / 1000.0, 1e-9), 1),
+                "peak_allocated_gib": round(peak_alloc_gib, 3),
+                "peak_reserved_gib": round(peak_res_gib, 3),
+                "total_wall_s": round(time.perf_counter() - run_start, 2),
+            },
+            "training": {
+                "non_finite_count": non_finite_count,
+                "first_loss": round(train_losses[0], 6),
+                "last_loss": round(train_losses[-1], 6),
+                "last20_loss_mean": round(sum(train_losses[-20:]) / min(20, len(train_losses)), 6),
+                "step_times_ms_sample": [round(x * 1000.0, 2) for x in step_times_s[:20] + step_times_s[-20:]],
+            },
+            "eval_history": eval_history,
+            "final_eval": final_eval,
+            "final_route_diagnostics": final_diag,
+        }
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        summary_print = {
+            "candidate": args.candidate,
+            "mode": args.mode,
+            "params": param_count,
+            "throughput": report["throughput"],
+            "last20_loss": report["training"]["last20_loss_mean"],
+            "final_val_ce": final_eval["val_ce"] if final_eval else None,
+            "final_val_ppl": final_eval["val_ppl"] if final_eval else None,
+            "final_buckets": final_eval["position_buckets"] if final_eval else None,
+            "route_summary": (
+                {k: v for k, v in final_diag.items() if k != "per_layer"} if final_diag else None
+            ),
+        }
+        print("=== FINAL SUMMARY ===", flush=True)
+        print(json.dumps(summary_print, indent=2), flush=True)
+
+    if distributed:
+        dist.barrier()
+        dist.destroy_process_group()
+
+
+if __name__ == "__main__":
+    main()

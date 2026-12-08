@@ -159,22 +159,34 @@ class StateMoEMoM(nn.Module):
         g = route['log_decay']
         beta = route['beta']
         operator = chunk_state_moe_m1 if self.route_mode == 'm1_strict' else chunk_state_moe_mom
-        operator_kwargs = {} if self.route_mode == 'm1_strict' else {
-            'deduplicate_write_reads': self.include_write_in_read,
-        }
-        output, _ = operator(
-            q=q,
-            k=k,
-            v=v,
-            g=g,
-            beta=beta,
-            write_idx=write_idx,
-            read_idx=read_idx,
-            read_weight=read_weight,
-            num_experts=self.num_experts,
-            chunk_size=self.chunk_size,
-            **operator_kwargs,
-        )
+        if self.route_mode == 'm1_strict':
+            output, _ = chunk_state_moe_m1(
+                q=q,
+                k=k,
+                v=v,
+                g=g,
+                beta=beta,
+                write_idx=write_idx,
+                read_idx=None,
+                read_weight=None,
+                num_experts=self.num_experts,
+                chunk_size=self.chunk_size,
+                validate_routes=False,
+            )
+        else:
+            output, _ = operator(
+                q=q,
+                k=k,
+                v=v,
+                g=g,
+                beta=beta,
+                write_idx=write_idx,
+                read_idx=read_idx,
+                read_weight=read_weight,
+                num_experts=self.num_experts,
+                chunk_size=self.chunk_size,
+                deduplicate_write_reads=self.include_write_in_read,
+            )
 
         if self.use_gate:
             output_gate = rearrange(self.g_proj(hidden_states), '... (h d) -> ... h d', h=self.num_heads, d=self.head_v_dim)

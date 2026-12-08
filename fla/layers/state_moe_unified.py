@@ -241,8 +241,9 @@ class UnifiedStateMoELayer(nn.Module):
         raw_det = raw_logits.detach()
         if not self.router_bias_enabled:
             return raw_det
-        scale_std = raw_det.std().clamp_min(1e-4)
-        return (raw_det / scale_std) + self.router_bias
+        mean_l = raw_det.mean(dim=-1, keepdim=True)
+        scale_std = (raw_det - mean_l).square().mean(dim=-1, keepdim=True).sqrt().clamp_min(1e-4)
+        return ((raw_det - mean_l) / scale_std) + self.router_bias
 
     def forward(
         self,
@@ -269,7 +270,7 @@ class UnifiedStateMoELayer(nn.Module):
                     self.v_conv1d.weight.squeeze(1),
                 ),
                 dim=0,
-            )
+            ).to(qkv.dtype)
             qkv, _ = causal_conv1d(
                 x=qkv,
                 weight=qkv_weight,
@@ -714,7 +715,11 @@ def collect_route_diagnostics(model: nn.Module, batch_input_ids: list[torch.Tens
         m.last_diagnostics = None
 
     for inp in batch_input_ids:
-        _ = raw_model(input_ids=inp, use_cache=False)
+        if inp.is_cuda:
+            with torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16):
+                _ = raw_model(input_ids=inp, use_cache=False)
+        else:
+            _ = raw_model(input_ids=inp, use_cache=False)
         n_batches += 1
         for li, m in enumerate(layers):
             d = m.last_diagnostics

@@ -117,7 +117,8 @@ def evaluate_heldout(
         start = idx * seq_len
         arr = np.asarray(val_tokens[start : start + seq_len], dtype=np.int64)
         inp = torch.from_numpy(arr).unsqueeze(0).to(device=device, non_blocking=True)
-        out = raw_model(input_ids=inp, use_cache=False)
+        with torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16):
+            out = raw_model(input_ids=inp, use_cache=False)
         logits = out.logits[:, :-1, :].float()  # [1, T-1, V]
         targets = inp[:, 1:]                    # [1, T-1]
         nll = F.cross_entropy(logits.reshape(-1, logits.shape[-1]), targets.reshape(-1), reduction="none").double()
@@ -220,7 +221,7 @@ def main() -> None:
         num_shared_heads=args.num_shared_heads,
         shared_address=not args.separate_address,
         deterministic_tape=args.deterministic_tape,
-    ).to(device=device, dtype=torch.bfloat16)
+    ).to(device=device)
     param_count = sum(p.numel() for p in model.parameters())
     if distributed:
         model = DistributedDataParallel(
@@ -287,7 +288,8 @@ def main() -> None:
             )
             inp = fetch_microbatch(step, micro)
             with sync_ctx:
-                out = model(input_ids=inp, labels=inp, use_cache=False)
+                with torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16):
+                    out = model(input_ids=inp, labels=inp, use_cache=False)
                 loss = out.loss / float(args.grad_accum)
                 loss.backward()
                 loss_accum += loss.detach().float()
@@ -322,6 +324,8 @@ def main() -> None:
                 rank=rank, world_size=world_size, distributed=distributed, device=device,
             )
             dg = collect_route_diagnostics(model, diag_batches) if rank == 0 else None
+            if distributed:
+                dist.barrier()
             if rank == 0:
                 eval_history.append({
                     "step": step + 1,
@@ -375,6 +379,7 @@ def main() -> None:
             "world_size": world_size,
             "parameter_count": param_count,
             "config": {
+                "precision": "bfloat16-mixed-fp32-master",
                 "seq_len": args.seq_len,
                 "grad_accum": args.grad_accum,
                 "tokens_per_step": tokens_per_step,

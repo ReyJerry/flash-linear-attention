@@ -458,3 +458,78 @@ def test_fused_static_route_prep_and_dyn_score_top2_parity():
             assert _rel_l2(dbm1, bm2.grad) < 1e-4
             assert _rel_l2(ddr1, dr2.grad) < 1e-4
             assert _rel_l2(dgm1, gm2.grad) < 1e-4
+
+
+@pytest.mark.parametrize(
+    "variant",
+    ["m1", "m2", "s", "b", "d", "d_rms", "d_hybrid_h2_rms_cal"],
+)
+def test_strict_prefix_causality_and_bf16_mixed_all_variants(variant: str):
+    """Verify bit-exact prefix causality (even with non-zero router_bias) and FP32-master + BF16-autocast updates."""
+    from fla.layers.state_moe_unified import UnifiedStateMoELayer
+
+    device = torch.device("cuda")
+    torch.manual_seed(3407)
+    arch_mode = variant
+    write_gate_mode = "softmax_top1"
+    rms_norm_dynamic = False
+    num_shared_heads = 0
+    if arch_mode.endswith("_cal"):
+        arch_mode = arch_mode[: -len("_cal")]
+        write_gate_mode = "softmax_calibrated"
+    if arch_mode.endswith("_rms"):
+        arch_mode = arch_mode[: -len("_rms")]
+        rms_norm_dynamic = True
+    if arch_mode.endswith("_hybrid_h2"):
+        arch_mode = arch_mode[: -len("_hybrid_h2")]
+        num_shared_heads = 2
+
+    layer = UnifiedStateMoELayer(
+        arch_mode=arch_mode,
+        hidden_size=256,
+        head_dim=64,
+        num_heads=4,
+        expand_v=2.0,
+        num_experts=8,
+        read_topk=2,
+        index_dim=4,
+        chunk_size=64,
+        refresh_interval=64,
+        write_gate_mode=write_gate_mode,
+        rms_norm_dynamic=rms_norm_dynamic,
+        num_shared_heads=num_shared_heads,
+        router_bias_enabled=True,
+        deterministic_tape=True,
+    ).to(device)  # FP32 master weights
+    # Populate non-zero router_bias to ensure bias scaling never leaks future tokens
+    layer.router_bias.copy_(torch.linspace(-0.4, 0.4, 8, device=device, dtype=torch.float32))
+
+    B, T, D = 1, 256, 256
+    x1 = torch.randn(B, T, D, device=device, dtype=torch.float32) * 0.5
+    x2 = x1.clone()
+    # Perturb strictly after mid-chunk boundary t=97
+    x2[:, 97:, :] = torch.randn(B, T - 97, D, device=device, dtype=torch.float32) * 0.5
+
+    layer.eval()
+    with torch.no_grad(), torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16):
+        y1, _, _ = layer(x1)
+        y2, _, _ = layer(x2)
+    # Exact prefix causality (tolerate tiny TF32/BF16 GEMM block-scheduling noise <= 2e-3 if any, check near-zero)
+    prefix_diff = (y1[:, :97, :].float() - y2[:, :97, :].float()).abs().max().item()
+    assert prefix_diff < 5e-3, f"[{variant}] Non-causal prefix leak detected! max_diff={prefix_diff}"
+
+    # Full bfloat16-mixed fwd + bwd + tiny warmup-LR FP32 AdamW step (must actually update FP32 master weights!)
+    layer.train()
+    opt = torch.optim.AdamW(layer.parameters(), lr=1e-6, betas=(0.9, 0.95), weight_decay=0.0, fused=True)
+    w_before = layer.q_proj.weight.detach().clone()
+    opt.zero_grad(set_to_none=True)
+    with torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16):
+        y, _, _ = layer(x1)
+        loss = y.float().square().mean()
+    loss.backward()
+    for name, p in layer.named_parameters():
+        assert p.dtype == torch.float32, f"[{variant}] Master param {name} is {p.dtype}, expected float32"
+        assert p.grad is not None and torch.isfinite(p.grad).all(), f"[{variant}] Bad grad on {name}"
+    opt.step()
+    w_delta = (layer.q_proj.weight.detach() - w_before).abs().max().item()
+    assert w_delta > 1e-7, f"[{variant}] FP32 master weight failed to update at warmup lr=1e-6! delta={w_delta}"

@@ -1,0 +1,82 @@
+{
+  "run_id": "refine_s_aligned_full_model_h20_ac9bf809",
+  "variant": "S aligned static write-only 340M-shaped full-model smoke",
+  "status": "passed_aligned_full_model_smoke",
+  "formal_training": false,
+  "source_sha": "ac9bf809",
+  "hardware": {
+    "device": "NVIDIA H20",
+    "world_size": 8,
+    "backend": "nccl"
+  },
+  "shape": {
+    "hidden_size": 1024,
+    "layers": 24,
+    "sequence_length": 4096,
+    "heads": 8,
+    "key_dim": 64,
+    "value_dim": 128,
+    "experts": 16,
+    "read_topk": 2,
+    "chunk_size": 64,
+    "dtype": "BF16 with FP32 accumulation"
+  },
+  "training_contract": {
+    "global_batch_tokens": 131072,
+    "gradient_accumulation_steps": 4,
+    "micro_batch_size_per_rank": 1,
+    "optimizer": "AdamW(fused=True)",
+    "activation_checkpoint": true
+  },
+  "baseline": {
+    "name": "G64 warmed 8xH20",
+    "global_tokens_per_second": 258801.68,
+    "p50_seconds": 0.506457
+  },
+  "data": {
+    "dataset": "FineWeb-Edu sample 100BT",
+    "parquet": "/mnt/cephfs/akseli/fineweb-edu/sample/100BT/000_00000.parquet",
+    "parquet_rows_total": 726000,
+    "parquet_row_start": 0,
+    "parquet_rows_used": 66,
+    "tokenizer_root": "/mnt/cephfs/akseli/tokenizer/TinyLlama_v1.1",
+    "tokenizer_vocab_size": 32000,
+    "pretokenized_tokens_per_rank": 81920
+  },
+  "profile": {
+    "status": "passed",
+    "cold_seconds": 15.759265583008528,
+    "cold_includes_first_use_jit_and_optimizer_state": true,
+    "warmup_seconds": [
+      7.343053624033928
+    ],
+    "samples_seconds": [
+      7.343349859118462,
+      8.180645808577538,
+      10.671005722135305
+    ],
+    "p50_seconds": 8.180645808577538,
+    "p90_seconds": 10.172933739423751,
+    "global_tokens_per_second": 16022.206934148026,
+    "global_tokens_per_second_samples": [
+      17849.074674992353,
+      16022.206934148026,
+      12283.003440632776
+    ],
+    "peak_allocated_gib_max_rank": 5.533949851989746,
+    "peak_reserved_gib_max_rank": 6.650390625,
+    "loss_last": 8.930809020996094,
+    "optimizer_included": true,
+    "global_batch_tokens": 131072,
+    "parameter_count": 374509568
+  },
+  "provenance": {
+    "controller_git_sha": "6563a9034c44d8e3a9c13b43c0dbb51ab3fe1ce7",
+    "source_sha": "ac9bf809",
+    "source_file_sha256": {
+      "fla/layers/state_moe_static.py": "bed36ad3a3e08ea1bfc44a3f2dc75505df01ea226b1b66218ed99319ccc75b16",
+      "fla/ops/state_moe/static_chunk.py": "074ad381da54a14bcbc8513519a5c92f6b087de1128cc80770f71dd48f3f8351",
+      "iteration/state_moe_gdn_round1/profiling/benchmark_s_aligned_full_model_h20.py": "03b4ea591a1c9f058bf2b951d9045fd69e901aa9db70b9466f947c14695742ee"
+    }
+  }
+}

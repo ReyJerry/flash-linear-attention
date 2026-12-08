@@ -83,6 +83,13 @@ current metadata-fixed baseline by about 18%, while remaining below the G64
 efficiency target. Raw evidence is in
 `runs/refine_s_aligned_full_model_exact_fused_h20_20261208/`.
 
+The warmup-3, measure-7 contract with runtime `TILE_COUNT` reports P50
+`7.730 s`, P90 `13.441 s`, and `16,956.2` global tokens/s with `8.012 GiB`
+allocated. Samples rise from `4.748 s` to `15.170 s`, so the candidate has
+an unresolved step-tail variance and is not a stable formal throughput result.
+Raw evidence is in
+`runs/refine_s_aligned_full_model_exact_runtime_h20_20261208_stable/`.
+
 ## Current validation state
 
 - Python compilation and whitespace checks are run locally.

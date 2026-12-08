@@ -1,0 +1,9 @@
+run_id: profile_s_exact_fused_h20_9e25f0e3_t4096
+job_id: profile_s_exact_fused_20261208_9e25f0e3
+source_sha: 9e25f0e3
+variant: S exact fused BV64 VJP profiler with runtime tile count
+hardware: 1x NVIDIA H20
+dtype: BF16 I/O with FP32 accumulation
+shape: H8_K64_V128_E16_readtopk2_chunk64_querytile16_T4096
+status: passed_profile
+raw_results: iteration/state_moe_gdn_round1/runs/profile_s_exact_fused_h20_20261208_r3/raw_results.json

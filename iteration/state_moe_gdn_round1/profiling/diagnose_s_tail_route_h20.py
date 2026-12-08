@@ -25,7 +25,7 @@ from benchmark_m1_kernel_convergence_h20 import (  # noqa: E402
     load_fineweb_batches,
     sha256_file,
 )
-from fla.layers.state_moe_static import StateMoEStatic  # noqa: E402
+from benchmark_s_aligned_full_model_h20 import SBackbone  # noqa: E402
 from fla.ops.state_moe.sparse_plan import ReadPlan, WritePlan  # noqa: E402
 
 
@@ -55,20 +55,7 @@ def main() -> None:
         batch_size=1,
         device=device,
     )
-    model = StateMoEStatic(
-        hidden_size=1024,
-        head_dim=64,
-        num_heads=8,
-        num_experts=16,
-        read_topk=2,
-        use_gate=True,
-        use_short_conv=True,
-        conv_size=4,
-        chunk_size=64,
-        write_gate_mode="softmax_top1",
-        write_only_readout=True,
-        write_only_query_tile=16,
-    ).to(device=device, dtype=torch.bfloat16).train()
+    model = SBackbone(query_tile=16).to(device=device, dtype=torch.bfloat16).train()
     route_records: list[dict[str, int]] = []
     original = static_chunk_module.static_state_moe_write_only
 

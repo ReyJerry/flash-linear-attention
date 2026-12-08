@@ -68,6 +68,10 @@ def main() -> None:
         write_plan = WritePlan.build(write_idx, num_experts, chunk_size)
         read_plan = ReadPlan.build(read_idx, read_weight, write_idx, write_plan)
         owner_counts = read_plan.owner_offsets[2:] - read_plan.owner_offsets[1:-1]
+        expert_counts = write_plan.stream_counts.reshape(-1, num_experts).sum(dim=0).float()
+        count_total = expert_counts.sum().clamp_min(1.0)
+        write_e_eff = float((count_total.square() / expert_counts.square().sum().clamp_min(1.0)).item())
+        write_max_share = float((expert_counts.max() / count_total).item())
         route_records.append({
             "call": len(route_records),
             "write_events": write_plan.num_events,
@@ -75,6 +79,8 @@ def main() -> None:
             "read_tasks": read_plan.num_tasks,
             "initial_tasks": int(read_plan.owner_offsets[1].item()),
             "max_owner_tasks": int(owner_counts.max().item()) if owner_counts.numel() else 0,
+            "write_e_eff": write_e_eff,
+            "write_max_share": write_max_share,
         })
         return original(*positional, **keyword)
 

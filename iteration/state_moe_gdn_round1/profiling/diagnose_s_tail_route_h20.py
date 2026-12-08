@@ -38,6 +38,7 @@ def main() -> None:
     parser.add_argument("--parquet", default="000_00000.parquet")
     parser.add_argument("--warmup-steps", type=int, default=1)
     parser.add_argument("--measure-steps", type=int, default=3)
+    parser.add_argument("--router-bias", action="store_true")
     args = parser.parse_args()
     rank, world_size, local_rank, distributed = initialize_distributed()
     if world_size != 8:
@@ -55,7 +56,7 @@ def main() -> None:
         batch_size=1,
         device=device,
     )
-    model = SBackbone(query_tile=16).to(device=device, dtype=torch.bfloat16).train()
+    model = SBackbone(query_tile=16, router_bias=args.router_bias).to(device=device, dtype=torch.bfloat16).train()
     route_records: list[dict[str, int]] = []
     original = static_chunk_module.static_state_moe_write_only
 

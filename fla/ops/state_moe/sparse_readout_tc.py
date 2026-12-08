@@ -37,7 +37,15 @@ except ModuleNotFoundError:  # pragma: no cover - CPU-only environments
     triton = None
     tl = None
 
+from fla.ops.common.chunk_delta_h import chunk_gated_delta_rule_fwd_h
+from fla.ops.gated_delta_rule.chunk_fwd_intra import chunk_gated_delta_rule_fwd_intra
 from fla.ops.state_moe.sparse_plan import ReadPlan, WritePlan
+from fla.ops.state_moe.write_only_bwd import (
+    chunk_bwd_dhu_write_only,
+    chunk_bwd_wy_write_only_unpack,
+)
+from fla.ops.utils import chunk_local_cumsum
+from fla.ops.utils.constant import RCP_LN2
 
 
 LN2 = 0.6931471805599453
@@ -195,6 +203,129 @@ if triton is not None:
         local_r = tl.load(edge_local_ptr + eid.to(tl.int64), mask=valid, other=-1)
         tl.store(task_edge_ids_ptr + idx, eid, mask=valid)
         tl.store(task_owner_local_ptr + idx, local_r, mask=valid)
+
+    @triton.jit
+    def _read_plan_tile_hist_kernel(
+        read_idx_ptr,
+        rank_table_ptr,
+        chunk_prefix_ptr,
+        edge_bucket_ptr,
+        edge_local_ptr,
+        edge_intra_rank_ptr,
+        tile_hist_ptr,
+        total_edges,
+        length,
+        num_experts,
+        num_streams,
+        total_buckets,
+        KR: tl.constexpr,
+        CHUNK: tl.constexpr,
+        BLOCK_E: tl.constexpr,
+    ):
+        """Compute bucket, local rank, deterministic intra-tile rank, and zero-atomic tile histogram."""
+        tile = tl.program_id(0).to(tl.int64)
+        lane = tl.arange(0, BLOCK_E)
+        eid = tile * BLOCK_E + lane.to(tl.int64)
+        valid = eid < total_edges
+        qid = eid // KR
+        batch = qid // length
+        t = qid - batch * length
+        expert = tl.load(read_idx_ptr + eid, mask=valid, other=0).to(tl.int64)
+        stream = batch * num_experts + expert
+        rank = tl.load(rank_table_ptr + stream * length + t, mask=valid, other=-1).to(tl.int64)
+        has_write = rank >= 0
+        c_base = tl.load(chunk_prefix_ptr + stream, mask=valid & has_write, other=0).to(tl.int64)
+        chunk_id = c_base + (rank // CHUNK)
+        local_rank = rank - (rank // CHUNK) * CHUNK
+        bucket = tl.where(has_write, num_streams + chunk_id, stream).to(tl.int32)
+        bucket_s = tl.where(valid, bucket, -1)
+
+        same = valid[:, None] & valid[None, :] & (bucket_s[:, None] == bucket_s[None, :])
+        intra_rank = tl.sum((same & (lane[None, :] < lane[:, None])).to(tl.int32), axis=1)
+        has_later = tl.sum((same & (lane[None, :] > lane[:, None])).to(tl.int32), axis=1) > 0
+        is_last = valid & (~has_later)
+
+        tl.store(edge_bucket_ptr + eid, bucket, mask=valid)
+        tl.store(edge_local_ptr + eid, tl.where(has_write, local_rank, -1).to(tl.int32), mask=valid)
+        tl.store(edge_intra_rank_ptr + eid, intra_rank, mask=valid)
+        tl.store(
+            tile_hist_ptr + tile * total_buckets + bucket.to(tl.int64),
+            intra_rank + 1,
+            mask=is_last,
+        )
+
+    @triton.jit
+    def _read_plan_col_prefix_kernel(
+        tile_hist_ptr,
+        bucket_totals_ptr,
+        num_tiles,
+        total_buckets,
+        NT_PAD: tl.constexpr,
+    ):
+        """In-place exclusive prefix scan across tile histograms per bucket."""
+        b = tl.program_id(0).to(tl.int64)
+        t = tl.arange(0, NT_PAD)
+        mt = t < num_tiles
+        addr = t.to(tl.int64) * total_buckets + b
+        c = tl.load(tile_hist_ptr + addr, mask=mt, other=0).to(tl.int32)
+        incl = tl.cumsum(c, axis=0)
+        tl.store(tile_hist_ptr + addr, incl - c, mask=mt)
+        tl.store(bucket_totals_ptr + b, tl.sum(c, axis=0))
+
+    @triton.jit
+    def _read_plan_bucket_prefix_kernel(
+        bucket_totals_ptr,
+        bucket_base_ptr,
+        init_offsets_ptr,
+        owner_offsets_ptr,
+        num_streams,
+        total_buckets,
+        BB_PAD: tl.constexpr,
+    ):
+        """Single-CTA exclusive scan of bucket totals into bucket_base, init_offsets, owner_offsets."""
+        b = tl.arange(0, BB_PAD)
+        mb = b < total_buckets
+        tot = tl.load(bucket_totals_ptr + b, mask=mb, other=0).to(tl.int32)
+        incl = tl.cumsum(tot, axis=0)
+        excl = incl - tot
+        tl.store(bucket_base_ptr + b, excl, mask=mb)
+        tl.store(init_offsets_ptr + 0, 0)
+        tl.store(owner_offsets_ptr + 0, 0)
+        tl.store(init_offsets_ptr + (b + 1).to(tl.int64), incl, mask=mb & (b < num_streams))
+        init_end = tl.sum(tl.where(mb & (b == (num_streams - 1)), incl, 0), axis=0)
+        tl.store(owner_offsets_ptr + 1, init_end)
+        tl.store(
+            owner_offsets_ptr + (b - num_streams + 2).to(tl.int64),
+            incl,
+            mask=mb & (b >= num_streams),
+        )
+
+    @triton.jit
+    def _read_plan_tile_scatter_kernel(
+        edge_bucket_ptr,
+        edge_local_ptr,
+        edge_intra_rank_ptr,
+        tile_hist_ptr,
+        bucket_base_ptr,
+        task_edge_ids_ptr,
+        task_owner_local_ptr,
+        total_edges,
+        total_buckets,
+        BLOCK_E: tl.constexpr,
+    ):
+        """Zero-atomic deterministic stable scatter of read edges into owner-grouped order."""
+        tile = tl.program_id(0).to(tl.int64)
+        lane = tl.arange(0, BLOCK_E)
+        eid = tile * BLOCK_E + lane.to(tl.int64)
+        valid = eid < total_edges
+        b = tl.load(edge_bucket_ptr + eid, mask=valid, other=0).to(tl.int64)
+        loc = tl.load(edge_local_ptr + eid, mask=valid, other=-1).to(tl.int32)
+        ir = tl.load(edge_intra_rank_ptr + eid, mask=valid, other=0).to(tl.int32)
+        base = tl.load(bucket_base_ptr + b, mask=valid, other=0).to(tl.int32)
+        toff = tl.load(tile_hist_ptr + tile * total_buckets + b, mask=valid, other=0).to(tl.int32)
+        dst = (base + toff + ir).to(tl.int64)
+        tl.store(task_edge_ids_ptr + dst, eid.to(tl.int32), mask=valid)
+        tl.store(task_owner_local_ptr + dst, loc, mask=valid)
 
     @triton.jit
     def _sorted_bucket_ends_kernel(
@@ -386,6 +517,50 @@ if triton is not None:
                 tl.store(chunk_lengths_ptr + dst, tl.zeros((BT,), dtype=tl.int32), mask=m)
 
     @triton.jit
+    def _fused_owner_queue_kernel(
+        owner_offsets_ptr,
+        task_offsets_ptr,
+        work_owner_ptr,
+        work_edge_start_ptr,
+        work_edge_end_ptr,
+        work_split_count_ptr,
+        work_split_id_ptr,
+        num_owners,
+        OFFSET_BASE: tl.constexpr,
+        ROWS_PER_TASK: tl.constexpr,
+        BO: tl.constexpr,
+    ):
+        """Single-CTA fused prefix + task scatter for compact owner queue (num_owners <= 2048)."""
+        o = tl.arange(0, BO)
+        m = o < num_owners
+        b0 = tl.load(owner_offsets_ptr + o + OFFSET_BASE, mask=m, other=0).to(tl.int32)
+        b1 = tl.load(owner_offsets_ptr + o + OFFSET_BASE + 1, mask=m, other=0).to(tl.int32)
+        cnt = tl.where(m, b1 - b0, 0)
+        nt = tl.where(m, (cnt + ROWS_PER_TASK - 1) // ROWS_PER_TASK, 0)
+        pref = tl.cumsum(nt, axis=0)
+        t_start = pref - nt
+        tl.store(task_offsets_ptr + 0, 0)
+        tl.store(task_offsets_ptr + o + 1, pref, mask=m)
+        is_single = m & (nt == 1)
+        dst1 = t_start.to(tl.int64)
+        tl.store(work_owner_ptr + dst1, o.to(tl.int32), mask=is_single)
+        tl.store(work_edge_start_ptr + dst1, b0, mask=is_single)
+        tl.store(work_edge_end_ptr + dst1, b1, mask=is_single)
+        tl.store(work_split_count_ptr + dst1, nt, mask=is_single)
+        tl.store(work_split_id_ptr + dst1, tl.zeros((BO,), dtype=tl.int32), mask=is_single)
+        max_nt = tl.max(nt, axis=0)
+        for tile in range(0, max_nt):
+            active = m & (nt > 1) & (tile < nt)
+            e0 = b0 + tile * ROWS_PER_TASK
+            e1 = tl.minimum(e0 + ROWS_PER_TASK, b1)
+            dst = (t_start + tile).to(tl.int64)
+            tl.store(work_owner_ptr + dst, o.to(tl.int32), mask=active)
+            tl.store(work_edge_start_ptr + dst, e0, mask=active)
+            tl.store(work_edge_end_ptr + dst, e1, mask=active)
+            tl.store(work_split_count_ptr + dst, nt, mask=active)
+            tl.store(work_split_id_ptr + dst, tl.full((BO,), tile, dtype=tl.int32), mask=active)
+
+    @triton.jit
     def _scatter_owner_tasks_kernel(
         owner_offsets_ptr,
         task_offsets_ptr,
@@ -439,25 +614,26 @@ if triton is not None:
         V: tl.constexpr,
         BK: tl.constexpr,
         BV: tl.constexpr,
+        BLOCK_N: tl.constexpr,
     ):
-        """Gather compact write events (K, V, g, beta) in a single pass."""
-        pos = tl.program_id(0).to(tl.int64)
+        """Gather BLOCK_N compact write events (K, V, g, beta) per CTA."""
+        pid_n = tl.program_id(0).to(tl.int64)
         head = tl.program_id(1).to(tl.int64)
-        if pos >= num_events:
-            return
-        tid = tl.load(sorted_token_ids_ptr + pos).to(tl.int64)
+        pos = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+        mn = pos < num_events
+        tid = tl.load(sorted_token_ids_ptr + pos, mask=mn, other=0).to(tl.int64)
         k_off = tl.arange(0, BK)
         v_off = tl.arange(0, BV)
-        mk = k_off < K
-        mv = v_off < V
-        k_val = tl.load(k_ptr + (tid * H + head) * K + k_off, mask=mk, other=0.0)
-        v_val = tl.load(v_ptr + tid * stride_vt + head * V + v_off, mask=mv, other=0.0)
-        g_val = tl.load(g_ptr + tid * H + head)
-        b_val = tl.load(beta_ptr + tid * H + head)
-        tl.store(ek_ptr + (pos * H + head) * K + k_off, k_val, mask=mk)
-        tl.store(ev_ptr + (pos * H + head) * V + v_off, v_val, mask=mv)
-        tl.store(eg_ptr + pos * H + head, g_val)
-        tl.store(eb_ptr + pos * H + head, b_val)
+        mk = mn[:, None] & (k_off[None, :] < K)
+        mv = mn[:, None] & (v_off[None, :] < V)
+        k_val = tl.load(k_ptr + (tid[:, None] * H + head) * K + k_off[None, :], mask=mk, other=0.0)
+        v_val = tl.load(v_ptr + tid[:, None] * stride_vt + head * V + v_off[None, :], mask=mv, other=0.0)
+        g_val = tl.load(g_ptr + tid * H + head, mask=mn, other=0.0)
+        b_val = tl.load(beta_ptr + tid * H + head, mask=mn, other=0.0)
+        tl.store(ek_ptr + (pos[:, None] * H + head) * K + k_off[None, :], k_val, mask=mk)
+        tl.store(ev_ptr + (pos[:, None] * H + head) * V + v_off[None, :], v_val, mask=mv)
+        tl.store(eg_ptr + pos * H + head, g_val, mask=mn)
+        tl.store(eb_ptr + pos * H + head, b_val, mask=mn)
 
     @triton.jit
     def _fused_unpack_dkvgb_kernel(
@@ -576,6 +752,10 @@ if triton is not None:
             mask=valid_k[:, None] & valid_v[None, :],
             other=0.0,
         )
+        q_dtype = q_ptr.dtype.element_ty
+        h_c_c = h_c.to(q_dtype)
+        k_w_t = tl.trans(k_w.to(q_dtype))
+        u_w_c = u_w.to(q_dtype)
 
         row_lane = tl.arange(0, QB)
         for row_base in range(edge_start, edge_end, QB):
@@ -599,13 +779,13 @@ if triton is not None:
             ).to(tl.float32)
             decay_end = tl.exp2(end_g)
 
-            z_acc = tl.dot(q, h_c.to(q.dtype), out_dtype=tl.float32) * decay_end[:, None]
-            b_mat = tl.dot(q, tl.trans(k_w.to(q.dtype)), out_dtype=tl.float32)
+            z_acc = tl.dot(q, h_c_c, out_dtype=tl.float32) * decay_end[:, None]
+            b_mat = tl.dot(q, k_w_t, out_dtype=tl.float32)
             causal = valid_row[:, None] & (c_off[None, :] <= local_rank[:, None]) & valid_c[None, :]
             diff = tl.where(causal, end_g[:, None] - g_w[None, :], -1.0e9)
             a_mat = tl.where(causal, tl.exp2(diff), 0.0)
             p_mat = (a_mat * b_mat).to(q.dtype)
-            z_acc = tl.dot(p_mat, u_w.to(q.dtype), acc=z_acc)
+            z_acc = tl.dot(p_mat, u_w_c, acc=z_acc)
 
             out = z_acc * (w * scale)[:, None]
             tl.store(
@@ -785,6 +965,11 @@ if triton is not None:
             mask=valid_k[:, None] & valid_v[None, :],
             other=0.0,
         )
+        q_dtype = q_ptr.dtype.element_ty
+        h_c_t = tl.trans(h_c.to(q_dtype))
+        k_w_c = k_w.to(q_dtype)
+        k_w_t = tl.trans(k_w_c)
+        u_w_t = tl.trans(u_w.to(q_dtype))
 
         dh_acc = tl.zeros((BK, BV), dtype=tl.float32)
         du_acc = tl.zeros((CHUNK, BV), dtype=tl.float32)
@@ -817,28 +1002,22 @@ if triton is not None:
                 other=0.0,
             ).to(tl.float32)
             decay_end = tl.exp2(end_g)
-            q_dtype = q.dtype
-            dy_f32 = dy.to(tl.float32)
-            dy_0 = (dy_f32 * decay_end[:, None]).to(q_dtype)
-            d_w = (dy_f32 * w[:, None]).to(q_dtype)
-            d_w0 = (dy_f32 * (w * decay_end)[:, None]).to(q_dtype)
+            dy_c = dy.to(q_dtype)
 
-            h_c_t = tl.trans(h_c.to(q_dtype))
-            tilde_dq_base = tl.dot(dy_0, h_c_t, out_dtype=tl.float32)
-            dh_acc = tl.dot(tl.trans(q), d_w0, acc=dh_acc)
+            tilde_dq_base = tl.dot(dy_c, h_c_t, out_dtype=tl.float32) * decay_end[:, None]
+            q_w0 = (q.to(tl.float32) * (w * decay_end)[:, None]).to(q_dtype)
+            dh_acc = tl.dot(tl.trans(q_w0), dy_c, acc=dh_acc)
             base_dot = tl.sum(q.to(tl.float32) * tilde_dq_base, axis=1)
 
-            k_w_c = k_w.to(q_dtype)
-            u_w_c = u_w.to(q_dtype)
-            b_mat = tl.dot(q, tl.trans(k_w_c), out_dtype=tl.float32)
+            b_mat = tl.dot(q, k_w_t, out_dtype=tl.float32)
             causal = valid_row[:, None] & (c_off[None, :] <= local_rank[:, None]) & valid_c[None, :]
             diff = tl.where(causal, end_g[:, None] - g_w[None, :], -1.0e9)
             a_mat = tl.where(causal, tl.exp2(diff), 0.0)
             p_f32 = a_mat * b_mat
-            p_bf16 = p_f32.to(q_dtype)
+            p_w_bf16 = (p_f32 * w[:, None]).to(q_dtype)
 
-            du_acc = tl.dot(tl.trans(p_bf16), d_w, acc=du_acc)
-            tilde_dp = tl.dot(dy.to(q_dtype), tl.trans(u_w_c), out_dtype=tl.float32)
+            du_acc = tl.dot(tl.trans(p_w_bf16), dy_c, acc=du_acc)
+            tilde_dp = tl.dot(dy_c, u_w_t, out_dtype=tl.float32)
             tilde_x = p_f32 * tilde_dp
             local_dot = tl.sum(tilde_x, axis=1)
 
@@ -990,6 +1169,11 @@ if triton is not None:
             mask=valid_k[:, None] & valid_v[None, :],
             other=0.0,
         )
+        q_dtype = q_ptr.dtype.element_ty
+        h_c_t = tl.trans(h_c.to(q_dtype))
+        k_w_c = k_w.to(q_dtype)
+        k_w_t = tl.trans(k_w_c)
+        u_w_t = tl.trans(u_w.to(q_dtype))
 
         dh_acc = tl.zeros((BK, BV), dtype=tl.float32)
         du_acc = tl.zeros((CHUNK, BV), dtype=tl.float32)
@@ -1022,27 +1206,22 @@ if triton is not None:
                 other=0.0,
             ).to(tl.float32)
             decay_end = tl.exp2(end_g)
-            q_dtype = q.dtype
-            dy_f32 = dy.to(tl.float32)
-            dy_0 = (dy_f32 * decay_end[:, None]).to(q_dtype)
-            d_w = (dy_f32 * w[:, None]).to(q_dtype)
-            d_w0 = (dy_f32 * (w * decay_end)[:, None]).to(q_dtype)
+            dy_c = dy.to(q_dtype)
 
-            tilde_dq_base = tl.dot(dy_0, tl.trans(h_c.to(q_dtype)), out_dtype=tl.float32)
-            dh_acc = tl.dot(tl.trans(q), d_w0, acc=dh_acc)
+            tilde_dq_base = tl.dot(dy_c, h_c_t, out_dtype=tl.float32) * decay_end[:, None]
+            q_w0 = (q.to(tl.float32) * (w * decay_end)[:, None]).to(q_dtype)
+            dh_acc = tl.dot(tl.trans(q_w0), dy_c, acc=dh_acc)
             base_dot = tl.sum(q.to(tl.float32) * tilde_dq_base, axis=1)
 
-            k_w_c = k_w.to(q_dtype)
-            u_w_c = u_w.to(q_dtype)
-            b_mat = tl.dot(q, tl.trans(k_w_c), out_dtype=tl.float32)
+            b_mat = tl.dot(q, k_w_t, out_dtype=tl.float32)
             causal = valid_row[:, None] & (c_off[None, :] <= local_rank[:, None]) & valid_c[None, :]
             diff = tl.where(causal, end_g[:, None] - g_w[None, :], -1.0e9)
             a_mat = tl.where(causal, tl.exp2(diff), 0.0)
             p_f32 = a_mat * b_mat
-            p_bf16 = p_f32.to(q_dtype)
+            p_w_bf16 = (p_f32 * w[:, None]).to(q_dtype)
 
-            du_acc = tl.dot(tl.trans(p_bf16), d_w, acc=du_acc)
-            tilde_dp = tl.dot(dy.to(q_dtype), tl.trans(u_w_c), out_dtype=tl.float32)
+            du_acc = tl.dot(tl.trans(p_w_bf16), dy_c, acc=du_acc)
+            tilde_dp = tl.dot(dy_c, u_w_t, out_dtype=tl.float32)
             tilde_x = p_f32 * tilde_dp
             local_dot = tl.sum(tilde_x, axis=1)
 
@@ -1089,6 +1268,72 @@ if triton is not None:
             dg_acc * (scale * 0.6931471805599453),
             mask=valid_c,
         )
+
+    @triton.jit
+    def _fused_sum_top2_out_kernel(
+        edge_out_ptr,
+        out_ptr,
+        total_tokens,
+        H: tl.constexpr,
+        V: tl.constexpr,
+        BV: tl.constexpr,
+        BLOCK_N: tl.constexpr,
+    ):
+        """Fused Top-2 edge_out FP32 sum + cast directly to output dtype (zero FP32 temp)."""
+        pid = tl.program_id(0).to(tl.int64)
+        head = tl.program_id(1).to(tl.int64)
+        n_off = pid * BLOCK_N + tl.arange(0, BLOCK_N)
+        v_off = tl.arange(0, BV)
+        mask = (n_off[:, None] < total_tokens) & (v_off[None, :] < V)
+        e0 = tl.load(
+            edge_out_ptr + ((n_off[:, None] * 2) * H + head) * V + v_off[None, :],
+            mask=mask,
+            other=0.0,
+        ).to(tl.float32)
+        e1 = tl.load(
+            edge_out_ptr + ((n_off[:, None] * 2 + 1) * H + head) * V + v_off[None, :],
+            mask=mask,
+            other=0.0,
+        ).to(tl.float32)
+        tl.store(
+            out_ptr + (n_off[:, None] * H + head) * V + v_off[None, :],
+            (e0 + e1).to(out_ptr.dtype.element_ty),
+            mask=mask,
+        )
+
+    @triton.jit
+    def _fused_reduce_dq_dw_top2_kernel(
+        dq_edge_ptr,
+        dw_edge_ptr,
+        dq_out_ptr,
+        dw_out_ptr,
+        H: tl.constexpr,
+        K: tl.constexpr,
+        BH: tl.constexpr,
+        BK: tl.constexpr,
+    ):
+        """Fused Top-2 single-V-tile reduction of dq_edge -> dq and dw_edge -> dread_weight."""
+        n = tl.program_id(0).to(tl.int64)
+        h_off = tl.arange(0, BH)
+        k_off = tl.arange(0, BK)
+        vh = h_off < H
+        vk = k_off < K
+        hk_mask = vh[:, None] & vk[None, :]
+        e0_hk = ((n * 2) * H + h_off[:, None]) * K + k_off[None, :]
+        e1_hk = ((n * 2 + 1) * H + h_off[:, None]) * K + k_off[None, :]
+        dq0 = tl.load(dq_edge_ptr + e0_hk, mask=hk_mask, other=0.0).to(tl.float32)
+        dq1 = tl.load(dq_edge_ptr + e1_hk, mask=hk_mask, other=0.0).to(tl.float32)
+        tl.store(
+            dq_out_ptr + (n * H + h_off[:, None]) * K + k_off[None, :],
+            (dq0 + dq1).to(dq_out_ptr.dtype.element_ty),
+            mask=hk_mask,
+        )
+        dw0 = tl.load(dw_edge_ptr + (n * 2) * H + h_off, mask=vh, other=0.0).to(tl.float32)
+        dw1 = tl.load(dw_edge_ptr + (n * 2 + 1) * H + h_off, mask=vh, other=0.0).to(tl.float32)
+        s0 = tl.sum(tl.where(vh, dw0, 0.0), axis=0)
+        s1 = tl.sum(tl.where(vh, dw1, 0.0), axis=0)
+        tl.store(dw_out_ptr + n * 2, s0.to(dw_out_ptr.dtype.element_ty))
+        tl.store(dw_out_ptr + n * 2 + 1, s1.to(dw_out_ptr.dtype.element_ty))
 
     @triton.jit
     def _tc_owner_tape_reduce_kernel(
@@ -1309,18 +1554,30 @@ def build_compact_owner_queue(
         empty = torch.empty(0, device=device, dtype=torch.int32)
         zero = torch.zeros(1, device=device, dtype=torch.int32)
         return CompactOwnerQueue(empty, empty, empty, empty, empty, zero, zero[0], 0, rows_per_task)
+    max_tasks_bound = min(max_edges, max_edges // rows_per_task + num_owners)
+    work_owner = torch.empty(max_tasks_bound, device=device, dtype=torch.int32)
+    work_edge_start = torch.empty(max_tasks_bound, device=device, dtype=torch.int32)
+    work_edge_end = torch.empty(max_tasks_bound, device=device, dtype=torch.int32)
+    work_split_count = torch.empty(max_tasks_bound, device=device, dtype=torch.int32)
+    work_split_id = torch.empty(max_tasks_bound, device=device, dtype=torch.int32)
     if owner_offsets.is_cuda and triton is not None and num_owners <= 2048:
         task_offsets = torch.empty(num_owners + 1, device=device, dtype=torch.int32)
         bo = max(16, triton.next_power_of_2(num_owners))
-        _owner_task_prefix_kernel[(1,)](
+        _fused_owner_queue_kernel[(1,)](
             owner_offsets,
             task_offsets,
+            work_owner,
+            work_edge_start,
+            work_edge_end,
+            work_split_count,
+            work_split_id,
             num_owners,
             OFFSET_BASE=offset_base,
             ROWS_PER_TASK=rows_per_task,
             BO=bo,
             num_warps=4,
         )
+        total_tasks_dev = task_offsets[-1]
     else:
         owner_counts = (
             owner_offsets[offset_base + 1 : offset_base + num_owners + 1]
@@ -1330,27 +1587,21 @@ def build_compact_owner_queue(
             owner_counts + (rows_per_task - 1), rows_per_task, rounding_mode="floor"
         ).to(torch.int32)
         task_offsets = F.pad(owner_num_tasks.cumsum(dim=0, dtype=torch.int32), (1, 0))
-    total_tasks_dev = task_offsets[-1]
-    max_tasks_bound = min(max_edges, max_edges // rows_per_task + num_owners)
-    work_owner = torch.empty(max_tasks_bound, device=device, dtype=torch.int32)
-    work_edge_start = torch.empty(max_tasks_bound, device=device, dtype=torch.int32)
-    work_edge_end = torch.empty(max_tasks_bound, device=device, dtype=torch.int32)
-    work_split_count = torch.empty(max_tasks_bound, device=device, dtype=torch.int32)
-    work_split_id = torch.empty(max_tasks_bound, device=device, dtype=torch.int32)
-    _scatter_owner_tasks_kernel[(num_owners,)](
-        owner_offsets,
-        task_offsets,
-        work_owner,
-        work_edge_start,
-        work_edge_end,
-        work_split_count,
-        work_split_id,
-        num_owners,
-        OFFSET_BASE=offset_base,
-        ROWS_PER_TASK=rows_per_task,
-        BT=32,
-        num_warps=2,
-    )
+        total_tasks_dev = task_offsets[-1]
+        _scatter_owner_tasks_kernel[(num_owners,)](
+            owner_offsets,
+            task_offsets,
+            work_owner,
+            work_edge_start,
+            work_edge_end,
+            work_split_count,
+            work_split_id,
+            num_owners,
+            OFFSET_BASE=offset_base,
+            ROWS_PER_TASK=rows_per_task,
+            BT=32,
+            num_warps=2,
+        )
     return CompactOwnerQueue(
         work_owner=work_owner,
         work_edge_start=work_edge_start,
@@ -1594,6 +1845,133 @@ def prepare_chunk_indices_zero_sync(
     return chunk_counts, chunk_prefix, cu_seqlens_real, cu_seqlens_pad, chunk_indices, nt_max
 
 
+def build_read_plan_zero_sort(
+    read_idx: torch.Tensor,
+    rank_table: torch.Tensor,
+    chunk_prefix: torch.Tensor,
+    num_experts: int,
+    chunk_size: int,
+    num_streams: int,
+    num_chunks: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Build owner-grouped read edge schedule bit-exact to torch.sort without sorting."""
+    batch, length, topk = read_idx.shape
+    device = read_idx.device
+    total_edges = batch * length * topk
+    total_buckets = num_streams + num_chunks
+    block_e = 64
+    num_tiles = triton.cdiv(total_edges, block_e) if total_edges > 0 else 0
+
+    if (
+        read_idx.is_cuda
+        and triton is not None
+        and total_edges > 0
+        and 0 < total_buckets <= 1024
+        and num_tiles <= 512
+    ):
+        edge_bucket = torch.empty(total_edges, device=device, dtype=torch.int32)
+        edge_local = torch.empty(total_edges, device=device, dtype=torch.int32)
+        edge_intra_rank = torch.empty(total_edges, device=device, dtype=torch.int32)
+        tile_hist = torch.zeros((num_tiles, total_buckets), device=device, dtype=torch.int32)
+        _read_plan_tile_hist_kernel[(num_tiles,)](
+            read_idx.reshape(-1).contiguous(),
+            rank_table.reshape(-1),
+            chunk_prefix,
+            edge_bucket,
+            edge_local,
+            edge_intra_rank,
+            tile_hist,
+            total_edges,
+            length,
+            num_experts,
+            num_streams,
+            total_buckets,
+            KR=topk,
+            CHUNK=chunk_size,
+            BLOCK_E=block_e,
+            num_warps=4,
+        )
+        bucket_totals = torch.empty(total_buckets, device=device, dtype=torch.int32)
+        nt_pad = max(16, triton.next_power_of_2(num_tiles))
+        _read_plan_col_prefix_kernel[(total_buckets,)](
+            tile_hist,
+            bucket_totals,
+            num_tiles,
+            total_buckets,
+            NT_PAD=nt_pad,
+            num_warps=4,
+        )
+        bucket_base = torch.empty(total_buckets, device=device, dtype=torch.int32)
+        init_offsets = torch.empty(num_streams + 1, device=device, dtype=torch.int32)
+        owner_offsets = torch.empty(num_chunks + 2, device=device, dtype=torch.int32)
+        bb_pad = max(16, triton.next_power_of_2(total_buckets))
+        _read_plan_bucket_prefix_kernel[(1,)](
+            bucket_totals,
+            bucket_base,
+            init_offsets,
+            owner_offsets,
+            num_streams,
+            total_buckets,
+            BB_PAD=bb_pad,
+            num_warps=4,
+        )
+        task_edge_ids = torch.empty(total_edges, device=device, dtype=torch.int32)
+        task_owner_local = torch.empty(total_edges, device=device, dtype=torch.int32)
+        _read_plan_tile_scatter_kernel[(num_tiles,)](
+            edge_bucket,
+            edge_local,
+            edge_intra_rank,
+            tile_hist,
+            bucket_base,
+            task_edge_ids,
+            task_owner_local,
+            total_edges,
+            total_buckets,
+            BLOCK_E=block_e,
+            num_warps=4,
+        )
+        return task_edge_ids, task_owner_local, init_offsets, owner_offsets
+
+    edge_bits = max(1, (total_edges - 1).bit_length())
+    use_i32_key = (total_buckets << edge_bits) < (2**31 - 1)
+    key_dtype = torch.int32 if use_i32_key else torch.int64
+    edge_key = torch.empty(total_edges, device=device, dtype=key_dtype)
+    edge_local = torch.empty(total_edges, device=device, dtype=torch.int32)
+    _build_read_edge_keys_kernel[(triton.cdiv(total_edges, 256),)](
+        read_idx.reshape(-1).contiguous(),
+        rank_table.reshape(-1),
+        chunk_prefix,
+        edge_key,
+        edge_local,
+        total_edges,
+        length,
+        num_experts,
+        num_streams,
+        KR=topk,
+        CHUNK=chunk_size,
+        SHIFT=edge_bits,
+        BLOCK=256,
+        num_warps=4,
+    )
+    sorted_keys, _ = torch.sort(edge_key)
+    init_offsets, owner_offsets = fast_sorted_keys_to_offsets(
+        sorted_keys, num_streams, num_chunks, edge_bits
+    )
+    task_edge_ids = torch.empty(total_edges, device=device, dtype=torch.int32)
+    task_owner_local = torch.empty(total_edges, device=device, dtype=torch.int32)
+    _unpack_sorted_read_edges_kernel[(triton.cdiv(total_edges, 256),)](
+        sorted_keys,
+        edge_local,
+        task_edge_ids,
+        task_owner_local,
+        total_edges,
+        MASK=(1 << edge_bits) - 1,
+        BLOCK=256,
+        num_warps=4,
+    )
+    return task_edge_ids, task_owner_local, init_offsets, owner_offsets
+
+
 def build_fast_write_read_plans(
     write_idx: torch.Tensor,
     read_idx: torch.Tensor,
@@ -1625,45 +2003,14 @@ def build_fast_write_read_plans(
         stream_offsets, total_tokens, chunk_size, return_chunk_spans=True
     )
 
-    edge_bits = max(1, (total_edges - 1).bit_length())
-    total_buckets = num_streams + num_chunks
-    use_i32_key = (total_buckets << edge_bits) < (2**31 - 1)
-    key_dtype = torch.int32 if use_i32_key else torch.int64
-    edge_key = torch.empty(total_edges, device=device, dtype=key_dtype)
-    edge_local = torch.empty(total_edges, device=device, dtype=torch.int32)
-    _build_read_edge_keys_kernel[(triton.cdiv(total_edges, 256),)](
-        read_idx.reshape(-1).contiguous(),
-        rank_table.reshape(-1),
-        chunk_prefix,
-        edge_key,
-        edge_local,
-        total_edges,
-        length,
-        num_experts,
-        num_streams,
-        KR=topk,
-        CHUNK=chunk_size,
-        SHIFT=edge_bits,
-        BLOCK=256,
-        num_warps=4,
-    )
-    sorted_keys, _ = torch.sort(edge_key)
-    init_offsets, owner_offsets = fast_sorted_keys_to_offsets(
-        sorted_keys, num_streams, num_chunks, edge_bits
-    )
-
-    task_edge_ids = torch.empty(total_edges, device=device, dtype=torch.int32)
-    task_owner_local = torch.empty(total_edges, device=device, dtype=torch.int32)
-    edge_mask = (1 << edge_bits) - 1
-    _unpack_sorted_read_edges_kernel[(triton.cdiv(total_edges, 256),)](
-        sorted_keys,
-        edge_local,
-        task_edge_ids,
-        task_owner_local,
-        total_edges,
-        MASK=edge_mask,
-        BLOCK=256,
-        num_warps=4,
+    task_edge_ids, task_owner_local, init_offsets, owner_offsets = build_read_plan_zero_sort(
+        read_idx=read_idx,
+        rank_table=rank_table,
+        chunk_prefix=chunk_prefix,
+        num_experts=num_experts,
+        chunk_size=chunk_size,
+        num_streams=num_streams,
+        num_chunks=num_chunks,
     )
     return FastWriteReadPlans(
         batch=batch,
@@ -1723,7 +2070,8 @@ def gather_compact_kvgb(
     else:
         v_arg = v.contiguous()
         stride_vt = heads * value_dim
-    _fused_gather_kvgb_kernel[(num_events, heads)](
+    block_n = 16
+    _fused_gather_kvgb_kernel[(triton.cdiv(num_events, block_n), heads)](
         k.contiguous().reshape(batch * length, heads, key_dim),
         v_arg,
         g.contiguous().reshape(batch * length, heads),
@@ -1740,6 +2088,7 @@ def gather_compact_kvgb(
         V=value_dim,
         BK=bk,
         BV=bv,
+        BLOCK_N=block_n,
         num_warps=4,
     )
     return ek, ev, eg, eb
@@ -1815,8 +2164,8 @@ def compact_owner_readout_fwd_tc(
     scale: float,
     init_offsets: torch.Tensor | None = None,
     num_streams: int = 0,
-    query_tile: int = 64,
-    rows_per_task: int = 128,
+    query_tile: int = 32,
+    rows_per_task: int = 256,
     bv: int = 128,
     owner_queue: CompactOwnerQueue | None = None,
     init_queue: CompactOwnerQueue | None = None,
@@ -1917,12 +2266,28 @@ def compact_owner_readout_fwd_tc(
                 QB=query_tile,
                 BK=bk,
                 BV=bv_eff,
-                num_warps=4 if bv_eff <= 64 else 8,
-                num_stages=2,
+                num_warps=4,
+                num_stages=1,
             )
 
     if topk == 1:
         return edge_out.view(batch, length, heads, value_dim)
+    if topk == 2 and q.is_cuda and triton is not None:
+        total_tokens = batch * length
+        out = torch.empty((batch, length, heads, value_dim), device=q.device, dtype=q.dtype)
+        bv_sum = max(16, triton.next_power_of_2(value_dim))
+        block_n = 16
+        _fused_sum_top2_out_kernel[(triton.cdiv(total_tokens, block_n), heads)](
+            edge_out,
+            out.reshape(total_tokens, heads, value_dim),
+            total_tokens,
+            H=heads,
+            V=value_dim,
+            BV=bv_sum,
+            BLOCK_N=block_n,
+            num_warps=4,
+        )
+        return out
     return edge_out.view(batch, length, topk, heads, value_dim).sum(dim=2, dtype=torch.float32).to(q.dtype)
 
 
@@ -1953,6 +2318,7 @@ def compact_owner_readout_vjp_tc(
     deterministic_tape: bool = False,
     owner_queue: CompactOwnerQueue | None = None,
     init_queue: CompactOwnerQueue | None = None,
+    keep_fp32_grads: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor]:
     """Blockwise BF16 Tensor Core GEMM VJP for sparse readout (zero host syncs)."""
     batch, length, heads, key_dim = q.shape
@@ -2104,7 +2470,7 @@ def compact_owner_readout_vjp_tc(
                     QB=query_tile,
                     BK=bk,
                     BV=bv_eff,
-                    num_warps=8,
+                    num_warps=4,
                     num_stages=2,
                 )
                 _tc_owner_tape_reduce_kernel[(num_chunks, heads)](
@@ -2206,18 +2572,35 @@ def compact_owner_readout_vjp_tc(
                     BK=bk,
                     BV=bv_eff,
                     NV_TILES=nv_tiles,
-                    num_warps=4 if bv_eff <= 64 else 8,
+                    num_warps=4,
                     num_stages=2,
                 )
 
-    dq = dq_edge.view(batch, length, topk, heads, nv_tiles, key_dim).sum(dim=(2, 4)).to(q.dtype)
-    dread_weight = dw_edge.view(batch, length, topk, heads, nv_tiles).sum(dim=(3, 4)).to(read_weight.dtype)
+    if topk == 2 and nv_tiles == 1 and q.is_cuda and triton is not None:
+        total_tokens = batch * length
+        dq = torch.empty((batch, length, heads, key_dim), device=q.device, dtype=q.dtype)
+        dread_weight = torch.empty((batch, length, 2), device=q.device, dtype=read_weight.dtype)
+        bh = max(8, triton.next_power_of_2(heads))
+        _fused_reduce_dq_dw_top2_kernel[(total_tokens,)](
+            dq_edge.view(total_tokens * 2, heads, key_dim),
+            dw_edge.view(total_tokens * 2, heads),
+            dq.reshape(total_tokens, heads, key_dim),
+            dread_weight.reshape(total_tokens * 2),
+            H=heads,
+            K=key_dim,
+            BH=bh,
+            BK=bk,
+            num_warps=4,
+        )
+    else:
+        dq = dq_edge.view(batch, length, topk, heads, nv_tiles, key_dim).sum(dim=(2, 4)).to(q.dtype)
+        dread_weight = dw_edge.view(batch, length, topk, heads, nv_tiles).sum(dim=(3, 4)).to(read_weight.dtype)
     return (
         dq,
-        devent_k.to(event_k.dtype),
-        devent_u.to(event_v_new.dtype),
-        devent_g.to(event_g_cumsum.dtype),
-        dchunk.to(chunk_states.dtype),
+        devent_k if keep_fp32_grads else devent_k.to(event_k.dtype),
+        devent_u if keep_fp32_grads else devent_u.to(event_v_new.dtype),
+        devent_g if keep_fp32_grads else devent_g.to(event_g_cumsum.dtype),
+        dchunk if keep_fp32_grads else dchunk.to(chunk_states.dtype),
         dinitial,
         dread_weight,
     )
@@ -2381,11 +2764,6 @@ class _FastWriteOnlySparseReadoutFn(torch.autograd.Function):
         bv: int,
         deterministic_tape: bool,
     ):
-        from fla.ops.common.chunk_delta_h import chunk_gated_delta_rule_fwd_h
-        from fla.ops.gated_delta_rule.chunk_fwd_intra import chunk_gated_delta_rule_fwd_intra
-        from fla.ops.utils import chunk_local_cumsum
-        from fla.ops.utils.constant import RCP_LN2
-
         batch, length, heads, key_dim = q.shape
         value_dim = v.shape[-1]
         has_init = initial_state is not None
@@ -2470,7 +2848,7 @@ class _FastWriteOnlySparseReadoutFn(torch.autograd.Function):
             scale=scale,
             init_offsets=plans.init_offsets,
             num_streams=num_streams,
-            query_tile=query_tile,
+            query_tile=min(32, query_tile),
             rows_per_task=rows_per_task_fwd,
             bv=bv,
             owner_queue=owner_queue_fwd,
@@ -2511,11 +2889,6 @@ class _FastWriteOnlySparseReadoutFn(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad_output: torch.Tensor, grad_final_state: torch.Tensor | None):
-        from fla.ops.common.chunk_delta_h import chunk_gated_delta_rule_bwd_dhu
-        from fla.ops.common.gate import chunk_gate_cumsum_bwd
-        from fla.ops.gated_delta_rule.chunk_bwd_wy import chunk_gated_delta_rule_bwd_wy_dqkg
-        from fla.ops.utils.constant import RCP_LN2
-
         (
             q,
             event_k,
@@ -2566,6 +2939,7 @@ class _FastWriteOnlySparseReadoutFn(torch.autograd.Function):
                 deterministic_tape=ctx.deterministic_tape,
                 owner_queue=ctx.owner_queue_fwd,
                 init_queue=ctx.init_queue_fwd,
+                keep_fp32_grads=True,
             )
         else:
             d_q = torch.zeros_like(q)
@@ -2580,10 +2954,6 @@ class _FastWriteOnlySparseReadoutFn(torch.autograd.Function):
         cu_seqlens_pad = plans.cu_seqlens_pad
         chunk_indices = plans.chunk_indices
         chunk_offsets_h = plans.chunk_prefix.to(torch.long)
-        zero_q = torch.zeros_like(event_k)
-        zero_do = torch.zeros_like(event_v)
-        d_u_b = d_eu_read.unsqueeze(0).to(dtype=event_v.dtype).contiguous()
-        d_chunk_b = d_h_read.unsqueeze(0).contiguous()
         d_final_b = None
         if grad_final_state is not None:
             d_final_b = (
@@ -2591,26 +2961,20 @@ class _FastWriteOnlySparseReadoutFn(torch.autograd.Function):
                 .reshape(num_streams, heads, key_dim, value_dim)
                 .contiguous()
             )
-        # Notice w, A, chunk_states (h), event_v_new, event_g_cumsum were ALREADY
-        # saved from forward — zero redundant fwd_intra or fwd_h recomputation!
-        dh, d_init_fla, dv_new = chunk_gated_delta_rule_bwd_dhu(
-            q=zero_q,
+        dh, d_init_fla, dv_new = chunk_bwd_dhu_write_only(
             k=event_k,
             w=w,
-            do=zero_do,
-            dv=d_u_b,
             g=event_g_cumsum,
+            dv=d_eu_read,
             h0=compact_initial,
             dht=d_final_b,
-            dht_chunks=d_chunk_b,
-            scale=1.0,
+            dht_chunks=d_h_read,
             cu_seqlens=cu_seqlens,
-            chunk_size=plans.chunk_size,
-            chunk_indices=chunk_indices,
             chunk_offsets=chunk_offsets_h,
+            chunk_indices=chunk_indices,
+            chunk_size=plans.chunk_size,
         )
-        _, dk_wy, dv_raw, dbeta_raw, dg_wy = chunk_gated_delta_rule_bwd_wy_dqkg(
-            q=zero_q,
+        d_k, d_v, d_g, d_beta = chunk_bwd_wy_write_only_unpack(
             k=event_k,
             v=event_v,
             v_new=event_v_new,
@@ -2618,32 +2982,20 @@ class _FastWriteOnlySparseReadoutFn(torch.autograd.Function):
             beta=event_beta,
             A=A,
             h=chunk_states,
-            do=zero_do,
             dh=dh,
             dv=dv_new,
-            scale=1.0,
-            cu_seqlens=cu_seqlens_pad,
-            chunk_size=plans.chunk_size,
-            chunk_indices=chunk_indices,
-        )
-        dg_raw, _, _ = chunk_gate_cumsum_bwd(
-            dg=dg_wy + d_eg_read.unsqueeze(0).to(dtype=dg_wy.dtype) * RCP_LN2,
-            g=event_g,
-            scale=1.0,
+            sorted_token_ids=plans.sorted_token_ids,
+            batch=batch,
+            length=length,
             cu_seqlens=cu_seqlens_pad,
             chunk_indices=chunk_indices,
             chunk_size=plans.chunk_size,
-            use_gate=False,
-        )
-        dk_compact = (dk_wy.squeeze(0) + d_ek_read.to(dk_wy.dtype)).to(event_k.dtype)
-        d_k, d_v, d_g, d_beta = unpack_compact_dkvgb(
-            dk_compact,
-            dv_raw.squeeze(0).to(event_v.dtype),
-            dg_raw.squeeze(0).to(event_g.dtype),
-            dbeta_raw.squeeze(0).to(event_beta.dtype),
-            plans.inverse_write_pos,
-            batch,
-            length,
+            dek_ext=d_ek_read,
+            deg_ext=d_eg_read,
+            k_out_dtype=event_k.dtype,
+            v_out_dtype=event_v.dtype,
+            g_out_dtype=event_g.dtype,
+            beta_out_dtype=event_beta.dtype,
         )
         d_initial = None
         if has_init:
@@ -2723,6 +3075,7 @@ __all__ = [
     "CompactOwnerQueue",
     "FastWriteReadPlans",
     "build_compact_owner_queue",
+    "build_read_plan_zero_sort",
     "build_fast_write_rank_table",
     "build_fast_write_permutation",
     "fast_sorted_bucket_counts",

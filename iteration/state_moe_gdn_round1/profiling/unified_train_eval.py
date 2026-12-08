@@ -11,14 +11,20 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import math
 import os
 import statistics
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
+
+_REPO_ROOT = str(Path(__file__).resolve().parents[3])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 import numpy as np
 import torch
@@ -52,6 +58,53 @@ def git_sha(root: Path) -> str:
         return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
     except Exception:
         return "unknown"
+
+
+def collect_source_sha256() -> dict[str, str]:
+    """Hash live imported State MoE production source files for airtight provenance."""
+    import fla.layers.state_moe_unified as unified_mod
+
+    repo_root = Path(unified_mod.__file__).resolve().parents[2]
+    targets = [
+        repo_root / "fla" / "layers" / "state_moe_unified.py",
+        *sorted((repo_root / "fla" / "ops" / "state_moe").glob("*.py")),
+    ]
+    out: dict[str, str] = {}
+    for p in targets:
+        if p.is_file():
+            out[str(p.relative_to(repo_root))] = hashlib.sha256(p.read_bytes()).hexdigest()[:16]
+    return out
+
+
+def save_checkpoint(
+    path: Path,
+    *,
+    model: torch.nn.Module,
+    optimizer: AdamW,
+    next_step: int,
+    effective_tokens: int,
+    config: dict[str, Any],
+    source_sha256: dict[str, str],
+    eval_history: list[dict[str, Any]],
+    train_losses: list[float],
+) -> None:
+    raw_model = model.module if hasattr(model, "module") else model
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    payload = {
+        "next_step": int(next_step),
+        "effective_tokens": int(effective_tokens),
+        "config": config,
+        "source_sha256": source_sha256,
+        "model": raw_model.state_dict(),
+        "optimizer": optimizer.state_dict(),
+        "eval_history": eval_history,
+        "train_losses": train_losses,
+        "rng_cpu": torch.get_rng_state(),
+        "rng_cuda": torch.cuda.get_rng_state_all(),
+    }
+    torch.save(payload, tmp)
+    tmp.replace(path)
 
 
 def init_distributed() -> tuple[int, int, int, bool]:
@@ -165,6 +218,7 @@ def main() -> None:
     parser.add_argument("--cache-dir", type=Path, default=Path("/mnt/cephfs/akseli/state_moe_cache"))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seq-len", type=int, default=4096)
+    parser.add_argument("--micro-batch-size", type=int, default=1)
     parser.add_argument("--grad-accum", type=int, default=4)
     parser.add_argument("--warmup-steps", type=int, default=10)
     parser.add_argument("--measure-steps", type=int, default=30)
@@ -184,13 +238,22 @@ def main() -> None:
     parser.add_argument("--write-gate-mode", type=str, default="softmax_top1")
     parser.add_argument("--write-gate-scale", type=float, default=1.0)
     parser.add_argument("--no-router-bias", action="store_true")
+    parser.add_argument("--router-bias-mode", choices=("ema_legacy", "integral", "sign_integral", "deadzone"), default="ema_legacy")
     parser.add_argument("--router-bias-step", type=float, default=0.05)
     parser.add_argument("--router-bias-momentum", type=float, default=0.9)
     parser.add_argument("--router-bias-max", type=float, default=2.0)
+    parser.add_argument("--router-logit-scale", type=float, default=None)
+    parser.add_argument("--b-scalar-gamma", action="store_true")
+    parser.add_argument("--init-gamma", type=float, default=None)
+    parser.add_argument("--rerank-topk", type=int, default=None)
     parser.add_argument("--rms-norm-dynamic", action="store_true")
     parser.add_argument("--num-shared-heads", type=int, default=0)
     parser.add_argument("--separate-address", action="store_true")
     parser.add_argument("--deterministic-tape", action="store_true")
+    parser.add_argument("--layer-schedule", type=str, default="all")
+    parser.add_argument("--save-ckpt", type=Path, default=None)
+    parser.add_argument("--save-ckpt-every", type=int, default=0)
+    parser.add_argument("--resume-ckpt", type=Path, default=None)
     parser.add_argument("--diag-seqs", type=int, default=8)
     args = parser.parse_args()
 
@@ -214,15 +277,22 @@ def main() -> None:
         write_gate_mode=args.write_gate_mode,
         write_gate_scale=args.write_gate_scale,
         router_bias_enabled=not args.no_router_bias,
+        router_bias_mode=args.router_bias_mode,
         router_bias_step=args.router_bias_step,
         router_bias_momentum=args.router_bias_momentum,
         router_bias_max=args.router_bias_max,
+        router_logit_scale=args.router_logit_scale,
+        b_scalar_gamma=args.b_scalar_gamma,
+        init_gamma=args.init_gamma,
+        rerank_topk=args.rerank_topk,
         rms_norm_dynamic=args.rms_norm_dynamic,
         num_shared_heads=args.num_shared_heads,
         shared_address=not args.separate_address,
         deterministic_tape=args.deterministic_tape,
+        layer_schedule=args.layer_schedule,
     ).to(device=device)
     param_count = sum(p.numel() for p in model.parameters())
+    source_sha256 = collect_source_sha256()
     if distributed:
         model = DistributedDataParallel(
             model, device_ids=[local_rank], output_device=local_rank, find_unused_parameters=False
@@ -230,7 +300,7 @@ def main() -> None:
     optimizer = build_optimizer(model, lr=args.lr, weight_decay=args.weight_decay)
 
     total_steps = (1 + args.warmup_steps + args.measure_steps) if args.mode == "benchmark" else args.train_steps
-    tokens_per_step = world_size * args.grad_accum * args.seq_len
+    tokens_per_step = world_size * args.grad_accum * args.micro_batch_size * args.seq_len
     diag_batches = [
         torch.from_numpy(np.asarray(val_tokens[i * args.seq_len : (i + 1) * args.seq_len], dtype=np.int64))
         .unsqueeze(0)
@@ -239,13 +309,75 @@ def main() -> None:
     ]
 
     def fetch_microbatch(step_idx: int, micro_idx: int) -> torch.Tensor:
-        global_seq = (step_idx * args.grad_accum + micro_idx) * world_size + rank
-        start = global_seq * args.seq_len
-        arr = np.asarray(train_tokens[start : start + args.seq_len], dtype=np.int64)
-        return torch.from_numpy(arr).unsqueeze(0).to(device=device, non_blocking=True)
+        base_seq = (step_idx * args.grad_accum + micro_idx) * args.micro_batch_size
+        if args.micro_batch_size == 1:
+            global_seq = base_seq * world_size + rank
+            start = global_seq * args.seq_len
+            arr = np.asarray(train_tokens[start : start + args.seq_len], dtype=np.int64)
+            return torch.from_numpy(arr).unsqueeze(0).to(device=device, non_blocking=True)
+        rows = []
+        for b_idx in range(args.micro_batch_size):
+            global_seq = (base_seq + b_idx) * world_size + rank
+            start = global_seq * args.seq_len
+            rows.append(np.asarray(train_tokens[start : start + args.seq_len], dtype=np.int64))
+        return torch.from_numpy(np.stack(rows, axis=0)).to(device=device, non_blocking=True)
+
+    run_config = {
+        "precision": "bfloat16-mixed-fp32-master",
+        "seq_len": args.seq_len,
+        "micro_batch_size": args.micro_batch_size,
+        "grad_accum": args.grad_accum,
+        "tokens_per_step": tokens_per_step,
+        "total_steps": total_steps,
+        "effective_tokens": total_steps * tokens_per_step,
+        "lr": args.lr,
+        "lr_warmup_steps": args.lr_warmup_steps,
+        "lr_horizon_steps": args.lr_horizon_steps,
+        "weight_decay": args.weight_decay,
+        "grad_clip": args.grad_clip,
+        "seed": args.seed,
+        "num_experts": args.num_experts,
+        "read_topk": args.read_topk,
+        "index_dim": args.index_dim,
+        "chunk_size": args.chunk_size,
+        "refresh_interval": args.refresh_interval,
+        "write_gate_mode": args.write_gate_mode,
+        "write_gate_scale": args.write_gate_scale,
+        "router_bias_enabled": not args.no_router_bias,
+        "router_bias_mode": args.router_bias_mode,
+        "router_bias_step": args.router_bias_step,
+        "router_bias_momentum": args.router_bias_momentum,
+        "router_bias_max": args.router_bias_max,
+        "router_logit_scale": args.router_logit_scale,
+        "b_scalar_gamma": args.b_scalar_gamma,
+        "init_gamma": args.init_gamma,
+        "rerank_topk": args.rerank_topk,
+        "rms_norm_dynamic": args.rms_norm_dynamic,
+        "num_shared_heads": args.num_shared_heads,
+        "shared_address": not args.separate_address,
+        "deterministic_tape": args.deterministic_tape,
+        "layer_schedule": args.layer_schedule,
+    }
 
     eval_history: list[dict[str, Any]] = []
-    if args.mode == "train":
+    train_losses: list[float] = []
+    start_step = 0
+    if args.resume_ckpt is not None:
+        ckpt = torch.load(args.resume_ckpt, map_location=device, weights_only=False)
+        raw_model = model.module if hasattr(model, "module") else model
+        raw_model.load_state_dict(ckpt["model"])
+        optimizer.load_state_dict(ckpt["optimizer"])
+        start_step = int(ckpt.get("next_step", 0))
+        eval_history = list(ckpt.get("eval_history", []))
+        train_losses = list(ckpt.get("train_losses", []))
+        if rank == 0:
+            print(
+                f"[{args.candidate}] Resumed from {args.resume_ckpt} at step={start_step} "
+                f"tokens={start_step * tokens_per_step:,}",
+                flush=True,
+            )
+
+    if args.mode == "train" and start_step == 0:
         eval0 = evaluate_heldout(
             model, val_tokens, val_seqs=val_seqs, seq_len=args.seq_len,
             rank=rank, world_size=world_size, distributed=distributed, device=device,
@@ -268,11 +400,10 @@ def main() -> None:
     torch.cuda.synchronize(device)
 
     step_times_s: list[float] = []
-    train_losses: list[float] = []
     non_finite_count = 0
     run_start = time.perf_counter()
 
-    for step in range(total_steps):
+    for step in range(start_step, total_steps):
         cur_lr = lr_for_step(
             step, base_lr=args.lr, warmup_steps=args.lr_warmup_steps, horizon_steps=args.lr_horizon_steps
         )
@@ -342,6 +473,43 @@ def main() -> None:
                     f"e_eff_med={dg.get('write_e_eff_median') if dg else 'n/a'}",
                     flush=True,
                 )
+        if (
+            args.save_ckpt is not None
+            and args.save_ckpt_every > 0
+            and ((step + 1) % args.save_ckpt_every == 0)
+            and (step + 1 < total_steps)
+        ):
+            if rank == 0:
+                save_checkpoint(
+                    args.save_ckpt,
+                    model=model,
+                    optimizer=optimizer,
+                    next_step=step + 1,
+                    effective_tokens=(step + 1) * tokens_per_step,
+                    config=run_config,
+                    source_sha256=source_sha256,
+                    eval_history=eval_history,
+                    train_losses=train_losses,
+                )
+            if distributed:
+                dist.barrier()
+
+    if args.save_ckpt is not None and args.mode == "train":
+        if rank == 0:
+            save_checkpoint(
+                args.save_ckpt,
+                model=model,
+                optimizer=optimizer,
+                next_step=total_steps,
+                effective_tokens=total_steps * tokens_per_step,
+                config=run_config,
+                source_sha256=source_sha256,
+                eval_history=eval_history,
+                train_losses=train_losses,
+            )
+            print(f"[{args.candidate}] Saved checkpoint to {args.save_ckpt}", flush=True)
+        if distributed:
+            dist.barrier()
 
     peak_alloc_gib = torch.cuda.max_memory_allocated(device) / (1024.0**3)
     peak_res_gib = torch.cuda.max_memory_reserved(device) / (1024.0**3)
@@ -375,35 +543,12 @@ def main() -> None:
             "mode": args.mode,
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "git_sha": git_sha(Path.cwd()),
+            "source_sha256": source_sha256,
             "device": torch.cuda.get_device_name(device),
             "world_size": world_size,
             "parameter_count": param_count,
-            "config": {
-                "precision": "bfloat16-mixed-fp32-master",
-                "seq_len": args.seq_len,
-                "grad_accum": args.grad_accum,
-                "tokens_per_step": tokens_per_step,
-                "total_steps": total_steps,
-                "effective_tokens": total_steps * tokens_per_step,
-                "lr": args.lr,
-                "lr_warmup_steps": args.lr_warmup_steps,
-                "lr_horizon_steps": args.lr_horizon_steps,
-                "weight_decay": args.weight_decay,
-                "grad_clip": args.grad_clip,
-                "seed": args.seed,
-                "num_experts": args.num_experts,
-                "read_topk": args.read_topk,
-                "index_dim": args.index_dim,
-                "chunk_size": args.chunk_size,
-                "refresh_interval": args.refresh_interval,
-                "write_gate_mode": args.write_gate_mode,
-                "write_gate_scale": args.write_gate_scale,
-                "router_bias_enabled": not args.no_router_bias,
-                "rms_norm_dynamic": args.rms_norm_dynamic,
-                "num_shared_heads": args.num_shared_heads,
-                "shared_address": not args.separate_address,
-                "deterministic_tape": args.deterministic_tape,
-            },
+            "config": run_config,
+            "checkpoint_path": str(args.save_ckpt) if args.save_ckpt is not None else None,
             "data_manifest": {
                 "train_sha256": manifest["train"]["sha256"],
                 "val_sha256": manifest["val"]["sha256"],
@@ -424,9 +569,9 @@ def main() -> None:
             },
             "training": {
                 "non_finite_count": non_finite_count,
-                "first_loss": round(train_losses[0], 6),
-                "last_loss": round(train_losses[-1], 6),
-                "last20_loss_mean": round(sum(train_losses[-20:]) / min(20, len(train_losses)), 6),
+                "first_loss": round(train_losses[0], 6) if train_losses else None,
+                "last_loss": round(train_losses[-1], 6) if train_losses else None,
+                "last20_loss_mean": round(sum(train_losses[-20:]) / min(20, len(train_losses)), 6) if train_losses else None,
                 "step_times_ms_sample": [round(x * 1000.0, 2) for x in step_times_s[:20] + step_times_s[-20:]],
             },
             "eval_history": eval_history,

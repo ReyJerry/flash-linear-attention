@@ -460,6 +460,7 @@ def _mega_static_route_prep_fwd_kernel(
     out_read_weight_ptr,
     stride_qt,
     stride_kt,
+    total_tokens,
     scale,
     eps,
     E: tl.constexpr,
@@ -468,6 +469,7 @@ def _mega_static_route_prep_fwd_kernel(
     BE: tl.constexpr,
     BH: tl.constexpr,
     BK: tl.constexpr,
+    BLOCK_T: tl.constexpr,
     GATE_MODE: tl.constexpr,
     GATE_SCALE: tl.constexpr,
     USE_BIAS: tl.constexpr,
@@ -476,7 +478,7 @@ def _mega_static_route_prep_fwd_kernel(
     SHARED_ADDR: tl.constexpr,
 ):
     """Single-launch fused Q/K L2Norm + address logits + router bias + decay + beta + optional Top-2 read."""
-    pid = tl.program_id(0).to(tl.int64)
+    base_tok = tl.program_id(0).to(tl.int64) * BLOCK_T
     h_off = tl.arange(0, BH)
     k_off = tl.arange(0, BK)
     e_off = tl.arange(0, BE)
@@ -485,83 +487,93 @@ def _mega_static_route_prep_fwd_kernel(
     valid_e = e_off < E
     hk_mask = valid_h[:, None] & valid_k[None, :]
     ek_mask = valid_e[:, None] & valid_k[None, :]
-    base_hk = pid * H * K + h_off[:, None] * K + k_off[None, :]
-
-    q_val = tl.load(q_ptr + pid * stride_qt + h_off[:, None] * K + k_off[None, :], mask=hk_mask, other=0.0).to(tl.float32)
-    q_rstd = tl.rsqrt(tl.sum(q_val * q_val, axis=1) + eps)
-    q_n = (q_val * q_rstd[:, None]).to(q_out_ptr.dtype.element_ty)
-    tl.store(q_out_ptr + base_hk, q_n, mask=hk_mask)
-    tl.store(q_rstd_ptr + pid * H + h_off, q_rstd, mask=valid_h)
-
-    k_val = tl.load(k_ptr + pid * stride_kt + h_off[:, None] * K + k_off[None, :], mask=hk_mask, other=0.0).to(tl.float32)
-    k_rstd = tl.rsqrt(tl.sum(k_val * k_val, axis=1) + eps)
-    k_n = (k_val * k_rstd[:, None]).to(k_out_ptr.dtype.element_ty)
-    tl.store(k_out_ptr + base_hk, k_n, mask=hk_mask)
-    tl.store(k_rstd_ptr + pid * H + h_off, k_rstd, mask=valid_h)
-
-    k_mean = tl.sum(tl.where(hk_mask, k_n.to(tl.float32), 0.0), axis=0) / H
-    tl.store(k_mean_ptr + pid * K + k_off, k_mean, mask=valid_k)
-
     c_w = tl.load(c_w_ptr + e_off[:, None] * K + k_off[None, :], mask=ek_mask, other=0.0).to(tl.float32)
-    w_logits = tl.sum(c_w * k_mean[None, :], axis=1) * scale
-    tl.store(w_logits_ptr + pid * E + e_off, w_logits, mask=valid_e)
-
     if USE_BIAS:
-        mean_l = tl.sum(tl.where(valid_e, w_logits, 0.0), axis=0) / E
-        diff_l = tl.where(valid_e, w_logits - mean_l, 0.0)
-        var_l = tl.sum(diff_l * diff_l, axis=0) / E
-        inv_std = 1.0 / tl.maximum(tl.sqrt(var_l), 1e-4)
         bias_e = tl.load(router_bias_ptr + e_off, mask=valid_e, other=0.0).to(tl.float32)
-        sel_l = diff_l * inv_std + bias_e
-    else:
-        sel_l = w_logits
-    w_idx = tl.argmax(tl.where(valid_e, sel_l, -1e30), axis=0).to(tl.int32)
-    tl.store(out_write_idx_ptr + pid, w_idx)
-    if RECORD_COUNTS:
-        tl.atomic_add(pending_counts_ptr + w_idx.to(tl.int64), 1.0)
-
-    is_sel = (e_off == w_idx) & valid_e
-    if GATE_MODE == 1:
-        sel_raw = tl.sum(tl.where(is_sel, w_logits, 0.0), axis=0)
-        wg = GATE_SCALE * tl.sigmoid(sel_raw)
-    else:
-        max_l = tl.max(tl.where(valid_e, w_logits, -1e30), axis=0)
-        exp_l = tl.where(valid_e, tl.exp(w_logits - max_l), 0.0)
-        p_sel = tl.sum(tl.where(is_sel, exp_l, 0.0), axis=0) / tl.sum(exp_l, axis=0)
-        sp = p_sel * E
-        eff_scale = (2.0 * GATE_SCALE) if GATE_MODE == 2 else GATE_SCALE
-        wg = eff_scale * (sp / (1.0 + sp))
-    tl.store(out_write_gate_ptr + pid, wg)
-
-    a_raw = tl.load(a_raw_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
     A_log = tl.load(A_log_ptr + h_off, mask=valid_h, other=0.0).to(tl.float32)
+    eA = tl.exp(A_log)
     dt_b = tl.load(dt_bias_ptr + h_off, mask=valid_h, other=0.0).to(tl.float32)
-    x_a = a_raw + dt_b
-    sp_a = tl.where(x_a > 20.0, x_a, tl.log(1.0 + tl.exp(x_a)))
-    lg = -tl.exp(A_log) * sp_a
-    tl.store(out_log_decay_ptr + pid * H + h_off, lg, mask=valid_h)
-
-    b_raw = tl.load(b_raw_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
-    be = tl.sigmoid(b_raw) * wg
-    tl.store(out_beta_eff_ptr + pid * H + h_off, be, mask=valid_h)
-
     if COMPUTE_READ_TOP2:
-        q_mean = tl.sum(tl.where(hk_mask, q_n.to(tl.float32), 0.0), axis=0) / H
-        tl.store(q_mean_ptr + pid * K + k_off, q_mean, mask=valid_k)
         if SHARED_ADDR:
             c_r = c_w
         else:
             c_r = tl.load(c_r_ptr + e_off[:, None] * K + k_off[None, :], mask=ek_mask, other=0.0).to(tl.float32)
-        r_logits = tl.sum(c_r * q_mean[None, :], axis=1) * scale
-        r0 = tl.argmax(tl.where(valid_e, r_logits, -1e30), axis=0).to(tl.int32)
-        r1 = tl.argmax(tl.where(valid_e & (e_off != r0), r_logits, -1e30), axis=0).to(tl.int32)
-        v0 = tl.sum(tl.where(valid_e & (e_off == r0), r_logits, 0.0), axis=0)
-        v1 = tl.sum(tl.where(valid_e & (e_off == r1), r_logits, 0.0), axis=0)
-        w0 = tl.sigmoid(v0 - v1)
-        tl.store(out_read_idx_ptr + pid * 2, r0)
-        tl.store(out_read_idx_ptr + pid * 2 + 1, r1)
-        tl.store(out_read_weight_ptr + pid * 2, w0)
-        tl.store(out_read_weight_ptr + pid * 2 + 1, 1.0 - w0)
+    if RECORD_COUNTS:
+        cnt_acc = tl.zeros((BE,), dtype=tl.float32)
+
+    for i in range(BLOCK_T):
+        pid = base_tok + i
+        if pid < total_tokens:
+            base_hk = pid * H * K + h_off[:, None] * K + k_off[None, :]
+            q_val = tl.load(q_ptr + pid * stride_qt + h_off[:, None] * K + k_off[None, :], mask=hk_mask, other=0.0).to(tl.float32)
+            q_rstd = tl.rsqrt(tl.sum(q_val * q_val, axis=1) + eps)
+            q_n = (q_val * q_rstd[:, None]).to(q_out_ptr.dtype.element_ty)
+            tl.store(q_out_ptr + base_hk, q_n, mask=hk_mask)
+            tl.store(q_rstd_ptr + pid * H + h_off, q_rstd, mask=valid_h)
+
+            k_val = tl.load(k_ptr + pid * stride_kt + h_off[:, None] * K + k_off[None, :], mask=hk_mask, other=0.0).to(tl.float32)
+            k_rstd = tl.rsqrt(tl.sum(k_val * k_val, axis=1) + eps)
+            k_n = (k_val * k_rstd[:, None]).to(k_out_ptr.dtype.element_ty)
+            tl.store(k_out_ptr + base_hk, k_n, mask=hk_mask)
+            tl.store(k_rstd_ptr + pid * H + h_off, k_rstd, mask=valid_h)
+
+            k_mean = tl.sum(tl.where(hk_mask, k_n.to(tl.float32), 0.0), axis=0) / H
+            tl.store(k_mean_ptr + pid * K + k_off, k_mean, mask=valid_k)
+
+            w_logits = tl.sum(c_w * k_mean[None, :], axis=1) * scale
+            tl.store(w_logits_ptr + pid * E + e_off, w_logits, mask=valid_e)
+
+            if USE_BIAS:
+                mean_l = tl.sum(tl.where(valid_e, w_logits, 0.0), axis=0) / E
+                diff_l = tl.where(valid_e, w_logits - mean_l, 0.0)
+                var_l = tl.sum(diff_l * diff_l, axis=0) / E
+                inv_std = 1.0 / tl.maximum(tl.sqrt(var_l), 1e-4)
+                sel_l = diff_l * inv_std + bias_e
+            else:
+                sel_l = w_logits
+            w_idx = tl.argmax(tl.where(valid_e, sel_l, -1e30), axis=0).to(tl.int32)
+            tl.store(out_write_idx_ptr + pid, w_idx)
+
+            is_sel = (e_off == w_idx) & valid_e
+            if RECORD_COUNTS:
+                cnt_acc = cnt_acc + tl.where(is_sel, 1.0, 0.0)
+            if GATE_MODE == 1:
+                sel_raw = tl.sum(tl.where(is_sel, w_logits, 0.0), axis=0)
+                wg = GATE_SCALE * tl.sigmoid(sel_raw)
+            else:
+                max_l = tl.max(tl.where(valid_e, w_logits, -1e30), axis=0)
+                exp_l = tl.where(valid_e, tl.exp(w_logits - max_l), 0.0)
+                p_sel = tl.sum(tl.where(is_sel, exp_l, 0.0), axis=0) / tl.sum(exp_l, axis=0)
+                sp = p_sel * E
+                eff_scale = (2.0 * GATE_SCALE) if GATE_MODE == 2 else GATE_SCALE
+                wg = eff_scale * (sp / (1.0 + sp))
+            tl.store(out_write_gate_ptr + pid, wg)
+
+            a_raw = tl.load(a_raw_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
+            x_a = a_raw + dt_b
+            sp_a = tl.where(x_a > 20.0, x_a, tl.log(1.0 + tl.exp(x_a)))
+            lg = -eA * sp_a
+            tl.store(out_log_decay_ptr + pid * H + h_off, lg, mask=valid_h)
+
+            b_raw = tl.load(b_raw_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
+            be = tl.sigmoid(b_raw) * wg
+            tl.store(out_beta_eff_ptr + pid * H + h_off, be, mask=valid_h)
+
+            if COMPUTE_READ_TOP2:
+                q_mean = tl.sum(tl.where(hk_mask, q_n.to(tl.float32), 0.0), axis=0) / H
+                tl.store(q_mean_ptr + pid * K + k_off, q_mean, mask=valid_k)
+                r_logits = tl.sum(c_r * q_mean[None, :], axis=1) * scale
+                r0 = tl.argmax(tl.where(valid_e, r_logits, -1e30), axis=0).to(tl.int32)
+                r1 = tl.argmax(tl.where(valid_e & (e_off != r0), r_logits, -1e30), axis=0).to(tl.int32)
+                v0 = tl.sum(tl.where(valid_e & (e_off == r0), r_logits, 0.0), axis=0)
+                v1 = tl.sum(tl.where(valid_e & (e_off == r1), r_logits, 0.0), axis=0)
+                w0 = tl.sigmoid(v0 - v1)
+                tl.store(out_read_idx_ptr + pid * 2, r0)
+                tl.store(out_read_idx_ptr + pid * 2 + 1, r1)
+                tl.store(out_read_weight_ptr + pid * 2, w0)
+                tl.store(out_read_weight_ptr + pid * 2 + 1, 1.0 - w0)
+    if RECORD_COUNTS:
+        tl.atomic_add(pending_counts_ptr + e_off, cnt_acc, mask=valid_e)
 
 
 @triton.jit
@@ -595,6 +607,7 @@ def _mega_static_route_prep_bwd_kernel(
     d_dt_ptr,
     d_wl_ptr,
     d_rl_ptr,
+    total_tokens,
     scale,
     E: tl.constexpr,
     H: tl.constexpr,
@@ -602,6 +615,7 @@ def _mega_static_route_prep_bwd_kernel(
     BE: tl.constexpr,
     BH: tl.constexpr,
     BK: tl.constexpr,
+    BLOCK_T: tl.constexpr,
     GATE_MODE: tl.constexpr,
     GATE_SCALE: tl.constexpr,
     HAS_DQ_N: tl.constexpr,
@@ -613,7 +627,7 @@ def _mega_static_route_prep_bwd_kernel(
     SHARED_ADDR: tl.constexpr,
 ):
     """Single-launch fused backward for _mega_static_route_prep_fwd_kernel."""
-    pid = tl.program_id(0).to(tl.int64)
+    base_tok = tl.program_id(0).to(tl.int64) * BLOCK_T
     h_off = tl.arange(0, BH)
     k_off = tl.arange(0, BK)
     e_off = tl.arange(0, BE)
@@ -622,97 +636,107 @@ def _mega_static_route_prep_bwd_kernel(
     valid_e = e_off < E
     hk_mask = valid_h[:, None] & valid_k[None, :]
     ek_mask = valid_e[:, None] & valid_k[None, :]
-    base_hk = pid * H * K + h_off[:, None] * K + k_off[None, :]
-
-    # 1. Decay backward
-    if HAS_DLG:
-        dg = tl.load(d_lg_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
-        a_raw = tl.load(a_raw_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
-        A_log = tl.load(A_log_ptr + h_off, mask=valid_h, other=0.0).to(tl.float32)
-        dt_b = tl.load(dt_bias_ptr + h_off, mask=valid_h, other=0.0).to(tl.float32)
-        x_a = a_raw + dt_b
-        sp_a = tl.where(x_a > 20.0, x_a, tl.log(1.0 + tl.exp(x_a)))
-        eA = tl.exp(A_log)
-        da = dg * (-eA * tl.sigmoid(x_a))
-        dA_tok = dg * (-eA * sp_a)
-        tl.store(d_a_ptr + pid * H + h_off, da.to(d_a_ptr.dtype.element_ty), mask=valid_h)
-        tl.atomic_add(d_dt_ptr + h_off, da, mask=valid_h)
-        tl.atomic_add(d_A_ptr + h_off, dA_tok, mask=valid_h)
-    else:
-        tl.store(d_a_ptr + pid * H + h_off, tl.zeros((BH,), dtype=d_a_ptr.dtype.element_ty), mask=valid_h)
-
-    # 2. Beta & write_gate backward
-    b_raw = tl.load(b_raw_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
-    bp = tl.sigmoid(b_raw)
-    wg = tl.load(write_gate_ptr + pid).to(tl.float32)
-    if HAS_DBE:
-        db_eff = tl.load(d_be_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
-    else:
-        db_eff = tl.zeros((BH,), dtype=tl.float32)
-    db_raw = db_eff * wg * bp * (1.0 - bp)
-    tl.store(d_b_ptr + pid * H + h_off, db_raw.to(d_b_ptr.dtype.element_ty), mask=valid_h)
-
-    d_wg = tl.sum(tl.where(valid_h, db_eff * bp, 0.0), axis=0)
-    if HAS_EXT_WG:
-        d_wg = d_wg + tl.load(d_wg_ext_ptr + pid).to(tl.float32)
-
-    w_logits = tl.load(w_logits_ptr + pid * E + e_off, mask=valid_e, other=0.0).to(tl.float32)
-    w_idx = tl.load(write_idx_ptr + pid).to(tl.int32)
-    is_sel = (e_off == w_idx) & valid_e
-    if GATE_MODE == 1:
-        sel_raw = tl.sum(tl.where(is_sel, w_logits, 0.0), axis=0)
-        s_val = tl.sigmoid(sel_raw)
-        d_wl = tl.where(is_sel, d_wg * GATE_SCALE * s_val * (1.0 - s_val), 0.0)
-    else:
-        max_l = tl.max(tl.where(valid_e, w_logits, -1e30), axis=0)
-        exp_l = tl.where(valid_e, tl.exp(w_logits - max_l), 0.0)
-        p = exp_l / tl.sum(exp_l, axis=0)
-        p_sel = tl.sum(tl.where(is_sel, p, 0.0), axis=0)
-        sp = p_sel * E
-        eff_scale = (2.0 * GATE_SCALE) if GATE_MODE == 2 else GATE_SCALE
-        d_p_sel = d_wg * eff_scale * (E / ((1.0 + sp) * (1.0 + sp)))
-        d_wl = tl.where(valid_e, (d_p_sel * p_sel) * (is_sel.to(tl.float32) - p), 0.0)
-    tl.store(d_wl_ptr + pid * E + e_off, d_wl, mask=valid_e)
-
-    # 3. K L2Norm backward fused with write_logits -> k_mean cotangent
     c_w = tl.load(c_w_ptr + e_off[:, None] * K + k_off[None, :], mask=ek_mask, other=0.0).to(tl.float32)
-    dk_m = tl.sum((d_wl * scale)[:, None] * c_w, axis=0) / H
-    if HAS_DK_N:
-        dk = tl.load(dk_n_ptr + base_hk, mask=hk_mask, other=0.0).to(tl.float32) + dk_m[None, :]
-    else:
-        dk = dk_m[None, :] + tl.zeros((BH, BK), dtype=tl.float32)
-    k_n = tl.load(k_n_ptr + base_hk, mask=hk_mask, other=0.0).to(tl.float32)
-    k_rstd = tl.load(k_rstd_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
-    dx_k = (dk - tl.sum(tl.where(hk_mask, dk * k_n, 0.0), axis=1)[:, None] * k_n) * k_rstd[:, None]
-    tl.store(dx_k_ptr + base_hk, dx_k.to(dx_k_ptr.dtype.element_ty), mask=hk_mask)
-
-    # 4. Q L2Norm backward fused with optional Top-2 read_logits -> q_mean cotangent
-    if HAS_DQ_N:
-        dq = tl.load(dq_n_ptr + base_hk, mask=hk_mask, other=0.0).to(tl.float32)
-    else:
-        dq = tl.zeros((BH, BK), dtype=tl.float32)
     if COMPUTE_READ_TOP2:
-        r0 = tl.load(read_idx_ptr + pid * 2).to(tl.int32)
-        r1 = tl.load(read_idx_ptr + pid * 2 + 1).to(tl.int32)
-        w0 = tl.load(read_weight_ptr + pid * 2).to(tl.float32)
-        w1 = tl.load(read_weight_ptr + pid * 2 + 1).to(tl.float32)
-        dw0 = tl.load(d_rw_ptr + pid * 2).to(tl.float32)
-        dw1 = tl.load(d_rw_ptr + pid * 2 + 1).to(tl.float32)
-        dot = w0 * dw0 + w1 * dw1
-        dl0 = w0 * (dw0 - dot)
-        dl1 = w1 * (dw1 - dot)
-        d_rl = tl.where(e_off == r0, dl0, 0.0) + tl.where(e_off == r1, dl1, 0.0)
-        tl.store(d_rl_ptr + pid * E + e_off, d_rl, mask=valid_e)
         if SHARED_ADDR:
             c_r = c_w
         else:
             c_r = tl.load(c_r_ptr + e_off[:, None] * K + k_off[None, :], mask=ek_mask, other=0.0).to(tl.float32)
-        dq_m = tl.sum((d_rl * scale)[:, None] * c_r, axis=0) / H
-        dq = dq + dq_m[None, :]
-    q_n = tl.load(q_n_ptr + base_hk, mask=hk_mask, other=0.0).to(tl.float32)
-    q_rstd = tl.load(q_rstd_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
-    dx_q = (dq - tl.sum(tl.where(hk_mask, dq * q_n, 0.0), axis=1)[:, None] * q_n) * q_rstd[:, None]
-    tl.store(dx_q_ptr + base_hk, dx_q.to(dx_q_ptr.dtype.element_ty), mask=hk_mask)
+    if HAS_DLG:
+        A_log = tl.load(A_log_ptr + h_off, mask=valid_h, other=0.0).to(tl.float32)
+        eA = tl.exp(A_log)
+        dt_b = tl.load(dt_bias_ptr + h_off, mask=valid_h, other=0.0).to(tl.float32)
+        d_dt_acc = tl.zeros((BH,), dtype=tl.float32)
+        d_A_acc = tl.zeros((BH,), dtype=tl.float32)
+
+    for i in range(BLOCK_T):
+        pid = base_tok + i
+        if pid < total_tokens:
+            base_hk = pid * H * K + h_off[:, None] * K + k_off[None, :]
+            # 1. Decay backward
+            if HAS_DLG:
+                dg = tl.load(d_lg_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
+                a_raw = tl.load(a_raw_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
+                x_a = a_raw + dt_b
+                sp_a = tl.where(x_a > 20.0, x_a, tl.log(1.0 + tl.exp(x_a)))
+                da = dg * (-eA * tl.sigmoid(x_a))
+                dA_tok = dg * (-eA * sp_a)
+                tl.store(d_a_ptr + pid * H + h_off, da.to(d_a_ptr.dtype.element_ty), mask=valid_h)
+                d_dt_acc = d_dt_acc + da
+                d_A_acc = d_A_acc + dA_tok
+            else:
+                tl.store(d_a_ptr + pid * H + h_off, tl.zeros((BH,), dtype=d_a_ptr.dtype.element_ty), mask=valid_h)
+
+            # 2. Beta & write_gate backward
+            b_raw = tl.load(b_raw_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
+            bp = tl.sigmoid(b_raw)
+            wg = tl.load(write_gate_ptr + pid).to(tl.float32)
+            if HAS_DBE:
+                db_eff = tl.load(d_be_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
+            else:
+                db_eff = tl.zeros((BH,), dtype=tl.float32)
+            db_raw = db_eff * wg * bp * (1.0 - bp)
+            tl.store(d_b_ptr + pid * H + h_off, db_raw.to(d_b_ptr.dtype.element_ty), mask=valid_h)
+
+            d_wg = tl.sum(tl.where(valid_h, db_eff * bp, 0.0), axis=0)
+            if HAS_EXT_WG:
+                d_wg = d_wg + tl.load(d_wg_ext_ptr + pid).to(tl.float32)
+
+            w_logits = tl.load(w_logits_ptr + pid * E + e_off, mask=valid_e, other=0.0).to(tl.float32)
+            w_idx = tl.load(write_idx_ptr + pid).to(tl.int32)
+            is_sel = (e_off == w_idx) & valid_e
+            if GATE_MODE == 1:
+                sel_raw = tl.sum(tl.where(is_sel, w_logits, 0.0), axis=0)
+                s_val = tl.sigmoid(sel_raw)
+                d_wl = tl.where(is_sel, d_wg * GATE_SCALE * s_val * (1.0 - s_val), 0.0)
+            else:
+                max_l = tl.max(tl.where(valid_e, w_logits, -1e30), axis=0)
+                exp_l = tl.where(valid_e, tl.exp(w_logits - max_l), 0.0)
+                p = exp_l / tl.sum(exp_l, axis=0)
+                p_sel = tl.sum(tl.where(is_sel, p, 0.0), axis=0)
+                sp = p_sel * E
+                eff_scale = (2.0 * GATE_SCALE) if GATE_MODE == 2 else GATE_SCALE
+                d_p_sel = d_wg * eff_scale * (E / ((1.0 + sp) * (1.0 + sp)))
+                d_wl = tl.where(valid_e, (d_p_sel * p_sel) * (is_sel.to(tl.float32) - p), 0.0)
+            tl.store(d_wl_ptr + pid * E + e_off, d_wl, mask=valid_e)
+
+            # 3. K L2Norm backward fused with write_logits -> k_mean cotangent
+            dk_m = tl.sum((d_wl * scale)[:, None] * c_w, axis=0) / H
+            if HAS_DK_N:
+                dk = tl.load(dk_n_ptr + base_hk, mask=hk_mask, other=0.0).to(tl.float32) + dk_m[None, :]
+            else:
+                dk = dk_m[None, :] + tl.zeros((BH, BK), dtype=tl.float32)
+            k_n = tl.load(k_n_ptr + base_hk, mask=hk_mask, other=0.0).to(tl.float32)
+            k_rstd = tl.load(k_rstd_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
+            dx_k = (dk - tl.sum(tl.where(hk_mask, dk * k_n, 0.0), axis=1)[:, None] * k_n) * k_rstd[:, None]
+            tl.store(dx_k_ptr + base_hk, dx_k.to(dx_k_ptr.dtype.element_ty), mask=hk_mask)
+
+            # 4. Q L2Norm backward fused with optional Top-2 read_logits -> q_mean cotangent
+            if HAS_DQ_N:
+                dq = tl.load(dq_n_ptr + base_hk, mask=hk_mask, other=0.0).to(tl.float32)
+            else:
+                dq = tl.zeros((BH, BK), dtype=tl.float32)
+            if COMPUTE_READ_TOP2:
+                r0 = tl.load(read_idx_ptr + pid * 2).to(tl.int32)
+                r1 = tl.load(read_idx_ptr + pid * 2 + 1).to(tl.int32)
+                w0 = tl.load(read_weight_ptr + pid * 2).to(tl.float32)
+                w1 = tl.load(read_weight_ptr + pid * 2 + 1).to(tl.float32)
+                dw0 = tl.load(d_rw_ptr + pid * 2).to(tl.float32)
+                dw1 = tl.load(d_rw_ptr + pid * 2 + 1).to(tl.float32)
+                dot = w0 * dw0 + w1 * dw1
+                dl0 = w0 * (dw0 - dot)
+                dl1 = w1 * (dw1 - dot)
+                d_rl = tl.where(e_off == r0, dl0, 0.0) + tl.where(e_off == r1, dl1, 0.0)
+                tl.store(d_rl_ptr + pid * E + e_off, d_rl, mask=valid_e)
+                dq_m = tl.sum((d_rl * scale)[:, None] * c_r, axis=0) / H
+                dq = dq + dq_m[None, :]
+            q_n = tl.load(q_n_ptr + base_hk, mask=hk_mask, other=0.0).to(tl.float32)
+            q_rstd = tl.load(q_rstd_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
+            dx_q = (dq - tl.sum(tl.where(hk_mask, dq * q_n, 0.0), axis=1)[:, None] * q_n) * q_rstd[:, None]
+            tl.store(dx_q_ptr + base_hk, dx_q.to(dx_q_ptr.dtype.element_ty), mask=hk_mask)
+    if HAS_DLG:
+        tl.atomic_add(d_dt_ptr + h_off, d_dt_acc, mask=valid_h)
+        tl.atomic_add(d_A_ptr + h_off, d_A_acc, mask=valid_h)
 
 
 @triton.jit
@@ -1270,7 +1294,8 @@ class _FusedStaticRoutePrepFn(torch.autograd.Function):
             read_idx = torch.empty(0, device=device, dtype=torch.int32)
             read_weight = torch.empty(0, device=device, dtype=torch.float32)
 
-        _mega_static_route_prep_fwd_kernel[(total,)](
+        block_t = 16
+        _mega_static_route_prep_fwd_kernel[(triton.cdiv(total, block_t),)](
             q_arg,
             k_arg,
             c_w,
@@ -1296,6 +1321,7 @@ class _FusedStaticRoutePrepFn(torch.autograd.Function):
             read_weight if compute_read_top2 else write_gate,
             sqt,
             skt,
+            total,
             float(scale),
             float(eps),
             E=num_experts,
@@ -1304,6 +1330,7 @@ class _FusedStaticRoutePrepFn(torch.autograd.Function):
             BE=be,
             BH=bh,
             BK=bk,
+            BLOCK_T=block_t,
             GATE_MODE=gate_mode_id,
             GATE_SCALE=gate_scale,
             USE_BIAS=use_bias,
@@ -1366,7 +1393,8 @@ class _FusedStaticRoutePrepFn(torch.autograd.Function):
         d_wl = torch.empty((batch, length, num_experts), device=device, dtype=torch.float32)
         d_rl = torch.empty((batch, length, num_experts), device=device, dtype=torch.float32) if has_top2 else d_wl
 
-        _mega_static_route_prep_bwd_kernel[(total,)](
+        block_t = 16
+        _mega_static_route_prep_bwd_kernel[(triton.cdiv(total, block_t),)](
             dq_n.contiguous() if has_dq_n else q_n,
             dk_n.contiguous() if has_dk_n else k_n,
             d_lg.contiguous() if has_dlg else a_c,
@@ -1379,8 +1407,9 @@ class _FusedStaticRoutePrepFn(torch.autograd.Function):
             read_idx if has_top2 else write_idx,
             read_weight if has_top2 else write_gate,
             dx_q, dx_k, d_a, d_b, d_A, d_dt, d_wl, d_rl,
+            total,
             ctx.scale,
-            E=num_experts, H=heads, K=key_dim, BE=be, BH=bh, BK=bk,
+            E=num_experts, H=heads, K=key_dim, BE=be, BH=bh, BK=bk, BLOCK_T=block_t,
             GATE_MODE=ctx.gate_mode_id, GATE_SCALE=ctx.gate_scale,
             HAS_DQ_N=has_dq_n, HAS_DK_N=has_dk_n,
             HAS_DLG=has_dlg, HAS_DBE=has_dbe, HAS_EXT_WG=has_ext_wg,

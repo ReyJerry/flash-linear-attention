@@ -114,9 +114,14 @@ class UnifiedStateMoELayer(nn.Module):
         rms_norm_dynamic: bool = False,
         num_shared_heads: int = 0,
         router_bias_enabled: bool = True,
+        router_bias_mode: str = "ema_legacy",
         router_bias_step: float = 0.05,
         router_bias_momentum: float = 0.9,
         router_bias_max: float = 2.0,
+        router_logit_scale: float | None = None,
+        b_scalar_gamma: bool = False,
+        init_gamma: float | None = None,
+        rerank_topk: int | None = None,
         deterministic_tape: bool = False,
         layer_idx: int = 0,
     ) -> None:
@@ -125,6 +130,8 @@ class UnifiedStateMoELayer(nn.Module):
             raise ValueError(f"arch_mode must be one of {self.SUPPORTED_MODES}, got {arch_mode}")
         if not 0 <= num_shared_heads < num_heads:
             raise ValueError(f"num_shared_heads must be in [0, {num_heads}), got {num_shared_heads}")
+        if router_bias_mode not in ("ema_legacy", "integral", "sign_integral", "deadzone"):
+            raise ValueError(f"Unsupported router_bias_mode: {router_bias_mode}")
 
         self.arch_mode = arch_mode
         self.hidden_size = hidden_size
@@ -148,9 +155,13 @@ class UnifiedStateMoELayer(nn.Module):
         self.num_shared_heads = int(num_shared_heads)
         self.num_routed_heads = num_heads - self.num_shared_heads
         self.router_bias_enabled = bool(router_bias_enabled)
+        self.router_bias_mode = str(router_bias_mode)
         self.router_bias_step = float(router_bias_step)
         self.router_bias_momentum = float(router_bias_momentum)
         self.router_bias_max = float(router_bias_max)
+        self.router_logit_scale = None if router_logit_scale is None else float(router_logit_scale)
+        self.b_scalar_gamma = bool(b_scalar_gamma)
+        self.rerank_topk = None if rerank_topk is None else int(rerank_topk)
         self.deterministic_tape = bool(deterministic_tape)
         self.layer_idx = int(layer_idx)
         self._capture_diagnostics = False
@@ -197,14 +208,13 @@ class UnifiedStateMoELayer(nn.Module):
             if arch_mode in ("b", "d"):
                 self.index_proj = nn.Parameter(torch.empty(head_dim, index_dim))
                 nn.init.normal_(self.index_proj, mean=0.0, std=head_dim**-0.5)
-                if arch_mode == "b":
+                gamma_0 = float(init_gamma) if init_gamma is not None else (0.5 if rms_norm_dynamic else 0.25)
+                if arch_mode == "b" and not self.b_scalar_gamma:
                     self.gamma_proj = nn.Linear(hidden_size, self.num_routed_heads, bias=True)
                     nn.init.zeros_(self.gamma_proj.weight)
-                    init_gamma = 0.5 if rms_norm_dynamic else 0.25
-                    nn.init.constant_(self.gamma_proj.bias, math.log(math.expm1(init_gamma)))
+                    nn.init.constant_(self.gamma_proj.bias, math.log(math.expm1(max(gamma_0, 1e-4))))
                 else:
-                    init_gamma = 0.5 if rms_norm_dynamic else 0.25
-                    self.gamma = nn.Parameter(torch.full((self.num_routed_heads,), init_gamma))
+                    self.gamma = nn.Parameter(torch.full((self.num_routed_heads,), gamma_0))
 
         # Selection-only FP32 router bias buffers (preserved across .to(bfloat16))
         self.register_buffer("router_bias", torch.zeros(num_experts, dtype=torch.float32), persistent=True)
@@ -321,6 +331,7 @@ class UnifiedStateMoELayer(nn.Module):
             q_r, k_r, v_r, a_r, b_r, A_r, dt_r = q, k, v, a_raw, b_raw, self.A_log, self.dt_bias
 
         scale = self.head_dim**-0.5
+        route_scale = scale if self.router_logit_scale is None else self.router_logit_scale
         use_fused = hidden_states.is_cuda and self.write_gate_mode in (
             "softmax_top1",
             "selected_sigmoid",
@@ -331,6 +342,8 @@ class UnifiedStateMoELayer(nn.Module):
 
         if self.arch_mode in ("m1", "m2"):
             raw_logits = self.router(hidden_states)
+            if self.router_logit_scale is not None:
+                raw_logits = raw_logits * self.router_logit_scale
             if use_fused:
                 write_idx, write_gate, g_r, beta_eff_r = fused_router_decay_beta(
                     raw_logits,
@@ -440,7 +453,7 @@ class UnifiedStateMoELayer(nn.Module):
                     dt_r,
                     self.router_bias,
                     self.router_bias_pending_counts,
-                    scale=scale,
+                    scale=route_scale,
                     write_gate_mode=self.write_gate_mode,
                     write_gate_scale=self.write_gate_scale,
                     use_bias=self.router_bias_enabled,
@@ -453,7 +466,7 @@ class UnifiedStateMoELayer(nn.Module):
                 q_mean = q_n.float().mean(dim=2)
                 k_mean = k_n.float().mean(dim=2)
                 c_w = F.normalize(self.route_keys.float(), p=2, dim=-1)
-                write_logits = F.linear(k_mean, c_w) * scale
+                write_logits = F.linear(k_mean, c_w) * route_scale
                 g_r = -A_r.float().exp() * F.softplus(a_r.float() + dt_r.float())
                 beta_pre_r = torch.sigmoid(b_r.float())
                 w_sel = self._biased_selection_logits(write_logits)
@@ -470,7 +483,7 @@ class UnifiedStateMoELayer(nn.Module):
             if self.arch_mode == "s":
                 if read_idx is None:
                     c_r = c_w if self.shared_address else F.normalize(self.read_route_keys.float(), p=2, dim=-1)
-                    read_logits = F.linear(q_mean, c_r) * scale
+                    read_logits = F.linear(q_mean, c_r) * route_scale
                     read_idx = torch.topk(read_logits.detach(), self.read_topk, dim=-1, sorted=True).indices.to(torch.int32)
                     read_weight = torch.softmax(read_logits.gather(-1, read_idx.long()), dim=-1)
                 o_routed, _ = fast_write_only_sparse_readout(
@@ -492,12 +505,12 @@ class UnifiedStateMoELayer(nn.Module):
                         "log_decay": g_r.detach(),
                     }
             elif self.arch_mode == "b":
-                gamma = F.softplus(self.gamma_proj(hidden_states).float())
+                gamma = self.gamma if self.b_scalar_gamma else F.softplus(self.gamma_proj(hidden_states).float())
                 ret = fast_boundary_state_moe(
                     q_n, k_n, v_r, g_r, beta_eff_r, c_w,
                     index_proj=self.index_proj, gamma=gamma, write_idx=write_idx,
                     refresh_interval=self.refresh_interval, read_topk=self.read_topk,
-                    chunk_size=self.chunk_size, scale=scale,
+                    chunk_size=self.chunk_size, scale=scale, route_scale=route_scale,
                     deterministic_tape=self.deterministic_tape,
                     rms_norm_dynamic=self.rms_norm_dynamic,
                     return_metadata=self._capture_diagnostics,
@@ -506,7 +519,7 @@ class UnifiedStateMoELayer(nn.Module):
                     o_routed, _, bmeta = ret
                     with torch.no_grad():
                         bp_diag = torch.sigmoid(b_r.float())
-                        static_s = F.linear(q_n.float().mean(dim=2), c_w) * scale
+                        static_s = F.linear(q_n.float().mean(dim=2), c_w) * route_scale
                         dyn_s = bmeta["read_logits"] - static_s
                     diag_meta = {
                         "write_idx": write_idx.detach(),
@@ -528,11 +541,12 @@ class UnifiedStateMoELayer(nn.Module):
                     q_n, k_n, v_r, g_r, beta_eff_r, c_w, self.index_proj, self.gamma,
                     read_topk=self.read_topk, index_dim=self.index_dim,
                     routing_chunk_size=self.chunk_size, write_chunk_size=self.chunk_size,
-                    scale=scale, normalize_qk=False, normalize_address=False,
+                    scale=scale, route_scale=route_scale, normalize_qk=False, normalize_address=False,
                     write_idx=write_idx, write_gate=None,
                     beta_is_effective=True,
                     deterministic_tape=self.deterministic_tape,
                     rms_norm_dynamic=self.rms_norm_dynamic,
+                    rerank_topk=self.rerank_topk,
                     return_metadata=self._capture_diagnostics,
                 )
                 if self._capture_diagnostics:
@@ -568,6 +582,26 @@ class UnifiedStateMoELayer(nn.Module):
         return output, None, past_key_values
 
 
+def _parse_layer_schedule(layer_schedule: str, num_layers: int) -> set[int]:
+    if layer_schedule == "all":
+        return set(range(num_layers))
+    if layer_schedule == "every_2":
+        return set(range(1, num_layers, 2))
+    if layer_schedule == "every_3":
+        return set(range(2, num_layers, 3))
+    if layer_schedule == "every_4":
+        return set(range(3, num_layers, 4))
+    if layer_schedule == "mid_8":
+        return set(range(8, 16))
+    if layer_schedule == "late_8":
+        return set(range(num_layers - 8, num_layers))
+    if layer_schedule == "early_8":
+        return set(range(0, 8))
+    if layer_schedule.startswith("custom:"):
+        return {int(x.strip()) for x in layer_schedule[len("custom:") :].split(",") if x.strip()}
+    raise ValueError(f"Unsupported layer_schedule: {layer_schedule}")
+
+
 def build_unified_model(
     candidate: str,
     *,
@@ -579,13 +613,19 @@ def build_unified_model(
     write_gate_mode: str = "softmax_top1",
     write_gate_scale: float = 1.0,
     router_bias_enabled: bool = True,
+    router_bias_mode: str = "ema_legacy",
     router_bias_step: float = 0.05,
     router_bias_momentum: float = 0.9,
     router_bias_max: float = 2.0,
+    router_logit_scale: float | None = None,
+    b_scalar_gamma: bool = False,
+    init_gamma: float | None = None,
+    rerank_topk: int | None = None,
     rms_norm_dynamic: bool = False,
     num_shared_heads: int = 0,
     shared_address: bool = True,
     deterministic_tape: bool = False,
+    layer_schedule: str = "all",
 ) -> GatedDeltaNetForCausalLM:
     """Build the exact 374M 24-layer GatedDeltaNetForCausalLM for any candidate."""
     is_g128 = candidate == "g128"
@@ -628,7 +668,10 @@ def build_unified_model(
         arch_mode = arch_mode[: -len("_hybrid_h2")]
         num_shared_heads = 2
 
+    active_layers = _parse_layer_schedule(layer_schedule, len(model.model.layers))
     for idx, block in enumerate(model.model.layers):
+        if idx not in active_layers:
+            continue
         orig_attn = block.attn
         new_attn = UnifiedStateMoELayer(
             arch_mode=arch_mode,
@@ -651,9 +694,14 @@ def build_unified_model(
             rms_norm_dynamic=rms_norm_dynamic,
             num_shared_heads=num_shared_heads,
             router_bias_enabled=router_bias_enabled,
+            router_bias_mode=router_bias_mode,
             router_bias_step=router_bias_step,
             router_bias_momentum=router_bias_momentum,
             router_bias_max=router_bias_max,
+            router_logit_scale=router_logit_scale,
+            b_scalar_gamma=b_scalar_gamma,
+            init_gamma=init_gamma,
+            rerank_topk=rerank_topk,
             deterministic_tape=deterministic_tape,
             layer_idx=idx,
         )
@@ -664,7 +712,7 @@ def build_unified_model(
 
 @torch.no_grad()
 def step_router_bias(model: nn.Module, distributed: bool = False) -> None:
-    """Update selection-only EMA router bias once at optimizer boundary with ONE packed all_reduce."""
+    """Vectorized zero-sync optimizer-boundary router bias update with ONE packed all_reduce."""
     raw_model = model.module if hasattr(model, "module") else model
     layers = [
         m for m in raw_model.modules()
@@ -672,18 +720,72 @@ def step_router_bias(model: nn.Module, distributed: bool = False) -> None:
     ]
     if not layers:
         return
-    packed = torch.stack([m.router_bias_pending_counts for m in layers], dim=0)  # [L, E] FP32
+    pending_list = [m.router_bias_pending_counts for m in layers]
+    bias_list = [m.router_bias for m in layers]
+    packed = torch.stack(pending_list, dim=0)  # [L, E] FP32
     if distributed and dist.is_available() and dist.is_initialized():
         dist.all_reduce(packed, op=dist.ReduceOp.SUM)
-    for idx, layer in enumerate(layers):
-        counts = packed[idx]
-        total = counts.sum()
-        if total > 0:
-            target = counts.mean().clamp_min(1.0)
-            correction = (target - counts) / target
-            layer.router_bias.mul_(layer.router_bias_momentum).add_(layer.router_bias_step * correction)
-            layer.router_bias.clamp_(-layer.router_bias_max, layer.router_bias_max)
-        layer.router_bias_pending_counts.zero_()
+
+    totals = packed.sum(dim=-1, keepdim=True)  # [L, 1]
+    active = totals > 0.0
+    targets = packed.mean(dim=-1, keepdim=True).clamp_min(1.0)  # [L, 1]
+    biases = torch.stack(bias_list, dim=0)  # [L, E] FP32
+    mode0 = layers[0].router_bias_mode
+    step0 = layers[0].router_bias_step
+    mom0 = layers[0].router_bias_momentum
+    max0 = layers[0].router_bias_max
+    uniform_cfg = all(
+        m.router_bias_mode == mode0
+        and m.router_bias_step == step0
+        and m.router_bias_momentum == mom0
+        and m.router_bias_max == max0
+        for m in layers
+    )
+    if uniform_cfg:
+        if mode0 == "ema_legacy":
+            correction = (targets - packed) / targets
+            cand = (biases * mom0 + step0 * correction).clamp(-max0, max0)
+        elif mode0 == "integral":
+            correction = ((targets - packed) / targets).clamp(-1.0, 1.0)
+            cand = biases + step0 * correction
+            cand = (cand - cand.mean(dim=-1, keepdim=True)).clamp(-max0, max0)
+        elif mode0 == "deadzone":
+            ratio = packed / targets
+            under = ((0.4 - ratio).clamp_min(0.0) / 0.4).clamp_max(1.0)
+            over = ((ratio - 2.5).clamp_min(0.0) / 2.5).clamp_max(1.0)
+            in_zone = (ratio >= 0.4) & (ratio <= 2.5)
+            cand = torch.where(in_zone, biases * 0.99, biases + step0 * (under - over))
+            cand = (cand - cand.mean(dim=-1, keepdim=True)).clamp(-max0, max0)
+        else:  # sign_integral
+            correction = torch.sign(targets - packed)
+            cand = biases + step0 * correction
+            cand = (cand - cand.mean(dim=-1, keepdim=True)).clamp(-max0, max0)
+        updated = torch.where(active, cand, biases)
+        torch._foreach_copy_(bias_list, list(updated.unbind(0)))
+    else:
+        for idx, layer in enumerate(layers):
+            c = packed[idx]
+            t = targets[idx]
+            b = layer.router_bias
+            if layer.router_bias_mode == "ema_legacy":
+                cand = (b * layer.router_bias_momentum + layer.router_bias_step * ((t - c) / t)).clamp(
+                    -layer.router_bias_max, layer.router_bias_max
+                )
+            elif layer.router_bias_mode == "integral":
+                cand = b + layer.router_bias_step * ((t - c) / t).clamp(-1.0, 1.0)
+                cand = (cand - cand.mean()).clamp(-layer.router_bias_max, layer.router_bias_max)
+            elif layer.router_bias_mode == "deadzone":
+                ratio = c / t
+                under = ((0.4 - ratio).clamp_min(0.0) / 0.4).clamp_max(1.0)
+                over = ((ratio - 2.5).clamp_min(0.0) / 2.5).clamp_max(1.0)
+                in_zone = (ratio >= 0.4) & (ratio <= 2.5)
+                cand = torch.where(in_zone, b * 0.99, b + layer.router_bias_step * (under - over))
+                cand = (cand - cand.mean()).clamp(-layer.router_bias_max, layer.router_bias_max)
+            else:
+                cand = b + layer.router_bias_step * torch.sign(t - c)
+                cand = (cand - cand.mean()).clamp(-layer.router_bias_max, layer.router_bias_max)
+            b.copy_(torch.where(active[idx], cand, b))
+    torch._foreach_zero_(pending_list)
 
 
 @torch.no_grad()
@@ -788,7 +890,7 @@ def collect_route_diagnostics(model: nn.Module, batch_input_ids: list[torch.Tens
         seq_med_list.append(seq_med)
         seq_p10_list.append(seq_p10)
         per_layer.append({
-            "layer": li,
+            "layer": layers[li].layer_idx,
             "write_e_eff_entropy": round(e_eff_ent, 3),
             "write_e_eff_simpson": round(e_eff_simp, 3),
             "write_p_max": round(p_max, 4),

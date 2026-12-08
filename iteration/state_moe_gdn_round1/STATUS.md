@@ -1,5 +1,22 @@
 # State MoE GDN Round 1 status
 
+## 2026-12-08/09 Sustained Exploration, Wave 1–3B Kernel Optimization & 500M Confirmation (`d8371e23`)
+
+- **All Baseline Gates & Stretch Targets Exceeded**: On the fixed 24-layer ~374M `GatedDeltaNetForCausalLM` backbone (`T=4096`, `bfloat16-mixed` FP32 master weights, global batch `131,072` tokens, fixed zero-overlap `1,081,080`-token held-out FineWeb-Edu validation set, official `G64` unmodified), our sustained exploration delivered an end-to-end Pareto frontier beating official FLA `G64` at both 250M and 500M tokens.
+- **Champion Architecture (`D_every2_rms_cal_dz`, `[GDN -> Exact-D] × 12`)**:
+  - **250M Aligned**: Val CE **`3.38285`** (`ppl 29.45`, **`-0.01233 nats`** vs `G64` `3.39518`, 95% CI **`[-0.01592, -0.00887]`**, `177/264` sequence wins, **`-0.01611 nats`** on `2049..4096`), **`0/12` collapsed** (`E_eff = 10.66/11.86/14.82`, `6.4×` eff State capacity), causal `gamma=0` **`+0.00324 nats`**.
+  - **500M Zero-Overlap Confirmation** (`499.91M` tokens, shards `000_00000 + 002_00000`, `0` overlap with val `001_00000`): Val CE **`3.09973`** (`ppl 22.19`, **`-0.00579 nats`** vs `G64_500m` `3.10552`, 95% CI **`[-0.00901, -0.00275]`**, `139/264` wins, **`-0.00895 nats`** on `2049..4096`), **`0/12` collapsed** (`E_eff = 9.81/12.04/15.62`), causal `gamma=0` grew `+59%` to **`+0.00516 nats`** (89% of its margin over `G64`, led by `L17 +0.00359` and `L13 +0.00106`).
+  - **Clean Same-Pod 8×H20 Throughput (`b2_ga2`, `d8371e23`)**: **`439.93 ms` P50** (`297,938 tok/s`, **`93.99%` of `G64`**, `18.58 GiB`).
+- **Fast High-Efficiency Pareto Companions (`95.6%–98.4%` G64 Speed, `0` Collapse)**:
+  - **`B_sg_every2_rms_cal_dz`** (fair scalar-gamma boundary `B` on `every_2`): **`95.57%` G64 speed** (`432.66 ms`), 250M `+0.00466` (`3.39984`), 500M **`+0.00034`** (`3.10586`, statistically tied with `G64` overall and **`-0.00267` better on `2049..4096`**), causal `gamma=0` **`+0.00261 -> +0.00350 nats`** (`L17`, `L13`).
+  - **`D_every3_rms_cal_dz`**: **`95.68%` G64 speed** (`432.18 ms`), 250M `+0.00668` (`3.40185`), `0/8` collapsed, causal `gamma=0` `+0.00079`.
+  - **`S_every2_cal_dz`** (static control): **`98.42%` G64 speed** (`420.13 ms`), 250M `+0.02695` (`3.42213`), 500M `+0.02009` (`3.12561`), `0/12` collapsed, proving exact dynamic `D` saves `-0.03928 nats` (250M) and `-0.02588 nats` (500M) over static `S`.
+  - **`D_H4_rms_cal_dz`** (24L 50/50 head-split): also beats `G64` at 250M (**`-0.00361`** `[-0.00697, -0.00049]`, `0/24` collapsed, `gamma=0` **`+0.00827`**) at **`88.09%` G64 speed** (`469.38 ms`, `-65 ms` from Wave 3B fused head kernels).
+- **Full-24L Kernel Convergence**: Clean Same-Pod 8×H20 `b2_ga2` speed reached **`S` `97.12%` (`18.2×` vs legacy)**, **`M1` `97.92%`**, **`M2` `94.80%`**, and **`D` `89.03%` (`276.8×` vs legacy)** with **`30/30` H20 pytest PASS** (`5.82 s`), zero GPU->CPU syncs, zero silent fallbacks, and zero FP64 formal paths.
+- **Checkpoints & Artifacts**: All 14 × 250M and 4 × 500M recoverable checkpoints (with optimizer state) remain preserved on Ceph (`/mnt/cephfs/akseli/state_moe_ckpts/`). All sanitized JSON metrics, causal intervention outputs, and bootstrap summaries are synced locally under `iteration/state_moe_gdn_round1/runs/`.
+
+---
+
 ## 2026-12-08 Final Convergence & 250M Aligned Screening Summary (`c3b60792`)
 
 - **Codebase & Verification**: All MBSD production BF16 Tensor Core Triton operators (`M1`, `M2`, `S`, `B`, `D`, `D_RMS`, `D_HYBRID_H2_RMS_CAL`) are implemented, zero-sync, and verified (`13/13` H20 pytest PASS in `verify_bf16mixed_causality_h20_20261208`, including mid-chunk `t=97` strict prefix causality with non-zero `router_bias` and `bfloat16-mixed` FP32-master-weight warmup updates). Zero silent reference fallbacks and zero FP64 formal paths exist.

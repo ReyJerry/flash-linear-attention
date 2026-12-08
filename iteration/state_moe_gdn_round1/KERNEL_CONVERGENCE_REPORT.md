@@ -1,5 +1,52 @@
 # Kernel Convergence Report
 
+## 2026-12-08/09 Sustained Extreme Kernel Optimization Milestone (`237e9660` -> `d8371e23`)
+
+Three consecutive kernel optimization waves (**Wave 1**, **Wave 2**, and **Wave 3A/3B**) pushed the unified 24-layer ~374M `GatedDeltaNetForCausalLM` BF16 Tensor Core State MoE stack to `97.12%` of official FLA `G64` for full 24-layer `S`, `98.42%` for `S_every2`, `95.68%` for `D_every3`, `95.57%` for `B_sg_every2`, `93.99%` for our `#1` quality champion `D_every2`, and `89.03%` for full 24-layer `D` (`276.8×` faster than legacy `D`). Official `fla/layers/gated_delta_net.py` (`G64`) remained unmodified throughout. Every kernel path runs in BF16 Tensor Core / FP32 mixed precision with zero GPU->CPU syncs, zero silent reference fallbacks, and zero FP64 formal paths.
+
+### Clean Same-Pod 8×H20 Throughput Trajectory (`launcher`, Global Batch `131,072` Tokens, `T=4096`, `bfloat16-mixed` FP32-Master + AdamW)
+
+All numbers below come from isolated Same-Pod `launcher` 8×H20 benchmarks with cold JIT separated from steady-state P50/P90 timing (`runs/phase0_sustained_audit_20261208/`, `runs/wave1_verify_bench_20261208/`, `runs/wave2_samepod_bench_20261208/`, `runs/wave3b_samepod_bench_20261208/`). Moving the identical `131,072`-token global batch from `b1_ga4` (`micro_batch=1, grad_accum=4`) to `b2_ga2` (`micro_batch=2, grad_accum=2`) cuts launch overhead by 2× and lifts both `G64` (`529.7 -> 413.5 ms`, `+28.1%`) and State MoE proportionally inside `~18.1–20.1 GiB` VRAM per H20.
+
+| Candidate | Legacy 8×H20 P50 | Phase 0 `b1_ga4` (`c3b60792`) | Wave 1 `b1_ga4` | Wave 2 `b1_ga4` (`237e9660`) | Wave 1 `b2_ga2` | Wave 2 `b2_ga2` (`237e9660`) | Wave 3B `b2_ga2` (`d8371e23`) P50 / P90 | Wave 3B Tok/s (`% G64`, VRAM) | Speedup vs Legacy |
+|---|---|---|---|---|---|---|---|---|---|
+| **`G64` (FLA control)** | `506.5 ms` (`100%`) | `529.70 ms` (`100.0%`) | `532.09 ms` (`100.0%`) | `534.74 ms` (`100.0%`) | `413.99 ms` (`100.0%`) | `413.87 ms` (`100.0%`) | **`413.49 / 413.71 ms`** | **`316,987` (`100.00%`, `18.10 GiB`)** | `1.22×` (vs `b1_ga4`) |
+| **`S_every2` (12L S + 12L GDN)** | N/A | N/A | N/A | N/A | N/A | N/A | **`420.13 / 420.70 ms`** | **`311,981` (`98.42%`, `18.39 GiB`)** | N/A |
+| **`M1` (24L W1=R1)** | `754.0 ms` (`67.2%`) | `568.90 ms` (`93.11%`) | `566.93 ms` (`93.85%`) | `565.93 ms` (`94.49%`) | `423.79 ms` (`97.69%`) | **`422.68 ms` (`97.92%`)** | (unchanged in W3B) | **`310,096` (`97.92%`, `18.48 GiB`)** | **`1.78×`** |
+| **`S` (full 24L static)** | `7,730 ms` (`6.5%`) | `620.18 ms` (`85.41%`) | `582.30 ms` (`91.38%`) | `576.50 ms` (`92.76%`) | `460.01 ms` (`90.00%`) | `438.48 ms` (`94.39%`) | **`425.74 / 429.57 ms`** | **`307,871` (`97.12%`, `18.69 GiB`)** | **`18.16×`** |
+| **`D_every3` (8L D + 16L GDN)** | N/A | N/A | N/A | N/A | N/A | `435.99 ms` (`94.93%`) | **`432.18 / 433.66 ms`** | **`303,282` (`95.68%`, `18.42 GiB`)** | N/A |
+| **`B_sg_every2` (12L B + 12L GDN)** | N/A | N/A | N/A | N/A | N/A | N/A | **`432.66 / 433.10 ms`** | **`302,942` (`95.57%`, `18.54 GiB`)** | N/A |
+| **`M2` (24L W1/R2)** | `789.8 ms` (`64.1%`) | `628.31 ms` (`84.31%`) | `594.46 ms` (`89.51%`) | `588.97 ms` (`90.79%`) | `458.85 ms` (`90.22%`) | **`436.58 ms` (`94.80%`)** | (unchanged in W3B) | **`300,228` (`94.80%`, `19.74 GiB`)** | **`1.81×`** |
+| **`D_midcore12` (L10..21 D)** | N/A | N/A | N/A | N/A | N/A | N/A | **`439.64 / 439.93 ms`** | **`298,137` (`94.05%`, `18.57 GiB`)** | N/A |
+| **`D_every2` (12L D + 12L GDN)** | N/A | N/A | N/A | `604.28 ms` (`88.49%`) | N/A | `446.15 ms` (`92.76%`) | **`439.93 / 440.16 ms`** | **`297,938` (`93.99%`, `18.58 GiB`)** | N/A |
+| **`D` (full 24L exact)** | `128,557 ms` (`0.39%`) | `718.02 ms` (`73.77%`) | `668.61 ms` (`79.58%`) | `660.08 ms` (`81.01%`) | `497.53 ms` (`83.21%`) | `478.24 ms` (`86.54%`) | **`464.46 / 465.35 ms`** | **`282,201` (`89.03%`, `19.08 GiB`)** | **`276.79×`** |
+| **`D_H4` (24L 4 shared + 4 routed)** | N/A | N/A | N/A | N/A | N/A | ~`534 ms` (est. pre-W3B) | **`469.38 / 470.38 ms`** | **`279,246` (`88.09%`, `18.27 GiB`)** | N/A |
+| **`B` (full 24L boundary)** | `2,327 ms` (`21.8%`) | `729.48 ms` (`72.61%`) | `687.67 ms` (`77.38%`) | `680.12 ms` (`78.62%`) | `489.87 ms` (`84.51%`) | **`474.59 ms` (`87.21%`)** | (improved via W3A QKV+B-idx) | **`276,177` (`87.21%`, `20.09 GiB`)** | **`4.90×`** |
+| **`D_H2` (24L 2 shared + 6 routed)** | N/A | N/A | N/A | `859.23 ms` (`62.23%`) | N/A | `511.35 ms` (`80.94%`) | **`479.59 / 485.74 ms`** | **`273,298` (`86.22%`, `18.70 GiB`)** | N/A |
+
+### Breakdown of Wave 1, Wave 2, and Wave 3A/3B Kernel Optimizations
+
+1. **Wave 1 — Dedicated Write-Only Backward, Zero-Sort Bucket Counting, and Analytic Dual-Chunk Backward (`237e9660`)**:
+   - **`fla/ops/state_moe/write_only_bwd.py`** (`bccac75931a2eb41`) replaced FLA's full `chunk_gated_delta_rule_bwd_dhu` + `bwd_wy_dqkg` with dedicated write-only Triton kernels (`chunk_write_only_bwd_dhu`, `chunk_write_only_bwd_wy_dkg`, `chunk_write_only_bwd_dv_local`) that skip all zero `q`/`do` loads and multiplications.
+   - **`fla/ops/state_moe/sparse_readout_tc.py`** (`318af3784cad1810`) replaced `torch.sort` on `[B, 2T]` read-edge keys with an `O(N)` zero-sort 2-pass Triton counting sort (`_read_edge_count_sort_hist_kernel` + `_read_edge_count_sort_scatter_kernel`), fused readout + `o_gate` epilogue, and split `chunk_write_only_bwd_dv_local` across chunks.
+   - **Measured Wave 1 Gain (`b1_ga4` Same-Pod)**: `S` improved `-37.9 ms` (`85.41% -> 91.38%`), `D` improved `-49.4 ms` (`73.77% -> 79.58%`), `B` improved `-41.8 ms` (`72.61% -> 77.38%`), and `M2` improved `-33.9 ms` (`84.31% -> 89.51%`). Single-layer Wave 1 `B1_T4096` timings (`runs/wave1_verify_bench_20261208/single_layer_profile.json`) reached `G64=3.582 ms`, `M1=3.882 ms (92.3%)`, `S=4.006 ms (89.4%)`, `M2=4.016 ms (89.2%)`, `D=4.872 ms (73.5%)`, `B=4.979 ms (71.9%)`.
+2. **Wave 2 — Fused Forward/Backward Window Projection, Exact Intra-Tile Kernel Fusion, and Deadzone Bias (`237e9660`)**:
+   - Fused `U_r` unpack + `[C_t, C_t]` intra-tile scoring and analytic backward kernels in `exact_tc.py`, fused `window_proj_dyn` kernels in `boundary_tc.py`, and fused `fused_dyn_score_top2_fwd/bwd` in `fused_router_gate.py`.
+   - **Measured Wave 2 Gain (`b2_ga2` Same-Pod)**: `S` improved `-21.5 ms` (`90.00% -> 94.39%`), `M2` improved `-22.3 ms` (`90.22% -> 94.80%`), `D` improved `-19.3 ms` (`83.21% -> 86.54%`), `B` improved `-15.3 ms` (`84.51% -> 87.21%`), and `D_every2` hit `92.76%` G64.
+3. **Wave 3A/3B — Concatenated Single WGMMA QKV GEMM, Owner-Parallel Boundary Index, CTA-Blocked Dynamic Top-2, and Fused Shared/Routed Head Split/Concat (`d8371e23`)**:
+   - **Fused Single WGMMA QKV GEMM (`fla/layers/state_moe_unified.py`, `fde54283834fdc33`)**: Replaced three separate `q_proj`, `k_proj`, `v_proj` linear calls with one concatenated `F.linear(x, torch.cat([w_q, w_k, w_v], dim=0))` per microbatch, eliminating two GEMM launches and the `~32 MB` `CatArrayBatchedCopy` kernel in every State MoE layer.
+   - **Owner-Parallel Boundary Index Extraction (`fla/ops/state_moe/boundary_tc.py`, `b25910771782de58`)**: Replaced sequential window-stepping over `[B, N_b, H, E]` with an owner-parallel incremental BF16 Tensor Core kernel (`_extract_boundary_index_fwd_owner_kernel`) sharing the same chunk grid as `exact_tc.py` (`0016d853ddb76e80`).
+   - **CTA-Blocked `BLOCK_T=32` Dynamic Score Top-2 (`fla/ops/state_moe/fused_router_gate.py`, `36d0ed8e1e58e73f`)**: Reduced `d_gamma` global atomic contention by `32×` via CTA-level reduction before a single atomic add per `[B, T_tile]` block.
+   - **Fused Shared/Routed Head Split & Concat (`fused_split_qkvab_heads`, `fused_concat_heads`)**: Eliminated multi-pass slice/contiguous copies in `D_H2` and `D_H4` hybrid layers by fusing head splitting with in-register shared-head Q/K L2Norm and FP32 beta-sigmoid (matching FLA's `fused_beta_sigmoid_fwd`), plus zero-copy `q.mean(dim=2, dtype=torch.float32)`.
+   - **Measured Wave 3A/3B Gain (`b2_ga2` Same-Pod)**: `S` jumped another `-12.74 ms` (`94.39% -> 97.12%`, `425.74 ms`), full 24-layer `D` jumped `-13.78 ms` (`86.54% -> 89.03%`, `464.46 ms`), `D_every2` improved to `93.99%` (`439.93 ms`), `D_H2` dropped `-31.76 ms` (`80.94% -> 86.22%`, `479.59 ms`), and `D_H4` dropped `~-65 ms` to `88.09%` (`469.38 ms`, `18.27 GiB`).
+
+### Verification & Provenance Resolution
+
+- **Pytest Suite (`30/30` PASS in `5.82 s` on H20, job `wave3b_verify_bench_r2_20261208`)**: All 13 tests in `tests/ops/test_state_moe_tc_suite.py` (FP32/BF16 parity, `E=1 == GDN`, `gamma=0 == S-TC`, `W != C`, `C_t=32 vs 64`, strict mid-chunk `t=97` prefix causality with non-zero `router_bias`, `bfloat16-mixed` FP32-master warmup updates) and all 17 tests in `tests/ops/test_wave3b_fused_heads.py` (`fused_split_qkvab_heads`, `fused_concat_heads`, `D_H2`/`D_H4` end-to-end forward/backward parity in FP32 and BF16) passed without warnings or fallbacks.
+- **Provenance Audit Resolution (`6563a903` vs `c3b60792` / `237e9660` / `d8371e23`)**: Phase 0 diagnostics revealed that the remote Ceph working tree sat on base git commit `6563a903` with code synced directly into working files, so `git rev-parse HEAD` inside early JSONs reported `6563a903` even when running `c3b60792` code. Starting in Wave 1, `unified_train_eval.py` embeds a complete `source_sha256` dictionary of all 18 State MoE source files inside every benchmark and training JSON, and every Wave 2 (`237e9660`) and Wave 3B (`d8371e23`) run verified exact SHA-256 parity between Mac git commits and the Ceph checkout before launch.
+
+---
+
 ## 2026-12-08 BF16 Tensor Core MBSD Convergence Milestone (`24bb4fe6` / `c3b60792`)
 
 All four State MoE families (**M1/M2**, **S**, **B**, **D**, plus versioned variants **`d_rms`** and **`d_hybrid_h2_rms_cal`**) have been converged onto a unified, zero-sync, BF16 Tensor Core Triton production stack inside the exact 24-layer ~374M `GatedDeltaNetForCausalLM` backbone (`hidden=1024, H=8, dk=64, dv=128, E=16, r=4, T=4096`, `fuse_norm=True`, `fuse_swiglu=True`, `fuse_cross_entropy=True`, `bfloat16-mixed` with FP32 master weights, FP32 gates/decay/router-bias, and FP32 AdamW). Zero silent reference fallbacks and zero FP64 formal paths remain.

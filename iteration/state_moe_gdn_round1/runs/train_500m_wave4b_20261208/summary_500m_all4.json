@@ -1,0 +1,281 @@
+{
+  "base": "g64_500m",
+  "rows": [
+    {
+      "name": "d_every2_rms_cal_dz_500m",
+      "val_ce": 3.099727,
+      "delta_vs_base": -0.005791,
+      "bootstrap": {
+        "mean_delta": -0.005791,
+        "ci95_lo": -0.009007,
+        "ci95_hi": -0.002751,
+        "seq_wins": 139,
+        "seq_total": 264,
+        "win_rate": 0.5265
+      },
+      "bucket_deltas": {
+        "pos_1_512": 0.00928,
+        "pos_513_1024": -0.00575,
+        "pos_1025_2048": -0.00704,
+        "pos_2049_4096": -0.00895
+      },
+      "route": {
+        "enabled": true,
+        "num_layers": 12,
+        "num_experts": 16,
+        "write_e_eff_min": 9.813,
+        "write_e_eff_median": 12.04,
+        "write_e_eff_max": 15.621,
+        "write_p_max_max": 0.2502,
+        "seq_e_eff_median_across_layers": 11.354,
+        "seq_e_eff_p10_min": 5.944,
+        "rw_overlap_mean": 0.1551,
+        "sentinel_ratio_mean": 0.057,
+        "beta_eff_mean": 0.3662,
+        "decay_exp_mean": 0.9333,
+        "dyn_to_static_std_mean": 0.1448,
+        "gamma0_topk_flip_rate_mean": 0.123,
+        "collapsed_layers_lt2": 0,
+        "dominant_layers_pmax_ge90": 0
+      },
+      "steady_p50_ms": 441.4,
+      "peak_gib": null,
+      "eval_history": [
+        [
+          0,
+          0,
+          10.574413
+        ],
+        [
+          382,
+          50069504,
+          4.783964
+        ],
+        [
+          764,
+          100139008,
+          4.069458
+        ],
+        [
+          1146,
+          150208512,
+          3.735256
+        ],
+        [
+          1528,
+          200278016,
+          3.515689
+        ],
+        [
+          1910,
+          250347520,
+          3.383071
+        ],
+        [
+          2292,
+          300417024,
+          3.250006
+        ],
+        [
+          2674,
+          350486528,
+          3.18974
+        ],
+        [
+          3056,
+          400556032,
+          3.152658
+        ],
+        [
+          3438,
+          450625536,
+          3.13069
+        ]
+      ]
+    },
+    {
+      "name": "b_sg_every2_rms_cal_dz_500m",
+      "val_ce": 3.10586,
+      "delta_vs_base": 0.000342,
+      "bootstrap": {
+        "mean_delta": 0.000342,
+        "ci95_lo": -0.002876,
+        "ci95_hi": 0.003392,
+        "seq_wins": 102,
+        "seq_total": 264,
+        "win_rate": 0.3864
+      },
+      "bucket_deltas": {
+        "pos_1_512": 0.013,
+        "pos_513_1024": 0.00286,
+        "pos_1025_2048": -0.00124,
+        "pos_2049_4096": -0.00267
+      },
+      "route": {
+        "enabled": true,
+        "num_layers": 12,
+        "num_experts": 16,
+        "write_e_eff_min": 9.632,
+        "write_e_eff_median": 11.546,
+        "write_e_eff_max": 15.283,
+        "write_p_max_max": 0.2399,
+        "seq_e_eff_median_across_layers": 11.186,
+        "seq_e_eff_p10_min": 7.854,
+        "rw_overlap_mean": 0.1868,
+        "sentinel_ratio_mean": 0.0165,
+        "beta_eff_mean": 0.3353,
+        "decay_exp_mean": 0.931,
+        "dyn_to_static_std_mean": 0.1373,
+        "gamma0_topk_flip_rate_mean": 0.115,
+        "collapsed_layers_lt2": 0,
+        "dominant_layers_pmax_ge90": 0
+      },
+      "steady_p50_ms": 432.6,
+      "peak_gib": null,
+      "eval_history": [
+        [
+          0,
+          0,
+          10.574464
+        ],
+        [
+          382,
+          50069504,
+          4.785216
+        ],
+        [
+          764,
+          100139008,
+          4.073733
+        ],
+        [
+          1146,
+          150208512,
+          3.749046
+        ],
+        [
+          1528,
+          200278016,
+          3.530557
+        ],
+        [
+          1910,
+          250347520,
+          3.400842
+        ],
+        [
+          2292,
+          300417024,
+          3.264587
+        ],
+        [
+          2674,
+          350486528,
+          3.199632
+        ],
+        [
+          3056,
+          400556032,
+          3.15886
+        ],
+        [
+          3438,
+          450625536,
+          3.13652
+        ]
+      ]
+    },
+    {
+      "name": "s_every2_cal_dz_500m",
+      "val_ce": 3.125609,
+      "delta_vs_base": 0.020091,
+      "bootstrap": {
+        "mean_delta": 0.020091,
+        "ci95_lo": 0.018346,
+        "ci95_hi": 0.021842,
+        "seq_wins": 17,
+        "seq_total": 264,
+        "win_rate": 0.0644
+      },
+      "bucket_deltas": {
+        "pos_1_512": 0.02406,
+        "pos_513_1024": 0.02078,
+        "pos_1025_2048": 0.01823,
+        "pos_2049_4096": 0.01986
+      },
+      "route": {
+        "enabled": true,
+        "num_layers": 12,
+        "num_experts": 16,
+        "write_e_eff_min": 8.927,
+        "write_e_eff_median": 11.261,
+        "write_e_eff_max": 13.137,
+        "write_p_max_max": 0.3293,
+        "seq_e_eff_median_across_layers": 10.709,
+        "seq_e_eff_p10_min": 4.835,
+        "rw_overlap_mean": 0.1301,
+        "sentinel_ratio_mean": 0.0294,
+        "beta_eff_mean": 0.4037,
+        "decay_exp_mean": 0.9164,
+        "dyn_to_static_std_mean": 0.0,
+        "gamma0_topk_flip_rate_mean": 0.0,
+        "collapsed_layers_lt2": 0,
+        "dominant_layers_pmax_ge90": 0
+      },
+      "steady_p50_ms": 444.4,
+      "peak_gib": null,
+      "eval_history": [
+        [
+          0,
+          0,
+          10.574843
+        ],
+        [
+          382,
+          50069504,
+          4.784321
+        ],
+        [
+          764,
+          100139008,
+          4.066764
+        ],
+        [
+          1146,
+          150208512,
+          3.757083
+        ],
+        [
+          1528,
+          200278016,
+          3.548348
+        ],
+        [
+          1910,
+          250347520,
+          3.422716
+        ],
+        [
+          2292,
+          300417024,
+          3.285499
+        ],
+        [
+          2674,
+          350486528,
+          3.221525
+        ],
+        [
+          3056,
+          400556032,
+          3.178395
+        ],
+        [
+          3438,
+          450625536,
+          3.153407
+        ]
+      ]
+    }
+  ]
+}

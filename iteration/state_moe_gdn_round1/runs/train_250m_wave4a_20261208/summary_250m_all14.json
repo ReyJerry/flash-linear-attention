@@ -1,0 +1,876 @@
+{
+  "base": "g64_250m",
+  "rows": [
+    {
+      "name": "d_every2_rms_cal_dz_250m",
+      "val_ce": 3.382847,
+      "delta_vs_base": -0.012331,
+      "bootstrap": {
+        "mean_delta": -0.012331,
+        "ci95_lo": -0.015923,
+        "ci95_hi": -0.008867,
+        "seq_wins": 177,
+        "seq_total": 264,
+        "win_rate": 0.6705
+      },
+      "bucket_deltas": {
+        "pos_1_512": 0.00262,
+        "pos_513_1024": -0.00887,
+        "pos_1025_2048": -0.01397,
+        "pos_2049_4096": -0.01611
+      },
+      "route": {
+        "enabled": true,
+        "num_layers": 12,
+        "num_experts": 16,
+        "write_e_eff_min": 10.664,
+        "write_e_eff_median": 11.858,
+        "write_e_eff_max": 14.816,
+        "write_p_max_max": 0.2093,
+        "seq_e_eff_median_across_layers": 11.463,
+        "seq_e_eff_p10_min": 6.419,
+        "rw_overlap_mean": 0.1758,
+        "sentinel_ratio_mean": 0.0387,
+        "beta_eff_mean": 0.3425,
+        "decay_exp_mean": 0.9246,
+        "dyn_to_static_std_mean": 0.1219,
+        "gamma0_topk_flip_rate_mean": 0.1028,
+        "collapsed_layers_lt2": 0,
+        "dominant_layers_pmax_ge90": 0
+      },
+      "steady_p50_ms": 449.18,
+      "peak_gib": 18.954,
+      "eval_history": [
+        [
+          0,
+          0,
+          10.574413
+        ],
+        [
+          382,
+          50069504,
+          4.783964
+        ],
+        [
+          764,
+          100139008,
+          4.069458
+        ],
+        [
+          1146,
+          150208512,
+          3.735256
+        ],
+        [
+          1528,
+          200278016,
+          3.515689
+        ]
+      ]
+    },
+    {
+      "name": "d_h4_rms_cal_dz_250m",
+      "val_ce": 3.391569,
+      "delta_vs_base": -0.003609,
+      "bootstrap": {
+        "mean_delta": -0.003609,
+        "ci95_lo": -0.006967,
+        "ci95_hi": -0.000492,
+        "seq_wins": 123,
+        "seq_total": 264,
+        "win_rate": 0.4659
+      },
+      "bucket_deltas": {
+        "pos_1_512": 0.00817,
+        "pos_513_1024": -0.00462,
+        "pos_1025_2048": -0.00556,
+        "pos_2049_4096": -0.00533
+      },
+      "route": {
+        "enabled": true,
+        "num_layers": 24,
+        "num_experts": 16,
+        "write_e_eff_min": 9.457,
+        "write_e_eff_median": 11.897,
+        "write_e_eff_max": 15.002,
+        "write_p_max_max": 0.3021,
+        "seq_e_eff_median_across_layers": 11.31,
+        "seq_e_eff_p10_min": 6.134,
+        "rw_overlap_mean": 0.1702,
+        "sentinel_ratio_mean": 0.0078,
+        "beta_eff_mean": 0.3484,
+        "decay_exp_mean": 0.9251,
+        "dyn_to_static_std_mean": 0.1371,
+        "gamma0_topk_flip_rate_mean": 0.1145,
+        "collapsed_layers_lt2": 0,
+        "dominant_layers_pmax_ge90": 0
+      },
+      "steady_p50_ms": 662.58,
+      "peak_gib": 19.017,
+      "eval_history": [
+        [
+          0,
+          0,
+          10.573957
+        ],
+        [
+          382,
+          50069504,
+          4.773671
+        ],
+        [
+          764,
+          100139008,
+          4.062797
+        ],
+        [
+          1146,
+          150208512,
+          3.725625
+        ],
+        [
+          1528,
+          200278016,
+          3.517183
+        ]
+      ]
+    },
+    {
+      "name": "b_sg_every2_rms_cal_dz_250m",
+      "val_ce": 3.399842,
+      "delta_vs_base": 0.004664,
+      "bootstrap": {
+        "mean_delta": 0.004664,
+        "ci95_lo": 0.001881,
+        "ci95_hi": 0.007298,
+        "seq_wins": 83,
+        "seq_total": 264,
+        "win_rate": 0.3144
+      },
+      "bucket_deltas": {
+        "pos_1_512": 0.01664,
+        "pos_513_1024": 0.00721,
+        "pos_1025_2048": 0.00406,
+        "pos_2049_4096": 0.00133
+      },
+      "route": {
+        "enabled": true,
+        "num_layers": 12,
+        "num_experts": 16,
+        "write_e_eff_min": 10.138,
+        "write_e_eff_median": 11.516,
+        "write_e_eff_max": 14.218,
+        "write_p_max_max": 0.2374,
+        "seq_e_eff_median_across_layers": 11.228,
+        "seq_e_eff_p10_min": 5.981,
+        "rw_overlap_mean": 0.2003,
+        "sentinel_ratio_mean": 0.0215,
+        "beta_eff_mean": 0.327,
+        "decay_exp_mean": 0.9231,
+        "dyn_to_static_std_mean": 0.1247,
+        "gamma0_topk_flip_rate_mean": 0.103,
+        "collapsed_layers_lt2": 0,
+        "dominant_layers_pmax_ge90": 0
+      },
+      "steady_p50_ms": 451.69,
+      "peak_gib": 18.549,
+      "eval_history": [
+        [
+          0,
+          0,
+          10.574464
+        ],
+        [
+          382,
+          50069504,
+          4.785216
+        ],
+        [
+          764,
+          100139008,
+          4.073733
+        ],
+        [
+          1146,
+          150208512,
+          3.749046
+        ],
+        [
+          1528,
+          200278016,
+          3.530557
+        ]
+      ]
+    },
+    {
+      "name": "d_every3_rms_cal_dz_250m",
+      "val_ce": 3.401853,
+      "delta_vs_base": 0.006675,
+      "bootstrap": {
+        "mean_delta": 0.006675,
+        "ci95_lo": 0.004825,
+        "ci95_hi": 0.008531,
+        "seq_wins": 82,
+        "seq_total": 264,
+        "win_rate": 0.3106
+      },
+      "bucket_deltas": {
+        "pos_1_512": 0.01268,
+        "pos_513_1024": 0.0068,
+        "pos_1025_2048": 0.0068,
+        "pos_2049_4096": 0.00508
+      },
+      "route": {
+        "enabled": true,
+        "num_layers": 8,
+        "num_experts": 16,
+        "write_e_eff_min": 10.327,
+        "write_e_eff_median": 11.911,
+        "write_e_eff_max": 13.155,
+        "write_p_max_max": 0.193,
+        "seq_e_eff_median_across_layers": 11.504,
+        "seq_e_eff_p10_min": 8.962,
+        "rw_overlap_mean": 0.1282,
+        "sentinel_ratio_mean": 0.1182,
+        "beta_eff_mean": 0.381,
+        "decay_exp_mean": 0.9484,
+        "dyn_to_static_std_mean": 0.13,
+        "gamma0_topk_flip_rate_mean": 0.0981,
+        "collapsed_layers_lt2": 0,
+        "dominant_layers_pmax_ge90": 0
+      },
+      "steady_p50_ms": 464.35,
+      "peak_gib": 18.403,
+      "eval_history": [
+        [
+          0,
+          0,
+          10.575038
+        ],
+        [
+          382,
+          50069504,
+          4.777424
+        ],
+        [
+          764,
+          100139008,
+          4.05755
+        ],
+        [
+          1146,
+          150208512,
+          3.756412
+        ],
+        [
+          1528,
+          200278016,
+          3.531674
+        ]
+      ]
+    },
+    {
+      "name": "d_h2_cal_dz_250m",
+      "val_ce": 3.40897,
+      "delta_vs_base": 0.013792,
+      "bootstrap": {
+        "mean_delta": 0.013792,
+        "ci95_lo": 0.011181,
+        "ci95_hi": 0.016277,
+        "seq_wins": 58,
+        "seq_total": 264,
+        "win_rate": 0.2197
+      },
+      "bucket_deltas": {
+        "pos_1_512": 0.02733,
+        "pos_513_1024": 0.02002,
+        "pos_1025_2048": 0.01154,
+        "pos_2049_4096": 0.00997
+      },
+      "route": {
+        "enabled": true,
+        "num_layers": 24,
+        "num_experts": 16,
+        "write_e_eff_min": 10.393,
+        "write_e_eff_median": 11.34,
+        "write_e_eff_max": 13.699,
+        "write_p_max_max": 0.2392,
+        "seq_e_eff_median_across_layers": 10.971,
+        "seq_e_eff_p10_min": 7.553,
+        "rw_overlap_mean": 0.1666,
+        "sentinel_ratio_mean": 0.0164,
+        "beta_eff_mean": 0.3754,
+        "decay_exp_mean": 0.9187,
+        "dyn_to_static_std_mean": 0.0007,
+        "gamma0_topk_flip_rate_mean": 0.0032,
+        "collapsed_layers_lt2": 0,
+        "dominant_layers_pmax_ge90": 0
+      },
+      "steady_p50_ms": 545.26,
+      "peak_gib": 19.463,
+      "eval_history": [
+        [
+          0,
+          0,
+          10.575656
+        ],
+        [
+          382,
+          50069504,
+          4.801179
+        ],
+        [
+          764,
+          100139008,
+          4.079564
+        ],
+        [
+          1146,
+          150208512,
+          3.751167
+        ],
+        [
+          1528,
+          200278016,
+          3.545874
+        ]
+      ]
+    },
+    {
+      "name": "d_midcore12_rms_cal_dz_250m",
+      "val_ce": 3.412012,
+      "delta_vs_base": 0.016834,
+      "bootstrap": {
+        "mean_delta": 0.016834,
+        "ci95_lo": 0.013833,
+        "ci95_hi": 0.019702,
+        "seq_wins": 46,
+        "seq_total": 264,
+        "win_rate": 0.1742
+      },
+      "bucket_deltas": {
+        "pos_1_512": 0.029,
+        "pos_513_1024": 0.01926,
+        "pos_1025_2048": 0.01508,
+        "pos_2049_4096": 0.01406
+      },
+      "route": {
+        "enabled": true,
+        "num_layers": 12,
+        "num_experts": 16,
+        "write_e_eff_min": 10.477,
+        "write_e_eff_median": 12.155,
+        "write_e_eff_max": 13.513,
+        "write_p_max_max": 0.2049,
+        "seq_e_eff_median_across_layers": 11.528,
+        "seq_e_eff_p10_min": 7.722,
+        "rw_overlap_mean": 0.1701,
+        "sentinel_ratio_mean": 0.0075,
+        "beta_eff_mean": 0.4095,
+        "decay_exp_mean": 0.9568,
+        "dyn_to_static_std_mean": 0.1433,
+        "gamma0_topk_flip_rate_mean": 0.1345,
+        "collapsed_layers_lt2": 0,
+        "dominant_layers_pmax_ge90": 0
+      },
+      "steady_p50_ms": 442.27,
+      "peak_gib": 18.579,
+      "eval_history": [
+        [
+          0,
+          0,
+          10.57477
+        ],
+        [
+          382,
+          50069504,
+          4.790284
+        ],
+        [
+          764,
+          100139008,
+          4.076704
+        ],
+        [
+          1146,
+          150208512,
+          3.748307
+        ],
+        [
+          1528,
+          200278016,
+          3.544229
+        ]
+      ]
+    },
+    {
+      "name": "s_every2_cal_dz_250m",
+      "val_ce": 3.422126,
+      "delta_vs_base": 0.026948,
+      "bootstrap": {
+        "mean_delta": 0.026948,
+        "ci95_lo": 0.025235,
+        "ci95_hi": 0.02866,
+        "seq_wins": 6,
+        "seq_total": 264,
+        "win_rate": 0.0227
+      },
+      "bucket_deltas": {
+        "pos_1_512": 0.03391,
+        "pos_513_1024": 0.02584,
+        "pos_1025_2048": 0.0279,
+        "pos_2049_4096": 0.02501
+      },
+      "route": {
+        "enabled": true,
+        "num_layers": 12,
+        "num_experts": 16,
+        "write_e_eff_min": 9.986,
+        "write_e_eff_median": 11.335,
+        "write_e_eff_max": 13.559,
+        "write_p_max_max": 0.2051,
+        "seq_e_eff_median_across_layers": 10.884,
+        "seq_e_eff_p10_min": 7.35,
+        "rw_overlap_mean": 0.128,
+        "sentinel_ratio_mean": 0.0394,
+        "beta_eff_mean": 0.3846,
+        "decay_exp_mean": 0.9031,
+        "dyn_to_static_std_mean": 0.0,
+        "gamma0_topk_flip_rate_mean": 0.0,
+        "collapsed_layers_lt2": 0,
+        "dominant_layers_pmax_ge90": 0
+      },
+      "steady_p50_ms": 422.05,
+      "peak_gib": 18.382,
+      "eval_history": [
+        [
+          0,
+          0,
+          10.574843
+        ],
+        [
+          382,
+          50069504,
+          4.784321
+        ],
+        [
+          764,
+          100139008,
+          4.066764
+        ],
+        [
+          1146,
+          150208512,
+          3.757083
+        ],
+        [
+          1528,
+          200278016,
+          3.548348
+        ]
+      ]
+    },
+    {
+      "name": "d_h2_rms_cal_dz_250m",
+      "val_ce": 3.43563,
+      "delta_vs_base": 0.040452,
+      "bootstrap": {
+        "mean_delta": 0.040452,
+        "ci95_lo": 0.038306,
+        "ci95_hi": 0.042661,
+        "seq_wins": 1,
+        "seq_total": 264,
+        "win_rate": 0.0038
+      },
+      "bucket_deltas": {
+        "pos_1_512": 0.04911,
+        "pos_513_1024": 0.04167,
+        "pos_1025_2048": 0.04102,
+        "pos_2049_4096": 0.0377
+      },
+      "route": {
+        "enabled": true,
+        "num_layers": 24,
+        "num_experts": 16,
+        "write_e_eff_min": 9.812,
+        "write_e_eff_median": 11.806,
+        "write_e_eff_max": 14.015,
+        "write_p_max_max": 0.2218,
+        "seq_e_eff_median_across_layers": 11.143,
+        "seq_e_eff_p10_min": 7.194,
+        "rw_overlap_mean": 0.1462,
+        "sentinel_ratio_mean": 0.0225,
+        "beta_eff_mean": 0.4063,
+        "decay_exp_mean": 0.9131,
+        "dyn_to_static_std_mean": 0.1278,
+        "gamma0_topk_flip_rate_mean": 0.1089,
+        "collapsed_layers_lt2": 0,
+        "dominant_layers_pmax_ge90": 0
+      },
+      "steady_p50_ms": 545.09,
+      "peak_gib": 19.472,
+      "eval_history": [
+        [
+          0,
+          0,
+          10.574973
+        ],
+        [
+          382,
+          50069504,
+          4.802273
+        ],
+        [
+          764,
+          100139008,
+          4.09274
+        ],
+        [
+          1146,
+          150208512,
+          3.788909
+        ],
+        [
+          1528,
+          200278016,
+          3.563826
+        ]
+      ]
+    },
+    {
+      "name": "d_e4_cal_dz_250m",
+      "val_ce": 3.442973,
+      "delta_vs_base": 0.047795,
+      "bootstrap": {
+        "mean_delta": 0.047795,
+        "ci95_lo": 0.045286,
+        "ci95_hi": 0.050238,
+        "seq_wins": 7,
+        "seq_total": 264,
+        "win_rate": 0.0265
+      },
+      "bucket_deltas": {
+        "pos_1_512": 0.06129,
+        "pos_513_1024": 0.04945,
+        "pos_1025_2048": 0.04596,
+        "pos_2049_4096": 0.04492
+      },
+      "route": {
+        "enabled": true,
+        "num_layers": 24,
+        "num_experts": 4,
+        "write_e_eff_min": 2.6,
+        "write_e_eff_median": 3.317,
+        "write_e_eff_max": 3.944,
+        "write_p_max_max": 0.6727,
+        "seq_e_eff_median_across_layers": 3.334,
+        "seq_e_eff_p10_min": 1.902,
+        "rw_overlap_mean": 0.7426,
+        "sentinel_ratio_mean": 0.0013,
+        "beta_eff_mean": 0.3661,
+        "decay_exp_mean": 0.8511,
+        "dyn_to_static_std_mean": 0.0006,
+        "gamma0_topk_flip_rate_mean": 0.0008,
+        "collapsed_layers_lt2": 0,
+        "dominant_layers_pmax_ge90": 0
+      },
+      "steady_p50_ms": 510.28,
+      "peak_gib": 19.4,
+      "eval_history": [
+        [
+          0,
+          0,
+          10.574662
+        ],
+        [
+          382,
+          50069504,
+          4.780241
+        ],
+        [
+          764,
+          100139008,
+          4.088328
+        ],
+        [
+          1146,
+          150208512,
+          3.784792
+        ],
+        [
+          1528,
+          200278016,
+          3.573862
+        ]
+      ]
+    },
+    {
+      "name": "d_250m",
+      "val_ce": 3.444792,
+      "delta_vs_base": 0.049614,
+      "bootstrap": {
+        "mean_delta": 0.049614,
+        "ci95_lo": 0.04723,
+        "ci95_hi": 0.05197,
+        "seq_wins": 2,
+        "seq_total": 264,
+        "win_rate": 0.0076
+      },
+      "bucket_deltas": {
+        "pos_1_512": 0.05212,
+        "pos_513_1024": 0.05639,
+        "pos_1025_2048": 0.04881,
+        "pos_2049_4096": 0.0477
+      },
+      "route": {
+        "enabled": true,
+        "num_layers": 24,
+        "num_experts": 16,
+        "write_e_eff_min": 1.031,
+        "write_e_eff_median": 7.095,
+        "write_e_eff_max": 13.69,
+        "write_p_max_max": 0.9964,
+        "seq_e_eff_median_across_layers": 7.003,
+        "seq_e_eff_p10_min": 1.013,
+        "rw_overlap_mean": 0.5575,
+        "sentinel_ratio_mean": 0.0613,
+        "beta_eff_mean": 0.255,
+        "decay_exp_mean": 0.9175,
+        "dyn_to_static_std_mean": 0.0375,
+        "gamma0_topk_flip_rate_mean": 0.0616,
+        "collapsed_layers_lt2": 6,
+        "dominant_layers_pmax_ge90": 5
+      },
+      "steady_p50_ms": 554.45,
+      "peak_gib": 19.81,
+      "eval_history": [
+        [
+          0,
+          0,
+          10.574886
+        ],
+        [
+          382,
+          50069504,
+          4.754025
+        ],
+        [
+          764,
+          100139008,
+          4.102461
+        ],
+        [
+          1146,
+          150208512,
+          3.814687
+        ],
+        [
+          1528,
+          200278016,
+          3.576918
+        ]
+      ]
+    },
+    {
+      "name": "m2_250m",
+      "val_ce": 3.489319,
+      "delta_vs_base": 0.094141,
+      "bootstrap": {
+        "mean_delta": 0.094141,
+        "ci95_lo": 0.091435,
+        "ci95_hi": 0.096862,
+        "seq_wins": 0,
+        "seq_total": 264,
+        "win_rate": 0.0
+      },
+      "bucket_deltas": {
+        "pos_1_512": 0.08872,
+        "pos_513_1024": 0.09618,
+        "pos_1025_2048": 0.09495,
+        "pos_2049_4096": 0.09458
+      },
+      "route": {
+        "enabled": true,
+        "num_layers": 24,
+        "num_experts": 16,
+        "write_e_eff_min": 11.53,
+        "write_e_eff_median": 14.432,
+        "write_e_eff_max": 15.712,
+        "write_p_max_max": 0.2125,
+        "seq_e_eff_median_across_layers": 13.966,
+        "seq_e_eff_p10_min": 1.615,
+        "rw_overlap_mean": 1.0,
+        "sentinel_ratio_mean": 0.0049,
+        "beta_eff_mean": 0.4029,
+        "decay_exp_mean": 0.7657,
+        "dyn_to_static_std_mean": 0.0,
+        "gamma0_topk_flip_rate_mean": 0.0,
+        "collapsed_layers_lt2": 0,
+        "dominant_layers_pmax_ge90": 0
+      },
+      "steady_p50_ms": 460.73,
+      "peak_gib": 19.717,
+      "eval_history": [
+        [
+          0,
+          0,
+          10.574477
+        ],
+        [
+          382,
+          50069504,
+          4.744551
+        ],
+        [
+          764,
+          100139008,
+          4.102693
+        ],
+        [
+          1146,
+          150208512,
+          3.841484
+        ],
+        [
+          1528,
+          200278016,
+          3.622778
+        ]
+      ]
+    },
+    {
+      "name": "d_rr4_rms_cal_dz_250m",
+      "val_ce": 3.495519,
+      "delta_vs_base": 0.100341,
+      "bootstrap": {
+        "mean_delta": 0.100341,
+        "ci95_lo": 0.09726,
+        "ci95_hi": 0.103298,
+        "seq_wins": 2,
+        "seq_total": 264,
+        "win_rate": 0.0076
+      },
+      "bucket_deltas": {
+        "pos_1_512": 0.11839,
+        "pos_513_1024": 0.10425,
+        "pos_1025_2048": 0.09884,
+        "pos_2049_4096": 0.0956
+      },
+      "route": {
+        "enabled": true,
+        "num_layers": 24,
+        "num_experts": 16,
+        "write_e_eff_min": 7.615,
+        "write_e_eff_median": 11.614,
+        "write_e_eff_max": 13.241,
+        "write_p_max_max": 0.3401,
+        "seq_e_eff_median_across_layers": 11.312,
+        "seq_e_eff_p10_min": 5.246,
+        "rw_overlap_mean": 0.2284,
+        "sentinel_ratio_mean": 0.0172,
+        "beta_eff_mean": 0.4199,
+        "decay_exp_mean": 0.8979,
+        "dyn_to_static_std_mean": 0.0911,
+        "gamma0_topk_flip_rate_mean": 0.0964,
+        "collapsed_layers_lt2": 0,
+        "dominant_layers_pmax_ge90": 0
+      },
+      "steady_p50_ms": 494.44,
+      "peak_gib": 19.746,
+      "eval_history": [
+        [
+          0,
+          0,
+          10.575421
+        ],
+        [
+          382,
+          50069504,
+          4.82811
+        ],
+        [
+          764,
+          100139008,
+          4.13723
+        ],
+        [
+          1146,
+          150208512,
+          3.81336
+        ],
+        [
+          1528,
+          200278016,
+          3.615261
+        ]
+      ]
+    },
+    {
+      "name": "d_int_250m",
+      "val_ce": 3.595757,
+      "delta_vs_base": 0.200579,
+      "bootstrap": {
+        "mean_delta": 0.200579,
+        "ci95_lo": 0.196072,
+        "ci95_hi": 0.205411,
+        "seq_wins": 0,
+        "seq_total": 264,
+        "win_rate": 0.0
+      },
+      "bucket_deltas": {
+        "pos_1_512": 0.21239,
+        "pos_513_1024": 0.20829,
+        "pos_1025_2048": 0.20237,
+        "pos_2049_4096": 0.1948
+      },
+      "route": {
+        "enabled": true,
+        "num_layers": 24,
+        "num_experts": 16,
+        "write_e_eff_min": 15.343,
+        "write_e_eff_median": 15.724,
+        "write_e_eff_max": 15.984,
+        "write_p_max_max": 0.1171,
+        "seq_e_eff_median_across_layers": 15.577,
+        "seq_e_eff_p10_min": 9.306,
+        "rw_overlap_mean": 0.1631,
+        "sentinel_ratio_mean": 0.0043,
+        "beta_eff_mean": 0.3583,
+        "decay_exp_mean": 0.8919,
+        "dyn_to_static_std_mean": 0.0418,
+        "gamma0_topk_flip_rate_mean": 0.0275,
+        "collapsed_layers_lt2": 0,
+        "dominant_layers_pmax_ge90": 0
+      },
+      "steady_p50_ms": 517.77,
+      "peak_gib": 19.81,
+      "eval_history": [
+        [
+          0,
+          0,
+          10.574886
+        ],
+        [
+          382,
+          50069504,
+          4.762211
+        ],
+        [
+          764,
+          100139008,
+          4.160782
+        ],
+        [
+          1146,
+          150208512,
+          3.921852
+        ],
+        [
+          1528,
+          200278016,
+          3.741264
+        ]
+      ]
+    }
+  ]
+}

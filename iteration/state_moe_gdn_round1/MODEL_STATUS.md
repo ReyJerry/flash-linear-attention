@@ -1,5 +1,24 @@
 # Round 1 Refinement model status
 
+## 2026-12-08/09 Sustained Exploration & 500M Confirmation Verdict Table (`d8371e23`, `b2_ga2` Clean Same-Pod 8×H20)
+
+| Model | Architecture & Kernel Path | Clean 8×H20 Wave 3B (`% G64`, P50, VRAM) | 250M Val CE (`Delta vs G64`, 95% CI) | 500M Val CE (`Delta vs G64`, `2049..4096`) | Route Health (`E_eff min/med`, `col<2`) | Causal `gamma=0` (`250M / 500M`) | Final Verdict |
+|---|---|---|---|---|---|---|---|
+| **`G64`** | Official FLA GDN control (unmodified) | `100.00%` (`413.49 ms`, `18.10 GiB`) | `3.39518` (ref, PPL `29.82`) | `3.10552` (ref, PPL `22.32`) | Dense (`1.0×` State) | N/A | **`PASS` (control)** |
+| **`D_every2_rms_cal_dz`** | 12L Exact `D` + 12L GDN, `rms_dyn`, `init_gamma=1.0`, deadzone bias `max=6` | **`93.99%`** (`439.93 ms`, `18.58 GiB`) | **`3.38285`** (**`-0.01233`** `[-0.01592, -0.00887]`) | **`3.09973`** (**`-0.00579`**, `b3 -0.00895`) | `9.81/12.04`, **`0/12`** (`6.5×` eff) | **`+0.00324` / `+0.00516`** | **`PASS_EXCEEDS_G64` (#1 Champion)** |
+| **`B_sg_every2_rms_cal_dz`** | 12L Scalar-Gamma Boundary `B` (`M=64`) + 12L GDN, `rms_dyn`, deadzone bias | **`95.57%`** (`432.66 ms`, `18.54 GiB`) | **`3.39984`** (`+0.00466` `[+0.00188, +0.00730]`) | **`3.10586`** (**`+0.00034`**, `b3 -0.00267`) | `9.63/11.55`, **`0/12`** (`6.3×` eff) | **`+0.00261` / `+0.00350`** | **`PASS_STRETCH` (Matches G64 @ 95.6%)** |
+| **`D_every3_rms_cal_dz`** | 8L Exact `D` + 16L GDN, `rms_dyn`, deadzone bias | **`95.68%`** (`432.18 ms`, `18.42 GiB`) | **`3.40185`** (`+0.00668` `[+0.00483, +0.00853]`) | Not extended (250M) | `10.33/11.91`, **`0/8`** | `+0.00079` / — | **`PASS_STRETCH` (`<=0.02` @ 95.7%)** |
+| **`S_every2_cal_dz`** | 12L Exact Static `S` + 12L GDN, deadzone bias | **`98.42%`** (`420.13 ms`, `18.39 GiB`) | `3.42213` (`+0.02695` `[+0.02524, +0.02866]`) | `3.12561` (`+0.02009`, `b3 +0.01986`) | `8.93/11.26`, **`0/12`** | Static (`0`) | **`PASS_ALL_GATES` (Static Control @ 98.4%)** |
+| **`D_H4_rms_cal_dz`** | 24L 50/50 head-split (`4 shared + 4 routed`), fused head kernels | **`88.09%`** (`469.38 ms`, `18.27 GiB`) | **`3.39157`** (**`-0.00361`** `[-0.00697, -0.00049]`) | Not extended (250M) | `9.46/11.90`, **`0/24`** | **`+0.00827`** / — | **`PASS_QUALITY_BEATS_G64`** (`-1.9%` vs 90% speed) |
+| **`D_midcore12_rms_cal_dz`** | 12L contiguous `L10..21` Exact `D`, `rms_dyn`, deadzone bias | **`94.05%`** (`439.64 ms`, `18.57 GiB`) | `3.41201` (`+0.01683` `[+0.01383, +0.01970]`) | Not extended (250M) | `10.48/12.16`, **`0/12`** | `+0.00498` / — | **`PASS_STRETCH`** (dominated by interleaved `D_every2`) |
+| **`S` (full 24L)** | 24L strict static `S` Wave 3B | **`97.12%`** (`425.74 ms`, `18.69 GiB`) | `3.45973` (`+0.0659` at `c3b60792`) | N/A | `1.31/10.56`, `3/24` (`max=2.0`) | Static (`0`) | **`PASS_SPEED_18X`** (`97.1%` G64) |
+| **`D` (full 24L)** | 24L strict exact `D` Wave 3B | **`89.03%`** (`464.46 ms`, `19.08 GiB`) | `3.44479` (`+0.04961` Wave 1 `max=2.0`) | N/A | `1.03/7.10`, `6/24` (`max=2.0`) | `+0.00003` (placebo) | **`PASS_SPEED_277X`** (superseded by `D_every2_rms`) |
+| **`D_H2_cal_dz`** | 24L `2 shared + 6 routed`, unnormalized dyn | `86.22%` (`479.59 ms`, `18.70 GiB`) | `3.40897` (`+0.01379`) | N/A | `10.39/11.34`, `0/24` | `-0.00003` (placebo) | **`PARTIAL`** (placebo dynamic, dominated by `D_every2`) |
+| **`M2`** (24L) | 24L coupled `W1/R2` Wave 2 | `94.80%` (`436.58 ms` W2, `19.74 GiB`) | `3.48932` (`+0.09414`) | N/A | `11.53/14.43`, `0/24` | Static (`0`) | **`FAIL_QUALITY`** (`+0.094`) |
+| **`D_RR4_rms_cal_dz`** | 24L Top-4 static prefilter + dynamic rerank | `84.75%` (`488.37 ms` W2, `19.75 GiB`) | `3.49552` (`+0.10034`) | N/A | `7.62/11.61`, `0/24` | `+0.00777` | **`REJECTED`** (Top-4 prefilter harms early learning) |
+
+---
+
 ## 2026-12-08 Final Aligned 250M Status (`c3b60792`, `bfloat16-mixed` FP32-Master, `1,081,080` Val Tokens)
 
 | Model | Math / Code | BF16 Fwd/Bwd & Causality | Production Path | 8×H20 100-Step Steady-State (`% G64`, VRAM) | 250M Val CE (`Delta vs G64`, 95% CI) | 250M 24L Route Health | Strict Verdict | Remaining Gap |

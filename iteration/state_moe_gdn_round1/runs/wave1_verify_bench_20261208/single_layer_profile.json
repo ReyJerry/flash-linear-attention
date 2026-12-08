@@ -1,0 +1,756 @@
+{
+  "D_vs_ref": {
+    "out": 0.003733,
+    "dq": 0.003586,
+    "dk": 0.003944,
+    "dv": 0.002885,
+    "dg": 0.002134,
+    "db": 0.002289,
+    "dc": 0.002255,
+    "dip": 0.004807,
+    "dgm": 0.002905
+  },
+  "B1_T4096": {
+    "g64": {
+      "wall_ms": 3.582,
+      "cuda_ms": 3.564,
+      "ratio_wall": 1.0,
+      "ratio_cuda": 1.0
+    },
+    "m1": {
+      "wall_ms": 3.882,
+      "cuda_ms": 3.864,
+      "ratio_wall": 0.9227,
+      "ratio_cuda": 0.9224
+    },
+    "m2": {
+      "wall_ms": 4.016,
+      "cuda_ms": 3.999,
+      "ratio_wall": 0.8919,
+      "ratio_cuda": 0.8912
+    },
+    "s": {
+      "wall_ms": 4.006,
+      "cuda_ms": 3.985,
+      "ratio_wall": 0.8942,
+      "ratio_cuda": 0.8944
+    },
+    "b": {
+      "wall_ms": 4.979,
+      "cuda_ms": 4.957,
+      "ratio_wall": 0.7194,
+      "ratio_cuda": 0.719
+    },
+    "d": {
+      "wall_ms": 4.872,
+      "cuda_ms": 4.854,
+      "ratio_wall": 0.7352,
+      "ratio_cuda": 0.7342
+    }
+  },
+  "B2_T4096": {
+    "g64": {
+      "wall_ms": 3.981,
+      "cuda_ms": 3.959,
+      "ratio_wall": 1.0,
+      "ratio_cuda": 1.0
+    },
+    "m1": {
+      "wall_ms": 4.263,
+      "cuda_ms": 4.245,
+      "ratio_wall": 0.9338,
+      "ratio_cuda": 0.9326
+    },
+    "m2": {
+      "wall_ms": 4.802,
+      "cuda_ms": 4.781,
+      "ratio_wall": 0.829,
+      "ratio_cuda": 0.8281
+    },
+    "s": {
+      "wall_ms": 4.792,
+      "cuda_ms": 4.772,
+      "ratio_wall": 0.8308,
+      "ratio_cuda": 0.8296
+    },
+    "b": {
+      "wall_ms": 5.561,
+      "cuda_ms": 5.539,
+      "ratio_wall": 0.7159,
+      "ratio_cuda": 0.7147
+    },
+    "d": {
+      "wall_ms": 5.704,
+      "cuda_ms": 5.682,
+      "ratio_wall": 0.6979,
+      "ratio_cuda": 0.6968
+    }
+  },
+  "profiler": {
+    "g64": {
+      "cuda_ms": 3.414,
+      "cpu_ms": 4.269,
+      "top_cuda": [
+        {
+          "name": "aten::mm",
+          "us": 958.9,
+          "calls": 21
+        },
+        {
+          "name": "nvjet_tst_128x160_64x5_2x1_v_bz_NNT",
+          "us": 293.2,
+          "calls": 5
+        },
+        {
+          "name": "ChunkGatedDeltaRuleFunctionBackward",
+          "us": 293.1,
+          "calls": 1
+        },
+        {
+          "name": "nvjet_tst_128x128_64x6_1x2_h_bz_NTT",
+          "us": 232.6,
+          "calls": 3
+        },
+        {
+          "name": "nvjet_tst_128x160_64x5_2x1_v_bz_TNT",
+          "us": 219.2,
+          "calls": 3
+        },
+        {
+          "name": "chunk_gated_delta_rule_bwd_kernel_dhu_blockdim64",
+          "us": 118.4,
+          "calls": 1
+        },
+        {
+          "name": "ChunkGatedDeltaRuleFunction",
+          "us": 117.5,
+          "calls": 1
+        },
+        {
+          "name": "CausalConv1dFunctionBackward",
+          "us": 106.8,
+          "calls": 1
+        },
+        {
+          "name": "chunk_gated_delta_rule_fwd_kernel_h_blockdim64",
+          "us": 91.0,
+          "calls": 2
+        },
+        {
+          "name": "causal_conv1d_bwd_kernel",
+          "us": 88.8,
+          "calls": 1
+        },
+        {
+          "name": "chunk_gated_delta_rule_bwd_kernel_wy_dqkg",
+          "us": 86.9,
+          "calls": 1
+        },
+        {
+          "name": "nvjet_tst_128x256_64x4_2x1_v_bz_coopA_TNN",
+          "us": 81.4,
+          "calls": 2
+        },
+        {
+          "name": "nvjet_tst_64x128_64x8_2x1_v_bz_NTN",
+          "us": 80.3,
+          "calls": 2
+        },
+        {
+          "name": "aten::cat",
+          "us": 55.6,
+          "calls": 3
+        },
+        {
+          "name": "void at::native::(anonymous namespace)::CatArrayBatchedCopy_align",
+          "us": 53.1,
+          "calls": 2
+        }
+      ],
+      "top_cpu": [
+        {
+          "name": "ChunkGatedDeltaRuleFunctionBackward",
+          "us": 733.9,
+          "calls": 1
+        },
+        {
+          "name": "ChunkGatedDeltaRuleFunction",
+          "us": 596.4,
+          "calls": 1
+        },
+        {
+          "name": "aten::mm",
+          "us": 440.1,
+          "calls": 21
+        },
+        {
+          "name": "cuLaunchKernelEx",
+          "us": 273.8,
+          "calls": 43
+        },
+        {
+          "name": "CausalConv1dFunctionBackward",
+          "us": 261.2,
+          "calls": 1
+        },
+        {
+          "name": "CausalConv1dFunction",
+          "us": 181.9,
+          "calls": 1
+        },
+        {
+          "name": "LayerNormGatedFunctionBackward",
+          "us": 180.8,
+          "calls": 1
+        },
+        {
+          "name": "cudaLaunchKernel",
+          "us": 160.7,
+          "calls": 34
+        },
+        {
+          "name": "LayerNormGatedFunction",
+          "us": 107.3,
+          "calls": 1
+        },
+        {
+          "name": "aten::view",
+          "us": 92.9,
+          "calls": 48
+        }
+      ]
+    },
+    "m2": {
+      "cuda_ms": 4.115,
+      "cpu_ms": 4.913,
+      "top_cuda": [
+        {
+          "name": "aten::mm",
+          "us": 980.4,
+          "calls": 24
+        },
+        {
+          "name": "_FastWriteOnlySparseReadoutFnBackward",
+          "us": 375.7,
+          "calls": 1
+        },
+        {
+          "name": "nvjet_tst_128x160_64x5_2x1_v_bz_NNT",
+          "us": 293.3,
+          "calls": 5
+        },
+        {
+          "name": "_tc_owner_readout_vjp_kernel",
+          "us": 284.2,
+          "calls": 1
+        },
+        {
+          "name": "nvjet_tst_128x128_64x6_1x2_h_bz_NTT",
+          "us": 232.3,
+          "calls": 3
+        },
+        {
+          "name": "nvjet_tst_128x160_64x5_2x1_v_bz_TNT",
+          "us": 219.3,
+          "calls": 3
+        },
+        {
+          "name": "_FastWriteOnlySparseReadoutFn",
+          "us": 207.9,
+          "calls": 1
+        },
+        {
+          "name": "_tc_owner_readout_fwd_kernel",
+          "us": 110.3,
+          "calls": 1
+        },
+        {
+          "name": "CausalConv1dFunctionBackward",
+          "us": 107.0,
+          "calls": 1
+        },
+        {
+          "name": "causal_conv1d_bwd_kernel",
+          "us": 88.8,
+          "calls": 1
+        },
+        {
+          "name": "nvjet_tst_128x256_64x4_2x1_v_bz_coopA_TNN",
+          "us": 81.5,
+          "calls": 2
+        },
+        {
+          "name": "nvjet_tst_64x128_64x8_2x1_v_bz_NTN",
+          "us": 80.2,
+          "calls": 2
+        },
+        {
+          "name": "_chunk_bwd_wy_write_only_unpack_kernel",
+          "us": 62.6,
+          "calls": 1
+        },
+        {
+          "name": "aten::sum",
+          "us": 61.8,
+          "calls": 5
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<8, at::native::CUD",
+          "us": 60.6,
+          "calls": 19
+        }
+      ],
+      "top_cpu": [
+        {
+          "name": "_FastWriteOnlySparseReadoutFn",
+          "us": 743.8,
+          "calls": 1
+        },
+        {
+          "name": "aten::mm",
+          "us": 479.9,
+          "calls": 24
+        },
+        {
+          "name": "_FastWriteOnlySparseReadoutFnBackward",
+          "us": 333.7,
+          "calls": 1
+        },
+        {
+          "name": "cuLaunchKernelEx",
+          "us": 304.4,
+          "calls": 53
+        },
+        {
+          "name": "cudaLaunchKernel",
+          "us": 274.9,
+          "calls": 62
+        },
+        {
+          "name": "CausalConv1dFunctionBackward",
+          "us": 273.9,
+          "calls": 1
+        },
+        {
+          "name": "aten::empty",
+          "us": 227.6,
+          "calls": 76
+        },
+        {
+          "name": "LayerNormGatedFunctionBackward",
+          "us": 182.9,
+          "calls": 1
+        },
+        {
+          "name": "CausalConv1dFunction",
+          "us": 175.7,
+          "calls": 1
+        },
+        {
+          "name": "LayerNormGatedFunction",
+          "us": 109.7,
+          "calls": 1
+        }
+      ]
+    },
+    "s": {
+      "cuda_ms": 4.252,
+      "cpu_ms": 4.788,
+      "top_cuda": [
+        {
+          "name": "aten::mm",
+          "us": 978.8,
+          "calls": 23
+        },
+        {
+          "name": "_FastWriteOnlySparseReadoutFnBackward",
+          "us": 385.0,
+          "calls": 1
+        },
+        {
+          "name": "nvjet_tst_128x160_64x5_2x1_v_bz_NNT",
+          "us": 294.3,
+          "calls": 5
+        },
+        {
+          "name": "_tc_owner_readout_vjp_kernel",
+          "us": 289.1,
+          "calls": 1
+        },
+        {
+          "name": "nvjet_tst_128x128_64x6_1x2_h_bz_NTT",
+          "us": 233.3,
+          "calls": 3
+        },
+        {
+          "name": "nvjet_tst_128x160_64x5_2x1_v_bz_TNT",
+          "us": 219.5,
+          "calls": 3
+        },
+        {
+          "name": "_FastWriteOnlySparseReadoutFn",
+          "us": 216.3,
+          "calls": 1
+        },
+        {
+          "name": "_tc_owner_readout_fwd_kernel",
+          "us": 112.1,
+          "calls": 1
+        },
+        {
+          "name": "CausalConv1dFunctionBackward",
+          "us": 107.6,
+          "calls": 1
+        },
+        {
+          "name": "causal_conv1d_bwd_kernel",
+          "us": 89.2,
+          "calls": 1
+        },
+        {
+          "name": "nvjet_tst_128x256_64x4_2x1_v_bz_coopA_TNN",
+          "us": 81.7,
+          "calls": 2
+        },
+        {
+          "name": "nvjet_tst_64x128_64x8_2x1_v_bz_NTN",
+          "us": 80.6,
+          "calls": 2
+        },
+        {
+          "name": "_chunk_bwd_wy_write_only_unpack_kernel",
+          "us": 62.9,
+          "calls": 1
+        },
+        {
+          "name": "aten::sum",
+          "us": 61.7,
+          "calls": 5
+        },
+        {
+          "name": "aten::cat",
+          "us": 55.8,
+          "calls": 3
+        }
+      ],
+      "top_cpu": [
+        {
+          "name": "_FastWriteOnlySparseReadoutFn",
+          "us": 742.2,
+          "calls": 1
+        },
+        {
+          "name": "aten::mm",
+          "us": 475.6,
+          "calls": 23
+        },
+        {
+          "name": "_FastWriteOnlySparseReadoutFnBackward",
+          "us": 333.1,
+          "calls": 1
+        },
+        {
+          "name": "cudaLaunchKernel",
+          "us": 282.3,
+          "calls": 66
+        },
+        {
+          "name": "cuLaunchKernelEx",
+          "us": 277.0,
+          "calls": 48
+        },
+        {
+          "name": "CausalConv1dFunctionBackward",
+          "us": 267.7,
+          "calls": 1
+        },
+        {
+          "name": "aten::empty",
+          "us": 243.2,
+          "calls": 81
+        },
+        {
+          "name": "CausalConv1dFunction",
+          "us": 175.3,
+          "calls": 1
+        },
+        {
+          "name": "_FusedStaticRoutePrepFnBackward",
+          "us": 174.8,
+          "calls": 1
+        },
+        {
+          "name": "LayerNormGatedFunctionBackward",
+          "us": 167.2,
+          "calls": 1
+        }
+      ]
+    },
+    "b": {
+      "cuda_ms": 4.879,
+      "cpu_ms": 6.172,
+      "top_cuda": [
+        {
+          "name": "aten::mm",
+          "us": 1032.8,
+          "calls": 30
+        },
+        {
+          "name": "_FastBoundaryStateMoEFnBackward",
+          "us": 497.9,
+          "calls": 1
+        },
+        {
+          "name": "nvjet_tst_128x160_64x5_2x1_v_bz_NNT",
+          "us": 293.4,
+          "calls": 5
+        },
+        {
+          "name": "_tc_owner_readout_vjp_kernel",
+          "us": 284.1,
+          "calls": 1
+        },
+        {
+          "name": "_FastBoundaryStateMoEFn",
+          "us": 272.1,
+          "calls": 1
+        },
+        {
+          "name": "nvjet_tst_128x128_64x6_1x2_h_bz_NTT",
+          "us": 232.4,
+          "calls": 3
+        },
+        {
+          "name": "nvjet_tst_128x160_64x5_2x1_v_bz_TNT",
+          "us": 219.2,
+          "calls": 3
+        },
+        {
+          "name": "_tc_owner_readout_fwd_kernel",
+          "us": 111.7,
+          "calls": 1
+        },
+        {
+          "name": "CausalConv1dFunctionBackward",
+          "us": 108.1,
+          "calls": 1
+        },
+        {
+          "name": "causal_conv1d_bwd_kernel",
+          "us": 89.6,
+          "calls": 1
+        },
+        {
+          "name": "aten::copy_",
+          "us": 85.3,
+          "calls": 17
+        },
+        {
+          "name": "nvjet_tst_128x256_64x4_2x1_v_bz_coopA_TNN",
+          "us": 81.5,
+          "calls": 2
+        },
+        {
+          "name": "nvjet_tst_64x128_64x8_2x1_v_bz_NTN",
+          "us": 79.9,
+          "calls": 2
+        },
+        {
+          "name": "aten::sum",
+          "us": 76.7,
+          "calls": 7
+        },
+        {
+          "name": "_extract_boundary_index_bwd_owner_kernel",
+          "us": 73.1,
+          "calls": 1
+        }
+      ],
+      "top_cpu": [
+        {
+          "name": "_FastBoundaryStateMoEFn",
+          "us": 946.0,
+          "calls": 1
+        },
+        {
+          "name": "aten::mm",
+          "us": 625.8,
+          "calls": 30
+        },
+        {
+          "name": "_FastBoundaryStateMoEFnBackward",
+          "us": 604.7,
+          "calls": 1
+        },
+        {
+          "name": "cudaLaunchKernel",
+          "us": 387.9,
+          "calls": 91
+        },
+        {
+          "name": "cuLaunchKernelEx",
+          "us": 353.5,
+          "calls": 57
+        },
+        {
+          "name": "aten::empty",
+          "us": 312.9,
+          "calls": 100
+        },
+        {
+          "name": "CausalConv1dFunctionBackward",
+          "us": 276.2,
+          "calls": 1
+        },
+        {
+          "name": "CausalConv1dFunction",
+          "us": 187.3,
+          "calls": 1
+        },
+        {
+          "name": "LayerNormGatedFunctionBackward",
+          "us": 181.8,
+          "calls": 1
+        },
+        {
+          "name": "_FusedStaticRoutePrepFnBackward",
+          "us": 175.8,
+          "calls": 1
+        }
+      ]
+    },
+    "d": {
+      "cuda_ms": 5.159,
+      "cpu_ms": 6.004,
+      "top_cuda": [
+        {
+          "name": "aten::mm",
+          "us": 1015.6,
+          "calls": 28
+        },
+        {
+          "name": "_FastExactProjectedRoutingFnBackward",
+          "us": 627.4,
+          "calls": 1
+        },
+        {
+          "name": "_FastExactProjectedRoutingFn",
+          "us": 324.4,
+          "calls": 1
+        },
+        {
+          "name": "nvjet_tst_128x160_64x5_2x1_v_bz_NNT",
+          "us": 293.7,
+          "calls": 5
+        },
+        {
+          "name": "_tc_owner_readout_vjp_kernel",
+          "us": 289.0,
+          "calls": 1
+        },
+        {
+          "name": "nvjet_tst_128x128_64x6_1x2_h_bz_NTT",
+          "us": 232.8,
+          "calls": 3
+        },
+        {
+          "name": "nvjet_tst_128x160_64x5_2x1_v_bz_TNT",
+          "us": 219.3,
+          "calls": 3
+        },
+        {
+          "name": "_exact_dual_chunk_fused_bwd_kernel",
+          "us": 118.2,
+          "calls": 1
+        },
+        {
+          "name": "_tc_owner_readout_fwd_kernel",
+          "us": 113.1,
+          "calls": 1
+        },
+        {
+          "name": "CausalConv1dFunctionBackward",
+          "us": 107.0,
+          "calls": 1
+        },
+        {
+          "name": "causal_conv1d_bwd_kernel",
+          "us": 88.8,
+          "calls": 1
+        },
+        {
+          "name": "aten::copy_",
+          "us": 84.3,
+          "calls": 17
+        },
+        {
+          "name": "nvjet_tst_128x256_64x4_2x1_v_bz_coopA_TNN",
+          "us": 81.5,
+          "calls": 2
+        },
+        {
+          "name": "nvjet_tst_64x128_64x8_2x1_v_bz_NTN",
+          "us": 80.4,
+          "calls": 2
+        },
+        {
+          "name": "_chunk_bwd_wy_write_only_unpack_kernel",
+          "us": 77.5,
+          "calls": 1
+        }
+      ],
+      "top_cpu": [
+        {
+          "name": "_FastExactProjectedRoutingFn",
+          "us": 984.0,
+          "calls": 1
+        },
+        {
+          "name": "_FastExactProjectedRoutingFnBackward",
+          "us": 622.9,
+          "calls": 1
+        },
+        {
+          "name": "aten::mm",
+          "us": 590.2,
+          "calls": 28
+        },
+        {
+          "name": "cudaLaunchKernel",
+          "us": 365.4,
+          "calls": 88
+        },
+        {
+          "name": "cuLaunchKernelEx",
+          "us": 347.0,
+          "calls": 55
+        },
+        {
+          "name": "aten::empty",
+          "us": 319.8,
+          "calls": 107
+        },
+        {
+          "name": "CausalConv1dFunctionBackward",
+          "us": 266.1,
+          "calls": 1
+        },
+        {
+          "name": "LayerNormGatedFunctionBackward",
+          "us": 176.0,
+          "calls": 1
+        },
+        {
+          "name": "CausalConv1dFunction",
+          "us": 172.6,
+          "calls": 1
+        },
+        {
+          "name": "_FusedStaticRoutePrepFnBackward",
+          "us": 167.8,
+          "calls": 1
+        }
+      ]
+    }
+  }
+}

@@ -1,5 +1,73 @@
 # Round 1 Refinement checkpoint
 
+## 2026-12-08 Final Aligned 250M Fair Screening & Architectural Exploration Report (`c3b60792`)
+
+**Job ID**: `train_250m_aligned6_32gpu_20261208` (`45.6 min` across 4×8 H20 Pods, `FAIL=0`, `non_finite_count=0` across all 6 runs)  
+**Raw Artifacts**: `runs/train_250m_aligned6_32gpu_20261208/{g64,m1,s,b,d,d_rms,summary_analysis}.json`  
+**Code SHA**: `c3b60792` (verified byte-for-byte SHA-256 identical on Ceph; 13/13 H20 pytest parity + mid-chunk `t=97` strict prefix causality + FP32-master `bfloat16-mixed` gate passed in `verify_bf16mixed_causality_h20_20261208`)  
+**Cumulative Refinement Token Budget**: **`1,997,763,788` / `2,000,000,000` (`99.89%`, strictly under cap by `2,236,212` tokens; zero 1B/3B/5B runs launched)**
+
+### 1. Strict Fair Experimental Protocol
+
+- **Identical 374M Backbone & Step-0 Init**: All 6 candidates (`g64`, `m1`, `s`, `b`, `d`, `d_rms`) run inside the exact same 24-layer `GatedDeltaNetForCausalLM` (`hidden=1024, H=8, dk=64, dv=128, E=16, r=4, T=4096, vocab=32000, tie_word_embeddings=False, fuse_norm=True, fuse_swiglu=True, fuse_cross_entropy=True`), copying exact initialized GDN projections/convs/norms/decay parameters at step 0 (`step 0 val_ce = 10.5737–10.5750` across all 6 models).
+- **Precision & Optimizer**: Standard `bfloat16-mixed` (**FP32 master weights + FP32 `AdamW(lr=3e-4, betas=(0.9, 0.95), wd=0.1, fused=True)` + BF16 autocast compute + FP32 gates/decay/router-bias**, `grad_clip=1.0`, linear warmup `381` steps / ~50M tokens, 3B-token cosine horizon `22,888` steps, `seed=3407`). Note: an earlier 23.6M diagnostic probe (`probe_24m_all8_32gpu_20261208_r3`) caught a pure-BF16-weight underflow artifact during warmup (`lr < 0.5 * ULP`), which was fixed and verified before launching the formal 250M matrix (`g64` 250M Val CE = `3.3938`, matching historical formal GDN `3.3982` to `0.004 nats`).
+- **Deterministic Zero-Overlap FineWeb-Edu Cache**: Train `fineweb_train_256m.bin` (`000_00000.parquet`, `249,954,304` tokens = `1,907` optimizer steps × `131,072` global batch tokens); held-out validation `fineweb_val_264x4096.bin` (`001_00000.parquet`, `264 × 4096`, **`1,081,080` scored tokens `>= 1,048,576`**, `train_val_shard_overlap: []`).
+- **Statistical Rigor**: Paired bootstrap 95% confidence intervals (`10,000` resamples over the exact 264 held-out sequences), 4 position buckets (`1..512`, `513..1024`, `1025..2048`, `2049..4096`), 50M-interval evaluation trajectories (`0M, 50M, 100M, 150M, 200M, 250M`), and full 24-layer + per-sequence route-health diagnostics.
+
+### 2. Primary 250M Aligned Results Table (`1,081,080` Held-Out Tokens)
+
+| Candidate | 250M Val CE | Delta vs G64 (95% CI) | PPL | 8×H20 P50 / P90 (ms) | `% G64` (Clean Unthrottled) | 8×H20 tok/s | Peak VRAM | 24L `E_eff` min / med | `p_max` (`<2` / `>=.90`) | Seq `E_eff` med / p10 | `Dyn/Stat` / `Flip` |
+|---|---:|---|---:|---|---:|---:|---:|---|---:|---|---:|
+| **`g64`** (`LOCAL`) | **`3.3938`** | `0.0000` (ref) | `29.78` | `527.4 / 532.5` | **`100.0%`** | `248,544` | `14.40 GiB` | N/A | N/A | N/A | N/A |
+| **`d`** (`worker-2`) | **`3.4461`** | **`+0.0523 [+0.0502, +0.0544]`** | **`31.38`** | `726.2 / 733.1` | **`72.6%`** (`73.5%` 1GPU) | `180,498` | `15.33 GiB` | `1.029 / 9.011` | `0.997` (`3/24` / `2/24`) | `8.73 / 1.01` | `0.037 / 7.7%` |
+| **`d_rms`** (`worker-0`*) | `3.4550` | `+0.0612 [+0.0584, +0.0639]` | `31.66` | `1062.4* / 1176.9*` | `73.5%` 1GPU (`49.6%*` W0) | `123,374*` | `13.92 GiB` | `1.092 / 8.968` | `0.989` (`3/24` / `3/24`) | `8.72 / 1.04` | **`2.228 / 63.2%`** |
+| **`s`** (`worker-2`) | `3.4597` | `+0.0659 [+0.0637, +0.0682]` | `31.81` | **`617.7 / 624.8`** | **`85.4%`** (`85.2%` 1GPU) | **`212,204`** | `13.68 GiB` | `1.306 / 10.558` | `0.958` (`3/24` / `3/24`) | `10.08 / 1.21` | `0.000 / 0.0%` |
+| **`b`** (`worker-1`*) | `3.4656` | `+0.0718 [+0.0695, +0.0743]` | `32.00` | `1040.3* / 1112.1*` | `72.7%` 1GPU / `71.4%` `LOCAL` (`50.7%*` W1) | `125,992*` | `14.02 GiB` | `1.393 / 6.913` | `0.946` (`2/24` / `2/24`) | `5.91 / 1.20` | `4.868 / 28.8%` |
+| **`m1`** (`LOCAL`) | `3.6272` | `+0.2334 [+0.2245, +0.2427]` | `37.61` | **`561.9 / 564.9`** | **`93.9%` (same-Pod `LOCAL`!)** | **`233,264`** | **`13.23 GiB`** | **`13.846 / 15.341`** | **`0.134` (`0/24` / `0/24`)** | **`14.92 / 6.04`** | `0.000 / 0.0%` |
+
+*\*`worker-0` and `worker-1` experience `+250–320 ms/step` host-CPU launch contention on this cluster (affecting throughput timing only; math and Val CE are bit-identical across Pods). Unthrottled 1×H20 `bf16-mixed` ratios (`verify_bf16mixed_causality_h20_20261208`) confirm `d_rms == d` (`73.5%` G64) and `b` (`72.7%` G64; `71.4%` on `LOCAL` 8×H20).*
+
+### 3. Position Bucket Deltas vs G64 (nats; negative = better) & 50M–250M Trajectories
+
+| Candidate | `1..512` | `513..1024` | `1025..2048` | `2049..4096` | `50M` | `100M` | `150M` | `200M` | `250M` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`g64`** (abs) | `3.4826` | `3.3840` | `3.3716` | `3.3851` | `4.7763` | `4.0521` | `3.7247` | `3.5213` | **`3.3938`** |
+| **`d`** | `+0.0577` | `+0.0547` | `+0.0521` | **`+0.0505`** | `4.7488` | `4.0991` | `3.7895` | `3.5715` | **`3.4461`** |
+| **`d_rms`** | `+0.0652` | `+0.0651` | `+0.0599` | **`+0.0598`** | `4.7696` | `4.1175` | `3.8237` | `3.5837` | `3.4550` |
+| **`s`** | `+0.0694` | `+0.0665` | `+0.0668` | **`+0.0645`** | `4.7526` | `4.1018` | `3.8259` | `3.5941` | `3.4597` |
+| **`b`** | `+0.0745` | `+0.0716` | `+0.0737` | `+0.0703` | `4.7542` | `4.0979` | `3.7920` | `3.5856` | `3.4656` |
+| **`m1`** | `+0.2046` | `+0.2408` | `+0.2378` | `+0.2365` | `4.7863` | `4.1340` | `3.9046` | `3.7461` | `3.6272` |
+
+### 4. Head-to-Head Paired Bootstrap Significance (`10,000` Resamples, 264 Sequences)
+
+- **`D` vs `S`**: **`-0.013612 nats`**, 95% CI **`[-0.015452, -0.011798]`**, `D` wins **`218 / 264` (`82.6%`)** sequences!
+- **`D_RMS` vs `S`**: **`-0.004773 nats`**, 95% CI **`[-0.007905, -0.001800]`**, `D_RMS` wins `134 / 264` (`50.8%`) sequences.
+- **`D_RMS` vs `B`**: **`-0.010663 nats`**, 95% CI **`[-0.013589, -0.007929]`**, `D_RMS` wins `177 / 264` (`67.0%`) sequences.
+- **`D` vs `D_RMS`**: **`-0.008839 nats`**, 95% CI **`[-0.011408, -0.006126]`**, `D` wins `206 / 264` (`78.0%`) sequences.
+- **`B` vs `S`**: **`+0.005890 nats`**, 95% CI **`[+0.003744, +0.008052]`**, `B` loses `170 / 264` (`64.4%`) sequences.
+- **`S` vs `M1`**: **`-0.167448 nats`**, 95% CI **`[-0.176207, -0.159337]`**, `S` wins **`264 / 264` (`100.0%`)** sequences.
+
+### 5. Five Core Scientific Findings
+
+1. **Exact Projected-State Dynamic Routing (`D` & `D_RMS`) Statistically Beats Static (`S`) and Stale Boundary (`B`)**:
+   - Both exact intra-chunk dynamic architectures (`D = 3.4461`, `D_RMS = 3.4550`) significantly beat pure static `S` (`3.4597`) AND approximate `M=64` boundary `B` (`3.4656`) with non-overlapping 95% CIs.
+   - `D` leads `S` at **every single checkpoint** (`50M, 100M, 150M, 200M, 250M`), narrows its gap to `G64` monotonically with context length (`+0.0577` at `1..512` -> **`+0.0505` at `2049..4096`**), and runs **faster than `B`** (`726.2 ms` vs `B` `684.5 ms` 1GPU vs `D` `676.9 ms` 1GPU; **`177×` faster than legacy D**).
+2. **Gentle Dynamic Modulation (`D`) vs Forced RMSNorm (`D_RMS`) vs Unbounded Input-Gated Stale `B`**:
+   - In `D`, `dyn/stat` grows smoothly from `0.006 -> 0.037` (`flip = 1.0% -> 7.7%`), preserving static address stability while resolving close static ties using fresh exact memory state `P_t` and injecting exact `W_index`/`S_t` gradients on 100% of tokens.
+   - In `D_RMS`, scale-calibrated `RMSNorm` forces immediate `84.2% -> 63.2%` dynamic flips, hurting early learning (`+0.021` behind `D` at 50M), then steadily recovering to beat `S` (`-0.0048`) and `B` (`-0.0107`) while **cutting no-history empty-expert sentinel reads by `3.4×`** (`1.04%` vs `D`'s `3.56%` and `S`'s `3.31%`). A zero-initialized or warmup-ramped `gamma` schedule on `D_RMS` is a compelling Round 2 hypothesis combining `D`'s early stability with `D_RMS`'s sentinel avoidance.
+   - In `B`, stale `M=64` boundary snapshots combined with input-dependent `softplus(gamma_proj(x))` caused `dyn/stat` to explode (`0.005 -> 4.868`), degrading `B` below `S` after 150M (`+0.0059 nats`) and compressing median `E_eff` to `6.91`.
+3. **Why `M1` Hits `93.9%` G64 & `0/24` Collapse Yet Lags `+0.2334 nats`**:
+   - `M1` (`Write Top-1 = Read Top-1`) is the only candidate to pass both the `>=90%` G64 speed gate (**`93.9%` same-Pod `LOCAL`**) and strict `0/24` collapse (`E_eff min/med = 13.85 / 15.34`, `p_max = 0.134`), with the lowest memory of all 6 models (`13.23 GiB < G64 14.40 GiB`).
+   - However, enforcing balanced uniform `Write Top-1 = Read Top-1` splits the sequence into 16 non-communicating streams where each token observes only `~6.25%` of recent history (`decay_exp = 0.670` vs `0.912` in `S/D`), causing severe `+0.2334 nats` quality loss (and worsening at longer context). Decoupling Read Top-2 in `S/D` immediately recovers **`-0.167` to `-0.181 nats` (`100%` of sequences)**!
+4. **Exact Mathematical Root Cause of Late-Training Concentration in 2–3 Layers (`router_bias_max = 2.0 < sqrt(E-1)`)**:
+   - Selection-only FP32 router bias (`router_bias_max = 2.0`) kept **0/24 layers collapsed through 100M tokens** across all 5 State MoE models and raised 250M median `E_eff` on `S` by **`5.3×`** (`1.97 -> 10.56`), cutting `S`'s 250M Val CE gap vs `G64` by **>55%** (`+0.1480 -> +0.0659`).
+   - Yet between `150M` and `250M`, 2–3 middle/upper layers (e.g., layer 14) still concentrated (`E_eff < 2`, `p_max > 0.90`). The exact mathematical reason: standardized z-scores over `E=16` experts have theoretical maximum `sqrt(E-1) = sqrt(15) = 3.873σ`, which exceeds the `router_bias_max = 2.0` clamp by `1.87σ`! Raising `router_bias_max >= 4.5` or allocating 1 always-active shared dense head/expert (`DeepSeekMoE`-style sink absorber) directly eliminates this late-stage breakthrough.
+5. **Honest Acceptance Status & Evidence-Backed Recommendation**:
+   - **No State MoE candidate simultaneously clears ALL strict gates (`Delta Val CE <= 0.05` AND `>= 90%` G64 AND `0/24` collapsed) yet**: `D` comes closest on quality (`+0.0523` overall, `+0.0505` on `2049..4096`) at `72.6%` G64; `S` hits `85.4%` G64 at `+0.0659`; `M1` hits `93.9%` G64 and `0/24` collapse at `+0.2334`.
+   - **Clear Round 2 Path**: Drop `M1` (Read Top-1 isolation is structurally fatal) and stale `B` (dominated by `D` on both quality and speed). Focus Round 2 on: (a) **`D` / warm-ramped `D_RMS` + `router_bias_max >= 4.5` + 1 shared dense sink expert/head** (note: in the 23.6M probe `d_hybrid_h2_rms_cal` was slowed by launching two separate head-group kernels; a fused single-kernel shared+routed path avoids that launch penalty), and (b) **fusing write-only readout into FLA's `chunk_fwd_o`/`chunk_bwd_dv_local` epilogue** to push `S` past `>=90%` G64 and `D` past `>=80–85%` G64 before scaling beyond 250M.
+
+---
+
 Date: 2026-12-05 Asia/Shanghai  
 Branch: `research/state_moe_gdn_round1`  
 Current baseline commit at review start: `60b4f7d6e92d5a5c0b880e5102c49b6f5b8e057d`

@@ -1,5 +1,20 @@
 # Round 1 Refinement model status
 
+## 2026-12-08 Final Aligned 250M Status (`c3b60792`, `bfloat16-mixed` FP32-Master, `1,081,080` Val Tokens)
+
+| Model | Math / Code | BF16 Fwd/Bwd & Causality | Production Path | 8×H20 100-Step Steady-State (`% G64`, VRAM) | 250M Val CE (`Delta vs G64`, 95% CI) | 250M 24L Route Health | Strict Verdict | Remaining Gap |
+|---|---|---|---|---|---|---|---|---|
+| **`G64`** | Official FLA GDN control | PASS (official) | PASS (`LOCAL`) | `527.4 ms` / P90 `532.5 ms`, `248,544 tok/s` (**`100.0%`**), `14.40 GiB` | **`3.3938`** (`0.0000` ref, PPL `29.78`) | N/A | **`PASS` (control)** | Reference control |
+| **`M1`** | Strict M1 `W1=R1` + fused varlen + FP32 router bias | PASS (13/13 pytest + `t=97` causality) | PASS (`LOCAL`, same Pod as G64) | **`561.9 ms`** / P90 `564.9 ms`, `233,264 tok/s` (**`93.9%`**, `13.23 GiB`) | `3.6272` (`+0.2334 [+0.2245, +0.2427]`) | **PASS**: `E_eff 13.85/15.34`, `p_max 0.134`, `0/24 <2` | **`PARTIAL`** (speed+health PASS, quality FAIL) | Read Top-1 stream isolation causes `+0.233 nats` gap |
+| **`S`** | Strict S `W1/R2` + BF16 TC owner readout/VJP + FP32 router bias | PASS (13/13 pytest + `t=97` causality) | PASS (`worker-2`, `12.5×` vs legacy) | **`617.7 ms`** / P90 `624.8 ms`, `212,204 tok/s` (**`85.4%`**, `13.68 GiB`) | `3.4597` (`+0.0659 [+0.0637, +0.0682]`) | `E_eff 1.31/10.56`, `p_max 0.958`, `3/24 <2` (`0/24` through 150M) | **`PARTIAL`** | `-4.6%` vs `90%` G64 speed; `+0.016` vs `0.05` CE; `router_bias_max=2.0 < sqrt(15)` |
+| **`B`** | Strict B boundary `M=64, r=4` + zero-copy TC window + index adjoint | PASS (13/13 pytest + `t=97` causality) | PASS (`3.4×` speed / `1.8–3×` VRAM vs legacy) | `72.7%` 1GPU / `71.4%` `LOCAL` (`1,040.3 ms` on contended `worker-1`), `14.02 GiB` | `3.4656` (`+0.0718 [+0.0695, +0.0743]`) | `E_eff 1.39/6.91`, `p_max 0.946`, `2/24 <2`, `Dyn/Stat 4.87`, `Flip 28.8%` | **`PARTIAL`** | Dominated by `D` on both Val CE (`+0.0195`) and speed |
+| **`D`** | Strict D exact projected `P_t` (`r=4, C_t=64`) + zero-copy TC window | PASS (13/13 pytest + `t=97` causality) | PASS (`worker-2`, **`177×`** vs legacy) | **`726.2 ms`** / P90 `733.1 ms`, `180,498 tok/s` (**`72.6%`**, `15.33 GiB`) | **`3.4461`** (**`+0.0523 [+0.0502, +0.0544]`**, `2049..4096: +0.0505`) | `E_eff 1.03/9.01`, `p_max 0.997`, `3/24 <2`, `Dyn/Stat 0.037`, `Flip 7.7%` | **`PARTIAL`** (best State MoE quality!) | `+0.0023` above `0.05` CE gate; `72.6%` vs `90%` G64 speed; `3/24` late concentration |
+| **`D_RMS`** | Versioned `D_RMS`: `RMSNorm_E(q_dyn @ P_t) * scale` | PASS (13/13 pytest + `t=97` causality) | PASS (`73.5%` 1GPU, zero overhead vs D) | `73.5%` 1GPU (`1,062.4 ms` on contended `worker-0`), `13.92 GiB` | `3.4550` (`+0.0612 [+0.0584, +0.0639]`, beats S & B!) | `E_eff 1.09/8.97`, `p_max 0.989`, `3/24 <2`, `Dyn/Stat 2.23`, `Flip 63.2%`, `sentinel 1.04%` | **`PARTIAL`** | Beats `S` (`-0.0048`) & cuts empty reads `3.4×`, but step-0 noisy flips trail `D` (`+0.0088`) |
+
+---
+
+## Historical Prior-State Snapshot (Pre-Convergence)
+
 The table tracks the new refinement contract. Historical Round 1 results remain available in the old run directories and are not strict current acceptance by themselves.
 
 | Model | Math/code | BF16 forward | BF16 backward | Causal/gradient gate | Production path | Route health | H20 profile | 250M aligned refinement | Status | Owner / next gate |

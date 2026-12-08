@@ -1,5 +1,20 @@
 # State MoE GDN Round 1 status
 
+## 2026-12-08 Final Convergence & 250M Aligned Screening Summary (`c3b60792`)
+
+- **Codebase & Verification**: All MBSD production BF16 Tensor Core Triton operators (`M1`, `M2`, `S`, `B`, `D`, `D_RMS`, `D_HYBRID_H2_RMS_CAL`) are implemented, zero-sync, and verified (`13/13` H20 pytest PASS in `verify_bf16mixed_causality_h20_20261208`, including mid-chunk `t=97` strict prefix causality with non-zero `router_bias` and `bfloat16-mixed` FP32-master-weight warmup updates). Zero silent reference fallbacks and zero FP64 formal paths exist.
+- **Refinement Budget Compliance**: Cumulative refinement token spend is **`1,997,763,788` / `2,000,000,000` (`99.89%`, strictly under cap)**. No 1B/3B/5B runs, larger models, or downstream evals were launched.
+- **Completed 6 × 250M Aligned Screening Matrix (`train_250m_aligned6_32gpu_20261208`)**: All 6 candidates trained for `1,907` steps (`249,954,304` tokens each, `non_finite_count=0`) on the exact 374M 24L `GatedDeltaNetForCausalLM` backbone (`bfloat16-mixed` FP32 master weights) and evaluated on the fixed zero-overlap FineWeb-Edu held-out set (`264 × 4096 = 1,081,080` scored tokens):
+  - **`G64` (control)**: Val CE **`3.3938`** (`PPL 29.78`), 8×H20 `LOCAL` P50 `527.4 ms` (`248,544 tok/s`, `100.0%`), `14.40 GiB`.
+  - **`D` (best State MoE quality)**: Val CE **`3.4461` (`+0.0523 [+0.0502, +0.0544]` vs G64; `+0.0505` on `2049..4096`)**, statistically beats `S` (`-0.0136 nats`, `218/264 = 82.6%` sequence wins), `D_RMS` (`-0.0088`), `B` (`-0.0195`), and `M1` (`-0.1811`). Runs at `726.2 ms` (`P90 733.1 ms`, **`72.6%` G64**, **`177×` faster than legacy D**), `15.33 GiB`.
+  - **`D_RMS` (scale-calibrated dynamic)**: Val CE **`3.4550` (`+0.0612`)**, beats `S` (`-0.0048 [-0.0079, -0.0018]`) and `B` (`-0.0107`) with genuine dynamic routing (`Dyn/Stat = 2.23`, `Flip = 63.2%`) and `3.4×` fewer empty-expert sentinel reads (`1.04%` vs `3.56%`), at identical speed to `D` (`73.5%` 1GPU).
+  - **`S` (fastest competitive State MoE)**: Val CE **`3.4597` (`+0.0659`)** (cutting legacy `S`'s `+0.1480` gap by `>55%`), 8×H20 `worker-2` P50 **`617.7 ms` (`P90 624.8 ms`, `85.4%` G64, `12.5×` faster than legacy S)**, `13.68 GiB`, `E_eff med = 10.56` (`5.3×` higher than legacy).
+  - **`B` (boundary dynamic)**: Val CE **`3.4656` (`+0.0718`)**, loses to both `S` (`+0.0059`) and `D` (`+0.0195`) due to stale `M=64` boundary state and exploding `softplus(gamma_proj)` (`Dyn/Stat = 4.87`); `72.7%` 1GPU / `71.4%` `LOCAL` 8×H20 (`3.4×` faster than legacy).
+  - **`M1` (passes `>=90%` G64 speed & `0/24` collapse)**: Same-Pod `LOCAL` 8×H20 P50 **`561.9 ms` (`P90 564.9 ms`, `93.9%` G64, `13.23 GiB`)**, `E_eff min/med = 13.85/15.34` (`0/24` collapsed), but lags **`+0.2334 nats` (`3.6272`)** because uniform `Write Top-1 = Read Top-1` isolates each token to `~6.25%` of history.
+- **Honest Terminal Verdict**: Kernel convergence succeeded dramatically (`M1 93.9%`, `S 85.4% [12.5×]`, `D 72.6% [177×]`, `B 72.7% [3.4×]`) and proved exact dynamic projected-state routing (`D` & `D_RMS`) outperforms static `S` and stale `B` on 4K FineWeb-Edu. No candidate yet simultaneously passes all three strict gates (`<=0.05` CE AND `>=90%` G64 AND `0/24` collapsed); clear Round 2 targets are `router_bias_max >= 4.5` (above `sqrt(E-1)=3.873σ`) + 1 shared dense sink expert + warmup-ramped `D_RMS` + epilogue-fused readout.
+
+---
+
 ## Current state
 
 - Phase: Round 1 Refinement, active

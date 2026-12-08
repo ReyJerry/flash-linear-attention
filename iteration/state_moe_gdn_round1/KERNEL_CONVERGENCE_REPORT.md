@@ -1,5 +1,51 @@
 # Kernel Convergence Report
 
+## 2026-12-08 BF16 Tensor Core MBSD Convergence Milestone (`24bb4fe6` / `c3b60792`)
+
+All four State MoE families (**M1/M2**, **S**, **B**, **D**, plus versioned variants **`d_rms`** and **`d_hybrid_h2_rms_cal`**) have been converged onto a unified, zero-sync, BF16 Tensor Core Triton production stack inside the exact 24-layer ~374M `GatedDeltaNetForCausalLM` backbone (`hidden=1024, H=8, dk=64, dv=128, E=16, r=4, T=4096`, `fuse_norm=True`, `fuse_swiglu=True`, `fuse_cross_entropy=True`, `bfloat16-mixed` with FP32 master weights, FP32 gates/decay/router-bias, and FP32 AdamW). Zero silent reference fallbacks and zero FP64 formal paths remain.
+
+### Legacy vs Converged Full-Model 374M (24L, `T=4096`, 4 microbatches + AdamW) Performance Summary
+
+| Candidate | Legacy 8×H20 P50 (`% G64`, VRAM) | Converged 1×H20 Pure-BF16 (`24bb4fe6`) | Converged 1×H20 `bf16-mixed` FP32-Master (`c3b60792`) | Converged 8×H20 100-Step Steady-State (`bf16-mixed`, `c3b60792`) | Speedup vs Legacy | Pytest Parity & Causality |
+|---|---|---|---|---|---|---|
+| **`G64` (control)** | `506.5 ms` (`100%`, `8.06 GiB`) | `446.7 ms` (`100.0%`, `6.49 GiB`) | `497.4 ms` (`100.0%`, `11.67 GiB`) | **`527.4 ms` P50 / `532.5 ms` P90 (`248,544 tok/s`, `100.0%`, `14.40 GiB`, `LOCAL`)** | `1.00×` (ref) | Official FLA control |
+| **`M1` (W1=R1)** | `754.0 ms` (`67.2%` w/ bias) | **`476.4 ms` (`93.8%` P50 / `97.3%` min, `6.49 GiB`)** | **`530.2 ms` (`93.8%`, `11.88 GiB`)** | **`561.9 ms` P50 / `564.9 ms` P90 (`233,264 tok/s`, `93.9%` same-Pod `LOCAL`, `13.23 GiB`)** | **`1.34×` (passes `>=90%` G64!)** | **PASS** (13/13) |
+| **`M2` (coupled W1/R2)** | `789.8 ms` (`64.1%`, `10.39 GiB`) | `517.6 ms` (`86.3%`, `7.13 GiB`) | `588.5 ms` (`84.5%`, `12.45 GiB`) | `761.1 ms` (pure-BF16 probe on contended `worker-1`) | **`1.34–1.53×`** | **PASS** (13/13) |
+| **`S` (independent static)** | `7,730 ms` (`6.5%`, `8.01 GiB`, P90 `13.44s`) | **`524.2 ms` (`85.2%` P50 / `87.8%` min, `7.17 GiB`)** | **`583.6 ms` (`85.2%`, `12.34 GiB`)** | **`617.7 ms` P50 / `624.8 ms` P90 (`212,204 tok/s`, `85.4%` fast-Pod `worker-2`, `13.68 GiB`)** | **`12.5×` (`13.8×` pure BF16)** | **PASS** (13/13) |
+| **`B` (boundary dynamic)** | `2,327 ms` (`21.8%`, `25.07 GiB`) | `619.5 ms` (`72.1%`, `7.29 GiB`) | `684.5 ms` (`72.7%`, `12.63 GiB`) | `684.3 ms` (`71.4%`, `LOCAL` pure-BF16 probe) / `1,040.3 ms` (contended `worker-1`, `14.02 GiB`) | **`3.4×` speed / `1.8–3.0×` VRAM** | **PASS** (13/13) |
+| **`D` (exact projected)** | `128,557 ms` (`0.39%`, `8.73 GiB`) | **`619.6 ms` (`72.1%`, `7.37 GiB`)** | **`676.9 ms` (`73.5%`, `12.56 GiB`)** | **`726.2 ms` P50 / `733.1 ms` P90 (`180,498 tok/s`, `72.6%` fast-Pod `worker-2`, `15.33 GiB`)** | **`177×` (`207×` pure BF16)** | **PASS** (13/13) |
+| **`D_RMS` (scale-calibrated D)** | N/A (new variant) | `622.4 ms` (`71.8%`, `7.38 GiB`) | **`676.9 ms` (`73.5%`, `12.56 GiB`)** | Same compute graph as `D` (`73.5%` 1GPU); `1,062.4 ms` on contended `worker-0` (`13.92 GiB`) | **`>177×` vs legacy D** | **PASS** (13/13) |
+
+*Note on cluster host contention*: Cross-node diagnostics revealed that `worker-0` and `worker-1` suffer `+250–320 ms/step` host-CPU launch contention compared to `launcher` (`LOCAL`) and `worker-2`. All clean 8×H20 efficiency ratios are measured on unthrottled Pods (`LOCAL` and `worker-2`) and cross-checked against isolated 1×H20 optimizer-step timings.
+
+### Architectural & Triton Kernel Innovations Delivered
+
+1. **Zero-Sync Shared Sparse Write-Only Core (`fla/ops/state_moe/sparse_readout_tc.py`)**:
+   - Eliminated all GPU->CPU syncs (`prepare_chunk_offsets` / `prepare_chunk_indices` / `cumsum` / `F.pad`) via single-block Triton prefix kernels (`_stream_prefix_kernel`, `_owner_task_prefix_kernel`), zero-sort rank tables, direct binary-search `_sorted_keys_to_offsets_kernel`, and dummy-stream zero-sync `chunk_indices`.
+   - Strided `v` gather inside `_fused_gather_kvgb_kernel` eliminates `v.contiguous()` copies from `torch.split(qkv)`.
+   - BF16 Tensor Core owner-major readout forward (`_tc_owner_readout_fwd_kernel`) and analytic GEMM VJP (`_tc_owner_readout_vjp_kernel`) with both **Split-Owner Route A** (fast default) and **Deterministic PHBA Tape Route B** (`deterministic_tape=True`).
+   - Empirically swept `rows_per_task_fwd = rows_per_task_bwd = 256` (`qt=64, bv=128`), cutting `_tc_owner_readout_vjp_kernel` from `0.665 ms` (`rpt=64`) -> `0.379 ms` (`rpt=256`, **`-9.2 ms/step`** across 96 calls) because `>95%` of chunks hit `split_count == 1` with zero `atomic_add` and single HBM state pass, while reusing the identical owner task table across forward and backward.
+2. **Single-Autograd-Node Fused M1 (`fla/ops/state_moe/mom_m1.py`)**:
+   - `_FastM1ChunkFn` fuses strided Q/K/V packing with Q/K L2Norm forward/backward (`_m1_pack_qkvgb_l2norm_fwd_kernel`, `_m1_unpack_dqkvgb_l2norm_bwd_kernel`), uses FLA's `use_gate_in_kernel=True`, and passes precomputed `chunk_offsets_h` directly into `chunk_gated_delta_rule_fwd` / `fwd_h` / `bwd_dhu` (eliminating all 68 D2H syncs per step). Achieves **`93.8%` G64** end-to-end (`530.2 ms` vs `497.4 ms`, exceeding the `>=90%` G64 target!).
+3. **Zero-Copy Tensor Core Windowed Projected-State Routing for B & D (`fla/ops/state_moe/boundary_tc.py`, `exact_tc.py`)**:
+   - Replaced `_window_gemm_proj_state` / `_bwd` (`5,388` `aten::copy_`s and `~200 MB` transient HBM) with direct zero-copy Tensor Core Triton kernels `_window_proj_dyn_fwd_kernel` and `_window_proj_dyn_bwd_kernel`.
+   - Replaced all `torch.einsum` contractions with 8×-smaller `F.linear` / `torch.matmul` without `q.float()` copies, making exact D (`676.9 ms`) **faster than approximate B (`684.5 ms`)** and **>190–207× faster than legacy D (`128.6 s`)**!
+   - Implemented scale-calibrated **`rms_norm_dynamic=True`** (`dynamic_eff = (dynamic_raw * rsqrt(mean(dynamic_raw^2, dim=-1) + 1e-6)) * scale`) inside `fused_dyn_score_top2_fwd`/`bwd`, raising dynamic-to-static score ratio from `0.013` (`flip = 1.3%`, ~99% static) to `1.77` (`flip = 84.5%`) at **zero latency overhead** (`676.9 ms == 676.9 ms`).
+4. **Fused Router/Gate/Norm Megakernels (`fla/ops/state_moe/fused_router_gate.py`)**:
+   - `fused_static_route_prep`: single autograd node fusing Q/K L2Norm, cross-head mean, row-normalized address GEMM, per-token strictly causal selection-only FP32 router bias, unbiased `write_gate`, GDN decay/beta, and Top-2 static readout.
+   - `fused_router_decay_beta`, `fused_top2_read_weight`, `fused_qk_l2norm_and_mean`, `fused_row_l2norm`, and `fused_dyn_score_top2_fwd`/`bwd`.
+   - **CUDA Graph capture (`make_graphed_callables`) evaluated and rejected**: even official `G64` fails capture (`cudaErrorStreamCaptureInvalidated` from FLA's Triton kernels/autograd), so pure eager megakernel fusion preserves 100% fairness to `G64`.
+5. **Verification & Causality Gate (`tests/ops/test_state_moe_tc_suite.py`)**:
+   - **13/13 pytest PASS** on H20 (`verify_bf16mixed_causality_h20_20261208`, SHA `c3b60792`): covers Split-Owner & PHBA Tape vs FP32 recurrence oracle + `E=1` GDN identity, B/D `gamma=0 == S` exact reduction, `C_t` chunk-invariance, selection-only FP32 router bias zero-leak, megakernel fwd+bwd parity, **mid-chunk `t=97` strict prefix causality with non-zero `router_bias`**, and **FP32-master-weight + BF16-autocast warmup-LR updates** across all 7 State MoE variants (`m1`, `m2`, `s`, `b`, `d`, `d_rms`, `d_hybrid_h2_rms_cal`).
+
+### Remaining Efficiency Gap Analysis (Honest Engineering Accounting)
+
+- **`M1` (`93.9%` G64 on same-Pod 8×H20 DDP)**: Exceeds the `>=90%` G64 target (`561.9 ms` vs `527.4 ms`, `P90 = 564.9 ms`, `13.23 GiB < G64 14.40 GiB`); the remaining `34.5 ms` (`6.1%`) is the irreducible cost of routing projection + stable radix scatter/pack/unpack of `T=4096` tokens across `E=16` varlen expert streams.
+- **`S` (`85.4%` G64 on 8×H20 DDP)**: Within `4.6%` of the `90%` threshold (`617.7 ms` vs `527.4 ms`, rock-steady `P90 = 624.8 ms`, `13.68 GiB < G64 14.40 GiB`). Remaining `90 ms` overhead splits into write-only WY/UT + sparse Top-2 owner-major readout/VJP (`~55 ms` across 96 layer microbatch calls) plus radix sort & metadata kernels (`~35 ms`). Reaching `>=90%` G64 on `S` requires fusing the intra-chunk readout directly into FLA's `chunk_fwd_o` / `chunk_bwd_dv_local` epilogue or adopting a persistent CUTLASS/Triton warp-specialized kernel.
+- **`B` / `D` / `D_RMS` (`72.6–73.5%` G64)**: `D` runs at `726.2 ms` (`P90 = 733.1 ms`, `72.6%` G64 on 8×H20 DDP — `177×` faster than legacy `128.6 s`), adding `~108 ms/step` over `S` for maintaining and querying the `r=4` exact chunkwise projected-state recurrence (`P_t = S_t W_index`) and its exact backward adjoints (chunkwise `P_t` scan, zero-copy `_window_proj_dyn_fwd`/`bwd`, and `W_index`/`q_dyn` VJPs).
+
+---
+
 ## Shared S core milestone
 
 The shared fixed-route ABI now has `SequencePlan`, `WritePlan`, `ReadPlan`, and

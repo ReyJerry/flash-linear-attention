@@ -40,9 +40,11 @@ from fla.ops.gated_delta_rule import chunk_gated_delta_rule
 from fla.ops.state_moe.boundary_tc import fast_boundary_state_moe
 from fla.ops.state_moe.exact_tc import fast_exact_projected_state_routing
 from fla.ops.state_moe.fused_router_gate import (
+    fused_concat_heads,
     fused_qk_l2norm_and_mean,
     fused_router_decay_beta,
     fused_row_l2norm,
+    fused_split_qkvab_heads,
     fused_static_route_prep,
     fused_top2_read_weight,
 )
@@ -269,10 +271,11 @@ class UnifiedStateMoELayer(nn.Module):
             raise NotImplementedError("UnifiedStateMoELayer supports full-sequence training/eval only.")
 
         if self.use_short_conv:
-            qkv = torch.cat(
-                (self.q_proj(hidden_states), self.k_proj(hidden_states), self.v_proj(hidden_states)),
-                dim=-1,
+            qkv_proj_w = torch.cat(
+                (self.q_proj.weight, self.k_proj.weight, self.v_proj.weight),
+                dim=0,
             )
+            qkv = F.linear(hidden_states, qkv_proj_w)
             qkv_weight = torch.cat(
                 (
                     self.q_conv1d.weight.squeeze(1),
@@ -288,45 +291,66 @@ class UnifiedStateMoELayer(nn.Module):
                 activation=self.q_conv1d.activation,
                 backend=self.q_conv1d.backend,
             )
-            q, k, v = torch.split(qkv, [self.key_dim, self.key_dim, self.value_dim], dim=-1)
         else:
+            qkv = None
             q = F.silu(self.q_proj(hidden_states))
             k = F.silu(self.k_proj(hidden_states))
             v = F.silu(self.v_proj(hidden_states))
 
         batch, length, _ = hidden_states.shape
-        q = q.reshape(batch, length, self.num_heads, self.head_dim)
-        k = k.reshape(batch, length, self.num_heads, self.head_dim)
-        v = v.reshape(batch, length, self.num_heads, self.head_v_dim)
-
         a_raw = self.a_proj(hidden_states)
         b_raw = self.b_proj(hidden_states)
 
         # Optional Hybrid Shared+Routed head split (default num_shared_heads=0 for strict M/S/B/D)
         if self.num_shared_heads > 0:
             hs = self.num_shared_heads
+            use_fused_split = qkv is not None and hidden_states.is_cuda
+            if use_fused_split:
+                q_s, k_s, v_s, a_s, b_s, q_r, k_r, v_r, a_r, b_r = fused_split_qkvab_heads(
+                    qkv,
+                    a_raw,
+                    b_raw,
+                    num_shared_heads=hs,
+                    num_heads=self.num_heads,
+                    head_dim=self.head_dim,
+                    head_v_dim=self.head_v_dim,
+                    norm_shared_qk_beta=True,
+                )
+            else:
+                if qkv is not None:
+                    q, k, v = torch.split(qkv, [self.key_dim, self.key_dim, self.value_dim], dim=-1)
+                q = q.reshape(batch, length, self.num_heads, self.head_dim)
+                k = k.reshape(batch, length, self.num_heads, self.head_dim)
+                v = v.reshape(batch, length, self.num_heads, self.head_v_dim)
+                q_s, k_s, v_s = q[:, :, :hs], k[:, :, :hs], v[:, :, :hs]
+                a_s, b_s = a_raw[:, :, :hs], b_raw[:, :, :hs]
+                q_r = q[:, :, hs:].contiguous()
+                k_r = k[:, :, hs:].contiguous()
+                v_r = v[:, :, hs:].contiguous()
+                a_r = a_raw[:, :, hs:].contiguous()
+                b_r = b_raw[:, :, hs:].contiguous()
             o_shared, _ = chunk_gated_delta_rule(
-                q=q[:, :, :hs],
-                k=k[:, :, :hs],
-                v=v[:, :, :hs],
-                g=a_raw[:, :, :hs],
-                beta=b_raw[:, :, :hs],
-                use_qk_l2norm_in_kernel=True,
+                q=q_s,
+                k=k_s,
+                v=v_s,
+                g=a_s,
+                beta=b_s,
+                use_qk_l2norm_in_kernel=not use_fused_split,
                 use_gate_in_kernel=True,
                 A_log=self.A_log[:hs],
                 dt_bias=self.dt_bias[:hs],
-                use_beta_sigmoid_in_kernel=True,
+                use_beta_sigmoid_in_kernel=not use_fused_split,
                 state_v_first=True,
                 chunk_size=self.chunk_size,
             )
-            q_r = q[:, :, hs:].contiguous()
-            k_r = k[:, :, hs:].contiguous()
-            v_r = v[:, :, hs:].contiguous()
-            a_r = a_raw[:, :, hs:].contiguous()
-            b_r = b_raw[:, :, hs:].contiguous()
             A_r = self.A_log[hs:]
             dt_r = self.dt_bias[hs:]
         else:
+            if qkv is not None:
+                q, k, v = torch.split(qkv, [self.key_dim, self.key_dim, self.value_dim], dim=-1)
+            q = q.reshape(batch, length, self.num_heads, self.head_dim)
+            k = k.reshape(batch, length, self.num_heads, self.head_dim)
+            v = v.reshape(batch, length, self.num_heads, self.head_v_dim)
             o_shared = None
             q_r, k_r, v_r, a_r, b_r, A_r, dt_r = q, k, v, a_raw, b_raw, self.A_log, self.dt_bias
 
@@ -572,7 +596,10 @@ class UnifiedStateMoELayer(nn.Module):
         if self._capture_diagnostics and diag_meta is not None:
             self.last_diagnostics = diag_meta
 
-        output = torch.cat((o_shared, o_routed), dim=2) if o_shared is not None else o_routed
+        if o_shared is not None:
+            output = fused_concat_heads(o_shared, o_routed) if hidden_states.is_cuda else torch.cat((o_shared, o_routed), dim=2)
+        else:
+            output = o_routed
         if self.use_gate:
             g_out = self.g_proj(hidden_states).reshape(batch, length, self.num_heads, self.head_v_dim)
             output = self.o_norm(output, g_out)

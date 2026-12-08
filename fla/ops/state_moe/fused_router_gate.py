@@ -750,51 +750,59 @@ def _fused_dyn_score_top2_fwd_kernel(
     out_read_idx_ptr,
     out_read_weight_ptr,
     scale,
+    total_tokens,
     H: tl.constexpr,
     E: tl.constexpr,
     BH: tl.constexpr,
     BE: tl.constexpr,
+    BLOCK_T: tl.constexpr,
     RMS_NORM: tl.constexpr,
     GAMMA_IS_3D: tl.constexpr,
     COMPUTE_TOP2: tl.constexpr,
 ):
     """Fused (base_mean, dynamic_raw, gamma, optional RMSNorm) -> (dyn_mean, scores, read_idx, read_weight)."""
-    pid = tl.program_id(0).to(tl.int64)
+    t_start = tl.program_id(0).to(tl.int64) * BLOCK_T
     h_off = tl.arange(0, BH)
     e_off = tl.arange(0, BE)
     valid_h = h_off < H
     valid_e = e_off < E
     he_mask = valid_h[:, None] & valid_e[None, :]
 
-    bm = tl.load(base_mean_ptr + pid * E + e_off, mask=valid_e, other=0.0).to(tl.float32)
-    dyn = tl.load(dyn_raw_ptr + pid * H * E + h_off[:, None] * E + e_off[None, :], mask=he_mask, other=0.0).to(tl.float32)
-    if GAMMA_IS_3D:
-        gm = tl.load(gamma_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
-    else:
-        gm = tl.load(gamma_ptr + h_off, mask=valid_h, other=0.0).to(tl.float32)
+    if not GAMMA_IS_3D:
+        gm_const = tl.load(gamma_ptr + h_off, mask=valid_h, other=0.0).to(tl.float32)
 
-    if RMS_NORM:
-        inv_rms = tl.rsqrt(tl.sum(tl.where(he_mask, dyn * dyn, 0.0), axis=1) / E + 1e-6)
-        tl.store(out_inv_rms_ptr + pid * H + h_off, inv_rms, mask=valid_h)
-        dyn_eff = dyn * inv_rms[:, None] * scale
-    else:
-        dyn_eff = dyn
+    for t_step in range(BLOCK_T):
+        pid = t_start + t_step
+        if pid < total_tokens:
+            bm = tl.load(base_mean_ptr + pid * E + e_off, mask=valid_e, other=0.0).to(tl.float32)
+            dyn = tl.load(dyn_raw_ptr + pid * H * E + h_off[:, None] * E + e_off[None, :], mask=he_mask, other=0.0).to(tl.float32)
+            if GAMMA_IS_3D:
+                gm = tl.load(gamma_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
+            else:
+                gm = gm_const
 
-    dyn_mean = tl.sum(tl.where(he_mask, gm[:, None] * dyn_eff, 0.0), axis=0) / H
-    scores = bm + dyn_mean
-    tl.store(out_dyn_mean_ptr + pid * E + e_off, dyn_mean, mask=valid_e)
-    tl.store(out_scores_ptr + pid * E + e_off, scores, mask=valid_e)
+            if RMS_NORM:
+                inv_rms = tl.rsqrt(tl.sum(tl.where(he_mask, dyn * dyn, 0.0), axis=1) / E + 1e-6)
+                tl.store(out_inv_rms_ptr + pid * H + h_off, inv_rms, mask=valid_h)
+                dyn_eff = dyn * inv_rms[:, None] * scale
+            else:
+                dyn_eff = dyn
 
-    if COMPUTE_TOP2:
-        r0 = tl.argmax(tl.where(valid_e, scores, -1e30), axis=0).to(tl.int32)
-        r1 = tl.argmax(tl.where(valid_e & (e_off != r0), scores, -1e30), axis=0).to(tl.int32)
-        v0 = tl.sum(tl.where(valid_e & (e_off == r0), scores, 0.0), axis=0)
-        v1 = tl.sum(tl.where(valid_e & (e_off == r1), scores, 0.0), axis=0)
-        w0 = tl.sigmoid(v0 - v1)
-        tl.store(out_read_idx_ptr + pid * 2, r0)
-        tl.store(out_read_idx_ptr + pid * 2 + 1, r1)
-        tl.store(out_read_weight_ptr + pid * 2, w0)
-        tl.store(out_read_weight_ptr + pid * 2 + 1, 1.0 - w0)
+            dyn_mean = tl.sum(tl.where(he_mask, gm[:, None] * dyn_eff, 0.0), axis=0) / H
+            scores = bm + dyn_mean
+            tl.store(out_dyn_mean_ptr + pid * E + e_off, dyn_mean, mask=valid_e)
+            tl.store(out_scores_ptr + pid * E + e_off, scores, mask=valid_e)
+
+            if COMPUTE_TOP2:
+                r0 = tl.argmax(tl.where(valid_e, scores, -1e30), axis=0).to(tl.int32)
+                r1 = tl.argmax(tl.where(valid_e & (e_off != r0), scores, -1e30), axis=0).to(tl.int32)
+                v0 = tl.sum(tl.where(valid_e & (e_off == r0), scores, 0.0), axis=0)
+                v1 = tl.sum(tl.where(valid_e & (e_off == r1), scores, 0.0), axis=0)
+                w0 = tl.sigmoid(v0 - v1)
+                tl.store(out_read_idx_ptr + pid * 2, r0)
+                tl.store(out_read_idx_ptr + pid * 2 + 1, r1)
+                tl.store(out_read_weight_ptr + pid * 2, w0)
+                tl.store(out_read_weight_ptr + pid * 2 + 1, 1.0 - w0)
 
 
 @triton.jit
@@ -812,10 +820,12 @@ def _fused_dyn_score_top2_bwd_kernel(
     d_dyn_raw_ptr,
     d_gamma_ptr,
     scale,
+    total_tokens,
     H: tl.constexpr,
     E: tl.constexpr,
     BH: tl.constexpr,
     BE: tl.constexpr,
+    BLOCK_T: tl.constexpr,
     RMS_NORM: tl.constexpr,
     GAMMA_IS_3D: tl.constexpr,
     HAS_DRW: tl.constexpr,
@@ -824,68 +834,308 @@ def _fused_dyn_score_top2_bwd_kernel(
     HAS_DDYN_MEAN: tl.constexpr,
 ):
     """Fused backward for _fused_dyn_score_top2_fwd_kernel -> (d_base_mean, d_dyn_raw, d_gamma)."""
-    pid = tl.program_id(0).to(tl.int64)
+    t_start = tl.program_id(0).to(tl.int64) * BLOCK_T
     h_off = tl.arange(0, BH)
     e_off = tl.arange(0, BE)
     valid_h = h_off < H
     valid_e = e_off < E
     he_mask = valid_h[:, None] & valid_e[None, :]
 
-    if HAS_DRW:
-        r0 = tl.load(read_idx_ptr + pid * 2).to(tl.int32)
-        r1 = tl.load(read_idx_ptr + pid * 2 + 1).to(tl.int32)
-        w0 = tl.load(read_weight_ptr + pid * 2).to(tl.float32)
-        w1 = tl.load(read_weight_ptr + pid * 2 + 1).to(tl.float32)
-        dw0 = tl.load(d_rw_ptr + pid * 2).to(tl.float32)
-        dw1 = tl.load(d_rw_ptr + pid * 2 + 1).to(tl.float32)
-        dot = w0 * dw0 + w1 * dw1
-        dl0 = w0 * (dw0 - dot)
-        dl1 = w1 * (dw1 - dot)
-        d_shared = tl.where(e_off == r0, dl0, 0.0) + tl.where(e_off == r1, dl1, 0.0)
+    if not GAMMA_IS_3D:
+        gm_const = tl.load(gamma_ptr + h_off, mask=valid_h, other=0.0).to(tl.float32)
+        d_gm_acc = tl.zeros((BH,), dtype=tl.float32)
+
+    for t_step in range(BLOCK_T):
+        pid = t_start + t_step
+        if pid < total_tokens:
+            if HAS_DRW:
+                r0 = tl.load(read_idx_ptr + pid * 2).to(tl.int32)
+                r1 = tl.load(read_idx_ptr + pid * 2 + 1).to(tl.int32)
+                w0 = tl.load(read_weight_ptr + pid * 2).to(tl.float32)
+                w1 = tl.load(read_weight_ptr + pid * 2 + 1).to(tl.float32)
+                dw0 = tl.load(d_rw_ptr + pid * 2).to(tl.float32)
+                dw1 = tl.load(d_rw_ptr + pid * 2 + 1).to(tl.float32)
+                dot = w0 * dw0 + w1 * dw1
+                dl0 = w0 * (dw0 - dot)
+                dl1 = w1 * (dw1 - dot)
+                d_shared = tl.where(e_off == r0, dl0, 0.0) + tl.where(e_off == r1, dl1, 0.0)
+            else:
+                d_shared = tl.zeros((BE,), dtype=tl.float32)
+
+            if HAS_DSCORES:
+                d_shared = d_shared + tl.load(d_scores_ext_ptr + pid * E + e_off, mask=valid_e, other=0.0).to(tl.float32)
+
+            d_bm = d_shared
+            if HAS_DSTATIC:
+                d_bm = d_bm + tl.load(d_static_ext_ptr + pid * E + e_off, mask=valid_e, other=0.0).to(tl.float32)
+            tl.store(d_base_mean_ptr + pid * E + e_off, d_bm, mask=valid_e)
+
+            d_dm = d_shared
+            if HAS_DDYN_MEAN:
+                d_dm = d_dm + tl.load(d_dyn_mean_ext_ptr + pid * E + e_off, mask=valid_e, other=0.0).to(tl.float32)
+            d_dm_h = d_dm / H
+
+            dyn = tl.load(dyn_raw_ptr + pid * H * E + h_off[:, None] * E + e_off[None, :], mask=he_mask, other=0.0).to(tl.float32)
+            if GAMMA_IS_3D:
+                gm = tl.load(gamma_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
+            else:
+                gm = gm_const
+
+            if RMS_NORM:
+                inv_rms = tl.load(inv_rms_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
+                u_norm = dyn * inv_rms[:, None]
+                dyn_eff = u_norm * scale
+            else:
+                u_norm = dyn
+                dyn_eff = dyn
+
+            d_gm = tl.sum(tl.where(he_mask, d_dm_h[None, :] * dyn_eff, 0.0), axis=1)
+            if GAMMA_IS_3D:
+                tl.store(d_gamma_ptr + pid * H + h_off, d_gm, mask=valid_h)
+            else:
+                d_gm_acc += d_gm
+
+            d_dyn_eff = d_dm_h[None, :] * gm[:, None]
+            if RMS_NORM:
+                d_u = d_dyn_eff * scale
+                c_rms = tl.sum(tl.where(he_mask, d_u * u_norm, 0.0), axis=1) / E
+                d_dyn = inv_rms[:, None] * (d_u - u_norm * c_rms[:, None])
+            else:
+                d_dyn = d_dyn_eff
+            tl.store(d_dyn_raw_ptr + pid * H * E + h_off[:, None] * E + e_off[None, :], d_dyn, mask=he_mask)
+
+    if not GAMMA_IS_3D:
+        tl.atomic_add(d_gamma_ptr + h_off, d_gm_acc, mask=valid_h)
+
+
+@triton.jit
+def _fused_split_qkvab_heads_fwd_kernel(
+    qkv_ptr,
+    a_ptr,
+    b_ptr,
+    qs_ptr,
+    ks_ptr,
+    vs_ptr,
+    as_ptr,
+    bs_ptr,
+    qs_rstd_ptr,
+    ks_rstd_ptr,
+    qr_ptr,
+    kr_ptr,
+    vr_ptr,
+    ar_ptr,
+    br_ptr,
+    total_tokens,
+    H: tl.constexpr,
+    HS: tl.constexpr,
+    HR: tl.constexpr,
+    K: tl.constexpr,
+    V: tl.constexpr,
+    BK: tl.constexpr,
+    BV: tl.constexpr,
+    BLOCK_T: tl.constexpr,
+    NORM_SHARED_QK_BETA: tl.constexpr,
+):
+    """Split packed QKV + (a, b) into contiguous shared [HS] (with optional L2Norm+sigmoid) and routed [HR] heads."""
+    pid_t = tl.program_id(0).to(tl.int64)
+    h = tl.program_id(1).to(tl.int64)
+    t_off = pid_t * BLOCK_T + tl.arange(0, BLOCK_T)
+    valid_t = t_off < total_tokens
+    k_off = tl.arange(0, BK)
+    v_off = tl.arange(0, BV)
+    valid_k = k_off < K
+    valid_v = v_off < V
+
+    key_dim = H * K
+    d_qkv = 2 * key_dim + H * V
+    q_in = tl.load(
+        qkv_ptr + t_off[:, None] * d_qkv + h * K + k_off[None, :],
+        mask=valid_t[:, None] & valid_k[None, :],
+        other=0.0,
+    )
+    k_in = tl.load(
+        qkv_ptr + t_off[:, None] * d_qkv + key_dim + h * K + k_off[None, :],
+        mask=valid_t[:, None] & valid_k[None, :],
+        other=0.0,
+    )
+    v_in = tl.load(
+        qkv_ptr + t_off[:, None] * d_qkv + 2 * key_dim + h * V + v_off[None, :],
+        mask=valid_t[:, None] & valid_v[None, :],
+        other=0.0,
+    )
+    a_in = tl.load(a_ptr + t_off * H + h, mask=valid_t, other=0.0)
+    b_in = tl.load(b_ptr + t_off * H + h, mask=valid_t, other=0.0)
+
+    if h < HS:
+        if NORM_SHARED_QK_BETA:
+            qf = q_in.to(tl.float32)
+            kf = k_in.to(tl.float32)
+            qr = tl.rsqrt(tl.sum(tl.where(valid_k[None, :], qf * qf, 0.0), axis=1) + 1e-6)
+            kr = tl.rsqrt(tl.sum(tl.where(valid_k[None, :], kf * kf, 0.0), axis=1) + 1e-6)
+            tl.store(qs_rstd_ptr + t_off * HS + h, qr, mask=valid_t)
+            tl.store(ks_rstd_ptr + t_off * HS + h, kr, mask=valid_t)
+            q_out = (qf * qr[:, None]).to(qs_ptr.dtype.element_ty)
+            k_out = (kf * kr[:, None]).to(ks_ptr.dtype.element_ty)
+            b_out = tl.sigmoid(b_in.to(tl.float32)).to(bs_ptr.dtype.element_ty)
+        else:
+            q_out = q_in
+            k_out = k_in
+            b_out = b_in
+        tl.store(qs_ptr + (t_off[:, None] * HS + h) * K + k_off[None, :], q_out, mask=valid_t[:, None] & valid_k[None, :])
+        tl.store(ks_ptr + (t_off[:, None] * HS + h) * K + k_off[None, :], k_out, mask=valid_t[:, None] & valid_k[None, :])
+        tl.store(vs_ptr + (t_off[:, None] * HS + h) * V + v_off[None, :], v_in, mask=valid_t[:, None] & valid_v[None, :])
+        tl.store(as_ptr + t_off * HS + h, a_in, mask=valid_t)
+        tl.store(bs_ptr + t_off * HS + h, b_out, mask=valid_t)
     else:
-        d_shared = tl.zeros((BE,), dtype=tl.float32)
+        hr = h - HS
+        tl.store(qr_ptr + (t_off[:, None] * HR + hr) * K + k_off[None, :], q_in, mask=valid_t[:, None] & valid_k[None, :])
+        tl.store(kr_ptr + (t_off[:, None] * HR + hr) * K + k_off[None, :], k_in, mask=valid_t[:, None] & valid_k[None, :])
+        tl.store(vr_ptr + (t_off[:, None] * HR + hr) * V + v_off[None, :], v_in, mask=valid_t[:, None] & valid_v[None, :])
+        tl.store(ar_ptr + t_off * HR + hr, a_in, mask=valid_t)
+        tl.store(br_ptr + t_off * HR + hr, b_in, mask=valid_t)
 
-    if HAS_DSCORES:
-        d_shared = d_shared + tl.load(d_scores_ext_ptr + pid * E + e_off, mask=valid_e, other=0.0).to(tl.float32)
 
-    d_bm = d_shared
-    if HAS_DSTATIC:
-        d_bm = d_bm + tl.load(d_static_ext_ptr + pid * E + e_off, mask=valid_e, other=0.0).to(tl.float32)
-    tl.store(d_base_mean_ptr + pid * E + e_off, d_bm, mask=valid_e)
+@triton.jit
+def _fused_split_qkvab_heads_bwd_kernel(
+    dqs_ptr,
+    dks_ptr,
+    dvs_ptr,
+    das_ptr,
+    dbs_ptr,
+    qs_out_ptr,
+    ks_out_ptr,
+    qs_rstd_ptr,
+    ks_rstd_ptr,
+    bs_out_ptr,
+    dqr_ptr,
+    dkr_ptr,
+    dvr_ptr,
+    dar_ptr,
+    dbr_ptr,
+    dqkv_ptr,
+    da_ptr,
+    db_ptr,
+    total_tokens,
+    H: tl.constexpr,
+    HS: tl.constexpr,
+    HR: tl.constexpr,
+    K: tl.constexpr,
+    V: tl.constexpr,
+    BK: tl.constexpr,
+    BV: tl.constexpr,
+    BLOCK_T: tl.constexpr,
+    NORM_SHARED_QK_BETA: tl.constexpr,
+):
+    """Merge shared [HS] and routed [HR] head gradients back into packed dQKV + (da, db) in 1 kernel."""
+    pid_t = tl.program_id(0).to(tl.int64)
+    h = tl.program_id(1).to(tl.int64)
+    t_off = pid_t * BLOCK_T + tl.arange(0, BLOCK_T)
+    valid_t = t_off < total_tokens
+    k_off = tl.arange(0, BK)
+    v_off = tl.arange(0, BV)
+    valid_k = k_off < K
+    valid_v = v_off < V
 
-    d_dm = d_shared
-    if HAS_DDYN_MEAN:
-        d_dm = d_dm + tl.load(d_dyn_mean_ext_ptr + pid * E + e_off, mask=valid_e, other=0.0).to(tl.float32)
-    d_dm_h = d_dm / H
-
-    dyn = tl.load(dyn_raw_ptr + pid * H * E + h_off[:, None] * E + e_off[None, :], mask=he_mask, other=0.0).to(tl.float32)
-    if GAMMA_IS_3D:
-        gm = tl.load(gamma_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
+    if h < HS:
+        dq = tl.load(dqs_ptr + (t_off[:, None] * HS + h) * K + k_off[None, :], mask=valid_t[:, None] & valid_k[None, :], other=0.0).to(tl.float32)
+        dk = tl.load(dks_ptr + (t_off[:, None] * HS + h) * K + k_off[None, :], mask=valid_t[:, None] & valid_k[None, :], other=0.0).to(tl.float32)
+        dv = tl.load(dvs_ptr + (t_off[:, None] * HS + h) * V + v_off[None, :], mask=valid_t[:, None] & valid_v[None, :], other=0.0)
+        da = tl.load(das_ptr + t_off * HS + h, mask=valid_t, other=0.0)
+        db = tl.load(dbs_ptr + t_off * HS + h, mask=valid_t, other=0.0).to(tl.float32)
+        if NORM_SHARED_QK_BETA:
+            qy = tl.load(qs_out_ptr + (t_off[:, None] * HS + h) * K + k_off[None, :], mask=valid_t[:, None] & valid_k[None, :], other=0.0).to(tl.float32)
+            ky = tl.load(ks_out_ptr + (t_off[:, None] * HS + h) * K + k_off[None, :], mask=valid_t[:, None] & valid_k[None, :], other=0.0).to(tl.float32)
+            qr = tl.load(qs_rstd_ptr + t_off * HS + h, mask=valid_t, other=0.0).to(tl.float32)
+            kr = tl.load(ks_rstd_ptr + t_off * HS + h, mask=valid_t, other=0.0).to(tl.float32)
+            bs = tl.load(bs_out_ptr + t_off * HS + h, mask=valid_t, other=0.0).to(tl.float32)
+            dq = (dq - tl.sum(tl.where(valid_k[None, :], dq * qy, 0.0), axis=1)[:, None] * qy) * qr[:, None]
+            dk = (dk - tl.sum(tl.where(valid_k[None, :], dk * ky, 0.0), axis=1)[:, None] * ky) * kr[:, None]
+            db = db * bs * (1.0 - bs)
     else:
-        gm = tl.load(gamma_ptr + h_off, mask=valid_h, other=0.0).to(tl.float32)
+        hr = h - HS
+        dq = tl.load(dqr_ptr + (t_off[:, None] * HR + hr) * K + k_off[None, :], mask=valid_t[:, None] & valid_k[None, :], other=0.0).to(tl.float32)
+        dk = tl.load(dkr_ptr + (t_off[:, None] * HR + hr) * K + k_off[None, :], mask=valid_t[:, None] & valid_k[None, :], other=0.0).to(tl.float32)
+        dv = tl.load(dvr_ptr + (t_off[:, None] * HR + hr) * V + v_off[None, :], mask=valid_t[:, None] & valid_v[None, :], other=0.0)
+        da = tl.load(dar_ptr + t_off * HR + hr, mask=valid_t, other=0.0)
+        db = tl.load(dbr_ptr + t_off * HR + hr, mask=valid_t, other=0.0).to(tl.float32)
 
-    if RMS_NORM:
-        inv_rms = tl.load(inv_rms_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
-        u_norm = dyn * inv_rms[:, None]
-        dyn_eff = u_norm * scale
-    else:
-        u_norm = dyn
-        dyn_eff = dyn
+    key_dim = H * K
+    d_qkv = 2 * key_dim + H * V
+    tl.store(
+        dqkv_ptr + t_off[:, None] * d_qkv + h * K + k_off[None, :],
+        dq.to(dqkv_ptr.dtype.element_ty),
+        mask=valid_t[:, None] & valid_k[None, :],
+    )
+    tl.store(
+        dqkv_ptr + t_off[:, None] * d_qkv + key_dim + h * K + k_off[None, :],
+        dk.to(dqkv_ptr.dtype.element_ty),
+        mask=valid_t[:, None] & valid_k[None, :],
+    )
+    tl.store(
+        dqkv_ptr + t_off[:, None] * d_qkv + 2 * key_dim + h * V + v_off[None, :],
+        dv.to(dqkv_ptr.dtype.element_ty),
+        mask=valid_t[:, None] & valid_v[None, :],
+    )
+    tl.store(da_ptr + t_off * H + h, da.to(da_ptr.dtype.element_ty), mask=valid_t)
+    tl.store(db_ptr + t_off * H + h, db.to(db_ptr.dtype.element_ty), mask=valid_t)
 
-    d_gm = tl.sum(tl.where(he_mask, d_dm_h[None, :] * dyn_eff, 0.0), axis=1)
-    if GAMMA_IS_3D:
-        tl.store(d_gamma_ptr + pid * H + h_off, d_gm, mask=valid_h)
-    else:
-        tl.atomic_add(d_gamma_ptr + h_off, d_gm, mask=valid_h)
 
-    d_dyn_eff = d_dm_h[None, :] * gm[:, None]
-    if RMS_NORM:
-        d_u = d_dyn_eff * scale
-        c_rms = tl.sum(tl.where(he_mask, d_u * u_norm, 0.0), axis=1) / E
-        d_dyn = inv_rms[:, None] * (d_u - u_norm * c_rms[:, None])
+@triton.jit
+def _fused_concat_heads_fwd_kernel(
+    os_ptr,
+    or_ptr,
+    out_ptr,
+    total_tokens,
+    H: tl.constexpr,
+    HS: tl.constexpr,
+    HR: tl.constexpr,
+    V: tl.constexpr,
+    BV: tl.constexpr,
+    BLOCK_T: tl.constexpr,
+):
+    """Concatenate shared [B, T, HS, V] and routed [B, T, HR, V] outputs into [B, T, H, V]."""
+    pid_t = tl.program_id(0).to(tl.int64)
+    h = tl.program_id(1).to(tl.int64)
+    t_off = pid_t * BLOCK_T + tl.arange(0, BLOCK_T)
+    valid_t = t_off < total_tokens
+    v_off = tl.arange(0, BV)
+    valid_v = v_off < V
+    mask = valid_t[:, None] & valid_v[None, :]
+    if h < HS:
+        val = tl.load(os_ptr + (t_off[:, None] * HS + h) * V + v_off[None, :], mask=mask, other=0.0)
     else:
-        d_dyn = d_dyn_eff
-    tl.store(d_dyn_raw_ptr + pid * H * E + h_off[:, None] * E + e_off[None, :], d_dyn, mask=he_mask)
+        hr = h - HS
+        val = tl.load(or_ptr + (t_off[:, None] * HR + hr) * V + v_off[None, :], mask=mask, other=0.0)
+    tl.store(out_ptr + (t_off[:, None] * H + h) * V + v_off[None, :], val.to(out_ptr.dtype.element_ty), mask=mask)
+
+
+@triton.jit
+def _fused_concat_heads_bwd_kernel(
+    dout_ptr,
+    dos_ptr,
+    dor_ptr,
+    total_tokens,
+    H: tl.constexpr,
+    HS: tl.constexpr,
+    HR: tl.constexpr,
+    V: tl.constexpr,
+    BV: tl.constexpr,
+    BLOCK_T: tl.constexpr,
+):
+    """Split [B, T, H, V] output gradient into contiguous shared [B, T, HS, V] and routed [B, T, HR, V]."""
+    pid_t = tl.program_id(0).to(tl.int64)
+    h = tl.program_id(1).to(tl.int64)
+    t_off = pid_t * BLOCK_T + tl.arange(0, BLOCK_T)
+    valid_t = t_off < total_tokens
+    v_off = tl.arange(0, BV)
+    valid_v = v_off < V
+    mask = valid_t[:, None] & valid_v[None, :]
+    val = tl.load(dout_ptr + (t_off[:, None] * H + h) * V + v_off[None, :], mask=mask, other=0.0)
+    if h < HS:
+        tl.store(dos_ptr + (t_off[:, None] * HS + h) * V + v_off[None, :], val.to(dos_ptr.dtype.element_ty), mask=mask)
+    else:
+        hr = h - HS
+        tl.store(dor_ptr + (t_off[:, None] * HR + hr) * V + v_off[None, :], val.to(dor_ptr.dtype.element_ty), mask=mask)
 
 
 _MODE_MAP = {"softmax_top1": 0, "selected_sigmoid": 1, "softmax_calibrated": 2}
@@ -1491,7 +1741,8 @@ def fused_dyn_score_top2_fwd(
     read_weight = torch.empty((batch, length, 2), device=device, dtype=torch.float32) if compute_top2 else None
     bh = max(2, triton.next_power_of_2(heads))
     be = max(16, triton.next_power_of_2(num_experts))
-    _fused_dyn_score_top2_fwd_kernel[(total,)](
+    block_t = 32
+    _fused_dyn_score_top2_fwd_kernel[(triton.cdiv(total, block_t),)](
         base_mean.float().contiguous(),
         dynamic_raw.float().contiguous(),
         gamma_c,
@@ -1501,7 +1752,8 @@ def fused_dyn_score_top2_fwd(
         read_idx if compute_top2 else dyn_mean,
         read_weight if compute_top2 else dyn_mean,
         float(scale),
-        H=heads, E=num_experts, BH=bh, BE=be,
+        total,
+        H=heads, E=num_experts, BH=bh, BE=be, BLOCK_T=block_t,
         RMS_NORM=rms_norm_dynamic,
         GAMMA_IS_3D=gamma_is_3d,
         COMPUTE_TOP2=compute_top2,
@@ -1539,7 +1791,8 @@ def fused_dyn_score_top2_bwd(
     has_ddyn_m = d_dyn_mean_ext is not None
     bh = max(2, triton.next_power_of_2(heads))
     be = max(16, triton.next_power_of_2(num_experts))
-    _fused_dyn_score_top2_bwd_kernel[(total,)](
+    block_t = 32
+    _fused_dyn_score_top2_bwd_kernel[(triton.cdiv(total, block_t),)](
         d_rw.float().contiguous() if has_drw else read_weight,
         read_idx.contiguous(),
         read_weight.float().contiguous(),
@@ -1553,7 +1806,8 @@ def fused_dyn_score_top2_bwd(
         d_dyn_raw,
         d_gamma,
         float(scale),
-        H=heads, E=num_experts, BH=bh, BE=be,
+        total,
+        H=heads, E=num_experts, BH=bh, BE=be, BLOCK_T=block_t,
         RMS_NORM=rms_norm_dynamic,
         GAMMA_IS_3D=gamma_is_3d,
         HAS_DRW=has_drw,
@@ -1620,6 +1874,159 @@ def fused_top2_read_weight(
     return _FusedTop2ReadFn.apply(raw_logits, write_idx, router_bias, bool(use_bias), bool(include_write))
 
 
+class _FusedSplitQKVABHeadsFn(torch.autograd.Function):
+    @staticmethod
+    def forward(
+        ctx,
+        qkv: torch.Tensor,
+        a_raw: torch.Tensor,
+        b_raw: torch.Tensor,
+        num_shared_heads: int,
+        num_heads: int,
+        head_dim: int,
+        head_v_dim: int,
+        norm_shared_qk_beta: bool,
+    ):
+        qkv_c = qkv.contiguous()
+        a_c = a_raw.contiguous()
+        b_c = b_raw.contiguous()
+        batch, length, _ = qkv_c.shape
+        total = batch * length
+        hs = num_shared_heads
+        hr = num_heads - hs
+        device = qkv_c.device
+        q_s = torch.empty((batch, length, hs, head_dim), device=device, dtype=qkv_c.dtype)
+        k_s = torch.empty((batch, length, hs, head_dim), device=device, dtype=qkv_c.dtype)
+        v_s = torch.empty((batch, length, hs, head_v_dim), device=device, dtype=qkv_c.dtype)
+        a_s = torch.empty((batch, length, hs), device=device, dtype=a_c.dtype)
+        b_s = torch.empty((batch, length, hs), device=device, dtype=torch.float32 if norm_shared_qk_beta else b_c.dtype)
+        qs_rstd = torch.empty((batch, length, hs), device=device, dtype=torch.float32) if norm_shared_qk_beta else torch.empty(0, device=device, dtype=torch.float32)
+        ks_rstd = torch.empty((batch, length, hs), device=device, dtype=torch.float32) if norm_shared_qk_beta else torch.empty(0, device=device, dtype=torch.float32)
+        q_r = torch.empty((batch, length, hr, head_dim), device=device, dtype=qkv_c.dtype)
+        k_r = torch.empty((batch, length, hr, head_dim), device=device, dtype=qkv_c.dtype)
+        v_r = torch.empty((batch, length, hr, head_v_dim), device=device, dtype=qkv_c.dtype)
+        a_r = torch.empty((batch, length, hr), device=device, dtype=a_c.dtype)
+        b_r = torch.empty((batch, length, hr), device=device, dtype=b_c.dtype)
+        bk = max(16, triton.next_power_of_2(head_dim))
+        bv = max(16, triton.next_power_of_2(head_v_dim))
+        block_t = 16
+        _fused_split_qkvab_heads_fwd_kernel[(triton.cdiv(total, block_t), num_heads)](
+            qkv_c, a_c, b_c,
+            q_s, k_s, v_s, a_s, b_s,
+            qs_rstd if norm_shared_qk_beta else a_s,
+            ks_rstd if norm_shared_qk_beta else a_s,
+            q_r, k_r, v_r, a_r, b_r,
+            total,
+            H=num_heads, HS=hs, HR=hr, K=head_dim, V=head_v_dim, BK=bk, BV=bv, BLOCK_T=block_t,
+            NORM_SHARED_QK_BETA=norm_shared_qk_beta,
+            num_warps=4,
+        )
+        if norm_shared_qk_beta:
+            ctx.save_for_backward(q_s, k_s, qs_rstd, ks_rstd, b_s)
+        ctx.meta = (batch, length, num_shared_heads, num_heads, head_dim, head_v_dim, qkv_c.dtype, a_c.dtype, b_c.dtype, device, norm_shared_qk_beta)
+        return q_s, k_s, v_s, a_s, b_s, q_r, k_r, v_r, a_r, b_r
+
+    @staticmethod
+    def backward(ctx, dqs, dks, dvs, das, dbs, dqr, dkr, dvr, dar, dbr):
+        batch, length, hs, num_heads, head_dim, head_v_dim, qkv_dt, a_dt, b_dt, device, norm_shared_qk_beta = ctx.meta
+        hr = num_heads - hs
+        total = batch * length
+        def _c(t, shape, dt):
+            return torch.zeros(shape, device=device, dtype=dt) if t is None else t.contiguous()
+        if norm_shared_qk_beta:
+            q_s, k_s, qs_rstd, ks_rstd, b_s = ctx.saved_tensors
+        else:
+            q_s = k_s = qs_rstd = ks_rstd = b_s = _c(das, (batch, length, hs), a_dt)
+        dqkv = torch.empty((batch, length, 2 * num_heads * head_dim + num_heads * head_v_dim), device=device, dtype=qkv_dt)
+        da = torch.empty((batch, length, num_heads), device=device, dtype=a_dt)
+        db = torch.empty((batch, length, num_heads), device=device, dtype=b_dt)
+        bk = max(16, triton.next_power_of_2(head_dim))
+        bv = max(16, triton.next_power_of_2(head_v_dim))
+        block_t = 16
+        _fused_split_qkvab_heads_bwd_kernel[(triton.cdiv(total, block_t), num_heads)](
+            _c(dqs, (batch, length, hs, head_dim), qkv_dt),
+            _c(dks, (batch, length, hs, head_dim), qkv_dt),
+            _c(dvs, (batch, length, hs, head_v_dim), qkv_dt),
+            _c(das, (batch, length, hs), a_dt),
+            _c(dbs, (batch, length, hs), torch.float32 if norm_shared_qk_beta else b_dt),
+            q_s, k_s, qs_rstd, ks_rstd, b_s,
+            _c(dqr, (batch, length, hr, head_dim), qkv_dt),
+            _c(dkr, (batch, length, hr, head_dim), qkv_dt),
+            _c(dvr, (batch, length, hr, head_v_dim), qkv_dt),
+            _c(dar, (batch, length, hr), a_dt),
+            _c(dbr, (batch, length, hr), b_dt),
+            dqkv, da, db,
+            total,
+            H=num_heads, HS=hs, HR=hr, K=head_dim, V=head_v_dim, BK=bk, BV=bv, BLOCK_T=block_t,
+            NORM_SHARED_QK_BETA=norm_shared_qk_beta,
+            num_warps=4,
+        )
+        return dqkv, da, db, None, None, None, None, None
+
+
+class _FusedConcatHeadsFn(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, o_shared: torch.Tensor, o_routed: torch.Tensor):
+        os_c = o_shared.contiguous()
+        or_c = o_routed.contiguous()
+        batch, length, hs, v_dim = os_c.shape
+        hr = or_c.shape[2]
+        num_heads = hs + hr
+        total = batch * length
+        out_dt = torch.promote_types(os_c.dtype, or_c.dtype)
+        out = torch.empty((batch, length, num_heads, v_dim), device=os_c.device, dtype=out_dt)
+        bv = max(16, triton.next_power_of_2(v_dim))
+        block_t = 16
+        _fused_concat_heads_fwd_kernel[(triton.cdiv(total, block_t), num_heads)](
+            os_c, or_c, out,
+            total,
+            H=num_heads, HS=hs, HR=hr, V=v_dim, BV=bv, BLOCK_T=block_t,
+            num_warps=4,
+        )
+        ctx.meta = (batch, length, hs, hr, v_dim, os_c.dtype, or_c.dtype)
+        return out
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):
+        batch, length, hs, hr, v_dim, os_dt, or_dt = ctx.meta
+        num_heads = hs + hr
+        total = batch * length
+        go_c = grad_out.contiguous()
+        dos = torch.empty((batch, length, hs, v_dim), device=go_c.device, dtype=os_dt)
+        dor = torch.empty((batch, length, hr, v_dim), device=go_c.device, dtype=or_dt)
+        bv = max(16, triton.next_power_of_2(v_dim))
+        block_t = 16
+        _fused_concat_heads_bwd_kernel[(triton.cdiv(total, block_t), num_heads)](
+            go_c, dos, dor,
+            total,
+            H=num_heads, HS=hs, HR=hr, V=v_dim, BV=bv, BLOCK_T=block_t,
+            num_warps=4,
+        )
+        return dos, dor
+
+
+def fused_split_qkvab_heads(
+    qkv: torch.Tensor,
+    a_raw: torch.Tensor,
+    b_raw: torch.Tensor,
+    *,
+    num_shared_heads: int,
+    num_heads: int,
+    head_dim: int,
+    head_v_dim: int,
+    norm_shared_qk_beta: bool = True,
+):
+    """Split packed QKV + (a, b) into contiguous shared and routed head tensors in 1 Triton kernel."""
+    return _FusedSplitQKVABHeadsFn.apply(
+        qkv, a_raw, b_raw, num_shared_heads, num_heads, head_dim, head_v_dim, bool(norm_shared_qk_beta)
+    )
+
+
+def fused_concat_heads(o_shared: torch.Tensor, o_routed: torch.Tensor) -> torch.Tensor:
+    """Concatenate shared and routed head outputs into [B, T, H, V] in 1 Triton kernel."""
+    return _FusedConcatHeadsFn.apply(o_shared, o_routed)
+
+
 __all__ = [
     "fused_router_decay_beta",
     "fused_top2_read_weight",
@@ -1628,4 +2035,6 @@ __all__ = [
     "fused_static_route_prep",
     "fused_dyn_score_top2_fwd",
     "fused_dyn_score_top2_bwd",
+    "fused_split_qkvab_heads",
+    "fused_concat_heads",
 ]

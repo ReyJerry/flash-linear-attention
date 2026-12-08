@@ -678,10 +678,12 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             index_dim=index_dim,
             chunk_size=write_chunk_size,
             out_dtype=io_dtype,
+            chunk_indices=wcomp["chunk_indices"],
+            chunk_lengths=wcomp["chunk_lengths"],
         )
 
         # 3. Dual-Chunk exact projected dynamic score
-        q_mean_f = q.float().mean(dim=2)
+        q_mean_f = q.mean(dim=2, dtype=torch.float32)
         static_mean = F.linear(q_mean_f, address.float()) * route_scale  # [B, T, E]
         m_io = torch.matmul(q, index_proj.to(io_dtype)).contiguous()  # [B, T, H, R]
 

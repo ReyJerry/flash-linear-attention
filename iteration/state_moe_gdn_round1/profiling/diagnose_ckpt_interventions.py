@@ -135,7 +135,7 @@ def measure_static_rerank_recall(
 
 def build_model_from_ckpt(ckpt: dict[str, Any], candidate_override: str | None = None) -> torch.nn.Module:
     cfg = ckpt.get("config", {})
-    cand = candidate_override or cfg.get("candidate")
+    cand = candidate_override or ckpt.get("candidate") or cfg.get("candidate")
     if cand is None:
         raise ValueError("Checkpoint missing config.candidate; pass --candidate")
     model = build_unified_model(

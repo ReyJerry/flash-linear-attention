@@ -162,6 +162,105 @@ if triton is not None:
         tl.store(out_z_ptr + out_base, z_mat.to(out_z_ptr.dtype.element_ty), mask=kr_mask)
 
     @triton.jit
+    def _extract_boundary_index_fwd_owner_kernel(
+        chunk_states_ptr,
+        event_k_ptr,
+        event_u_ptr,
+        event_g_ptr,
+        rank_table_ptr,
+        chunk_indices_ptr,
+        chunk_offsets_ptr,
+        chunk_lengths_ptr,
+        out_z_ptr,
+        length,
+        num_boundaries,
+        refresh_interval,
+        num_experts,
+        num_streams,
+        H: tl.constexpr,
+        K: tl.constexpr,
+        V: tl.constexpr,
+        R: tl.constexpr,
+        CHUNK: tl.constexpr,
+        CHUNK_PAD: tl.constexpr,
+        BK: tl.constexpr,
+        BR: tl.constexpr,
+    ):
+        """Owner-parallel incremental BF16 TC forward boundary index extraction (HAS_INIT=False)."""
+        owner = tl.program_id(0).to(tl.int64)
+        head = tl.program_id(1).to(tl.int64)
+        stream = tl.load(chunk_indices_ptr + owner * 2).to(tl.int64)
+        if stream >= num_streams:
+            return
+        c_len = tl.load(chunk_lengths_ptr + owner).to(tl.int32)
+        if c_len <= 0:
+            return
+        chunk_in_stream = tl.load(chunk_indices_ptr + owner * 2 + 1).to(tl.int64)
+        rank_lo = (chunk_in_stream * CHUNK).to(tl.int32)
+        rank_hi = rank_lo + c_len - 1
+        b = stream // num_experts
+        e = stream - b * num_experts
+        c_start = tl.load(chunk_offsets_ptr + owner).to(tl.int64)
+
+        w_lo = num_boundaries
+        w_hi = 0
+        w_lane = tl.arange(0, 64)
+        for w_base in range(0, num_boundaries, 64):
+            w_idx = w_base + w_lane
+            valid_w = (w_idx > 0) & (w_idx < num_boundaries)
+            prev_t = tl.where(valid_w, w_idx * refresh_interval - 1, 0)
+            r_vec = tl.load(rank_table_ptr + stream * length + prev_t, mask=valid_w, other=-1).to(tl.int32)
+            in_chunk = valid_w & (r_vec >= rank_lo) & (r_vec <= rank_hi)
+            blk_lo = tl.min(tl.where(in_chunk, w_idx, num_boundaries), axis=0)
+            blk_hi = tl.max(tl.where(in_chunk, w_idx + 1, 0), axis=0)
+            w_lo = tl.minimum(w_lo, blk_lo)
+            w_hi = tl.maximum(w_hi, blk_hi)
+        if w_lo >= w_hi:
+            return
+
+        k_off = tl.arange(0, BK)
+        r_off = tl.arange(0, BR)
+        c_off = tl.arange(0, CHUNK_PAD)
+        valid_k = k_off < K
+        valid_r = r_off < R
+        kr_mask = valid_k[:, None] & valid_r[None, :]
+        v_cl = c_off < c_len
+        ev_cur = c_start + c_off
+
+        h_base = ((owner * H + head) * K + k_off[:, None]) * V + r_off[None, :]
+        z_cur = tl.load(chunk_states_ptr + h_base, mask=kr_mask, other=0.0).to(tl.float32)
+        k_c = tl.load(
+            event_k_ptr + (ev_cur[:, None] * H + head) * K + k_off[None, :],
+            mask=v_cl[:, None] & valid_k[None, :],
+            other=0.0,
+        )
+        k_c_f32 = k_c.to(tl.float32)
+        u_r = tl.load(
+            event_u_ptr + (ev_cur[:, None] * H + head) * V + r_off[None, :],
+            mask=v_cl[:, None] & valid_r[None, :],
+            other=0.0,
+        ).to(k_c.dtype)
+        g_c = tl.load(event_g_ptr + ev_cur * H + head, mask=v_cl, other=0.0).to(tl.float32)
+
+        cur_lr = -1
+        g_cur = 0.0
+        for w in range(w_lo, w_hi):
+            prev_t = w * refresh_interval - 1
+            r_w = tl.load(rank_table_ptr + stream * length + prev_t).to(tl.int32)
+            lr = r_w - rank_lo
+            if lr != cur_lr:
+                g_end = tl.load(event_g_ptr + (c_start + lr) * H + head).to(tl.float32)
+                z_cur = z_cur * tl.exp2(g_end - g_cur)
+                in_step = (c_off > cur_lr) & (c_off <= lr) & v_cl
+                decay = tl.where(in_step, tl.exp2(tl.where(in_step, g_end - g_c, 0.0)), 0.0)
+                k_scaled = (k_c_f32 * decay[:, None]).to(k_c.dtype)
+                z_cur += tl.dot(tl.trans(k_scaled), u_r)
+                cur_lr = lr
+                g_cur = g_end
+            out_base = ((((b * num_boundaries + w) * H + head) * K + k_off[:, None]) * num_experts + e) * R + r_off[None, :]
+            tl.store(out_z_ptr + out_base, z_cur.to(out_z_ptr.dtype.element_ty), mask=kr_mask)
+
+    @triton.jit
     def _extract_boundary_index_bwd_kernel(
         grad_z_ptr,
         chunk_states_ptr,
@@ -766,6 +865,8 @@ def extract_boundary_index_fwd(
     index_dim: int,
     chunk_size: int = 64,
     out_dtype: torch.dtype = torch.bfloat16,
+    chunk_indices: torch.Tensor | None = None,
+    chunk_lengths: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Extract boundary state index Z with shape ``[B, N_b, H, K, E, R]``."""
     batch, _, length = rank_table.shape
@@ -779,14 +880,55 @@ def extract_boundary_index_fwd(
     has_init = initial_state is not None
     init_arg = initial_state.contiguous() if has_init else cs
 
+    bk = max(16, triton.next_power_of_2(key_dim))
+    br = max(16, triton.next_power_of_2(index_dim))
+    chunk_pad = max(16, triton.next_power_of_2(chunk_size))
+    if (
+        not has_init
+        and chunk_indices is not None
+        and chunk_lengths is not None
+        and ek.is_cuda
+        and triton is not None
+    ):
+        out_z = torch.zeros(
+            (batch, num_boundaries, heads, key_dim, num_experts, index_dim),
+            device=ek.device,
+            dtype=out_dtype,
+        )
+        num_chunks = int(chunk_lengths.numel())
+        if num_chunks > 0:
+            _extract_boundary_index_fwd_owner_kernel[(num_chunks, heads)](
+                cs,
+                ek,
+                eu,
+                eg,
+                rank_table.contiguous(),
+                chunk_indices.contiguous(),
+                chunk_offsets.contiguous(),
+                chunk_lengths.contiguous(),
+                out_z,
+                length,
+                num_boundaries,
+                refresh_interval,
+                num_experts,
+                batch * num_experts,
+                H=heads,
+                K=key_dim,
+                V=value_dim,
+                R=index_dim,
+                CHUNK=chunk_size,
+                CHUNK_PAD=chunk_pad,
+                BK=bk,
+                BR=br,
+                num_warps=4,
+            )
+        return out_z
+
     out_z = torch.empty(
         (batch, num_boundaries, heads, key_dim, num_experts, index_dim),
         device=ek.device,
         dtype=out_dtype,
     )
-    bk = max(16, triton.next_power_of_2(key_dim))
-    br = max(16, triton.next_power_of_2(index_dim))
-    chunk_pad = max(16, triton.next_power_of_2(chunk_size))
     _extract_boundary_index_fwd_kernel[(batch * num_boundaries * num_experts, heads)](
         cs,
         ek,
@@ -1228,10 +1370,12 @@ class _FastBoundaryStateMoEFn(torch.autograd.Function):
             index_dim=index_dim,
             chunk_size=chunk_size,
             out_dtype=q.dtype,
+            chunk_indices=wcomp["chunk_indices"],
+            chunk_lengths=wcomp["chunk_lengths"],
         )
 
         # 3. Windowed batched Tensor Core routing logits
-        q_mean_f = q.float().mean(dim=2)
+        q_mean_f = q.mean(dim=2, dtype=torch.float32)
         base_mean = F.linear(q_mean_f, route_keys.float()) * route_scale  # [B, T, E]
         index_query = torch.matmul(q, index_proj.to(q.dtype))  # [B, T, H, R]
         dynamic_raw = window_proj_dyn_fwd(q, index_query, boundary_z, refresh_interval)  # [B, T, H, E]

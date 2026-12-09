@@ -1291,3 +1291,129 @@ def test_cls_dense_decay_floor_fwd_bwd_and_decode_cuda():
             outs.append(yt)
         ys = torch.cat(outs, dim=1)
     assert (yf.float() - ys.float()).abs().max().item() < 6e-2
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("read_topk", [2, 4, 6])
+@pytest.mark.parametrize("rms_norm", [False, True])
+@pytest.mark.parametrize("gamma_3d", [False, True])
+def test_fused_dyn_score_topk_fwd_bwd_parity_cuda(read_topk, rms_norm, gamma_3d):
+    """Verify generalized Top-K fused dynamic score forward and backward parity against PyTorch reference."""
+    from fla.ops.state_moe.fused_router_gate import fused_dyn_score_top2_bwd, fused_dyn_score_top2_fwd
+
+    torch.manual_seed(3000 + read_topk * 17 + int(rms_norm) * 5 + int(gamma_3d))
+    B, T, H, E = 2, 128, 8, 16
+    scale = 1.0 / (64 ** 0.5)
+    base = torch.randn(B, T, E, device="cuda", dtype=torch.float32) * 0.5
+    dyn = torch.randn(B, T, H, E, device="cuda", dtype=torch.float32) * 0.4
+    gamma = (
+        torch.randn(B, T, H, device="cuda", dtype=torch.float32) * 0.5 + 1.0
+        if gamma_3d
+        else torch.randn(H, device="cuda", dtype=torch.float32) * 0.5 + 1.0
+    )
+    d_rw = torch.randn(B, T, read_topk, device="cuda", dtype=torch.float32)
+
+    inv_rms, dyn_mean, scores, r_idx, r_w = fused_dyn_score_top2_fwd(
+        base, dyn, gamma, scale=scale, rms_norm_dynamic=rms_norm, compute_top2=True, read_topk=read_topk
+    )
+    d_base, d_dyn, d_gamma = fused_dyn_score_top2_bwd(
+        d_rw, r_idx, r_w, None, None, None, dyn, inv_rms, gamma, scale=scale, rms_norm_dynamic=rms_norm
+    )
+
+    base_r = base.clone().requires_grad_(True)
+    dyn_r = dyn.clone().requires_grad_(True)
+    gamma_r = gamma.clone().requires_grad_(True)
+    if rms_norm:
+        inv_r = torch.rsqrt(dyn_r.square().mean(dim=-1, keepdim=True) + 1e-6)
+        dyn_eff = (dyn_r * inv_r) * scale
+    else:
+        dyn_eff = dyn_r
+    g_bth = gamma_r if gamma_3d else gamma_r.view(1, 1, H)
+    dyn_mean_r = (g_bth.unsqueeze(-1) * dyn_eff).mean(dim=2)
+    scores_r = base_r + dyn_mean_r
+    r_idx_r = torch.topk(scores_r, k=read_topk, dim=-1, sorted=True).indices.to(torch.int32)
+    r_w_r = torch.softmax(scores_r.gather(-1, r_idx_r.long()), dim=-1)
+    (r_w_r * d_rw).sum().backward()
+
+    assert torch.equal(r_idx, r_idx_r)
+    assert (dyn_mean - dyn_mean_r).abs().max().item() < 1e-5
+    assert (scores - scores_r).abs().max().item() < 1e-5
+    assert (r_w - r_w_r).abs().max().item() < 1e-5
+    assert (d_base - base_r.grad).abs().max().item() < 1e-5
+    assert (d_dyn - dyn_r.grad).abs().max().item() < 1e-5
+    assert (d_gamma - gamma_r.grad).abs().max().item() < 5e-4
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("vjp_bv", [64, 128])
+def test_exact_tc_topk4_fused_readout_and_16k_zerosort_cuda(vjp_bv):
+    """Verify fused Top-4 Exact-D forward/backward parity (both NV=1 and NV=2 VJP) and T=16384 K_r=4 zero-sort plan."""
+    from fla.layers.state_moe_unified import UnifiedStateMoELayer
+    from fla.models.cache_utils import Cache
+    from fla.ops.state_moe.sparse_readout_tc import build_fast_write_read_plans
+
+    torch.manual_seed(3100 + vjp_bv)
+    layer_f = UnifiedStateMoELayer(
+        arch_mode="d", hidden_size=256, head_dim=64, num_heads=4, expand_v=2.0,
+        num_experts=16, read_topk=4, index_dim=16, chunk_size=64,
+        use_gate=False, use_short_conv=False, rms_norm_dynamic=True, init_gamma=1.0,
+        fuse_abg_proj=True, vjp_bv=vjp_bv, mask_unwritten_reads=False, layer_idx=0,
+    ).cuda()
+    layer_ref = UnifiedStateMoELayer(
+        arch_mode="d", hidden_size=256, head_dim=64, num_heads=4, expand_v=2.0,
+        num_experts=16, read_topk=4, index_dim=16, chunk_size=64,
+        use_gate=False, use_short_conv=False, rms_norm_dynamic=True, init_gamma=1.0,
+        fuse_abg_proj=False, vjp_bv=vjp_bv, mask_unwritten_reads=False, layer_idx=0,
+    ).cuda()
+    layer_ref.load_state_dict(layer_f.state_dict())
+    layer_f.eval()
+    layer_ref.eval()
+
+    x1 = torch.randn(2, 64, 256, device="cuda", dtype=torch.float32, requires_grad=True)
+    x2 = x1.detach().clone().requires_grad_(True)
+    y1, _, _ = layer_f(x1, use_cache=False)
+    cache = Cache()
+    ref_outs = []
+    for t in range(x2.shape[1]):
+        yt, _, cache = layer_ref(x2[:, t : t + 1], past_key_values=cache, use_cache=True)
+        ref_outs.append(yt)
+    y2 = torch.cat(ref_outs, dim=1)
+    dy = torch.randn_like(y1)
+    (y1 * dy).sum().backward()
+    (y2 * dy).sum().backward()
+
+    assert torch.isfinite(y1).all() and torch.isfinite(x1.grad).all()
+    assert (y1 - y2).abs().max().item() < 2e-2
+    assert (x1.grad - x2.grad).abs().max().item() < 5e-2
+    assert (layer_f.gamma.grad - layer_ref.gamma.grad).abs().max().item() < 5e-2
+    assert (layer_f.route_keys.grad - layer_ref.route_keys.grad).abs().max().item() < 5e-2
+
+    if vjp_bv == 64:
+        w_idx = torch.randint(0, 16, (1, 16384), device="cuda", dtype=torch.int32)
+        r_idx = torch.randint(0, 16, (1, 16384, 4), device="cuda", dtype=torch.int32)
+        plans = build_fast_write_read_plans(w_idx, r_idx, num_experts=16, chunk_size=64)
+        assert plans.task_edge_ids.numel() == 16384 * 4
+        assert int(plans.owner_offsets[-1].item()) == 16384 * 4
+
+
+def test_opt_gdn_layers_preserves_step0_rng_cpu():
+    """Enabling opt_gdn_layers must produce bit-identical step-0 weights under the same seed."""
+    from fla.layers.state_moe_unified import build_unified_model
+
+    torch.manual_seed(3407)
+    m_base = build_unified_model(
+        "d", layer_schedule="every_2", hidden_size=256, num_hidden_layers=4,
+        num_heads=4, head_dim=64, num_experts=8, read_topk=2, index_dim=4,
+        opt_gdn_layers=False, fuse_abg_proj=False,
+    )
+    torch.manual_seed(3407)
+    m_opt = build_unified_model(
+        "d", layer_schedule="every_2", hidden_size=256, num_hidden_layers=4,
+        num_heads=4, head_dim=64, num_experts=8, read_topk=2, index_dim=4,
+        opt_gdn_layers=True, fuse_abg_proj=True,
+    )
+    sd0 = m_base.state_dict()
+    sd1 = m_opt.state_dict()
+    assert set(sd0.keys()) == set(sd1.keys())
+    for k in sd0:
+        assert torch.equal(sd0[k], sd1[k]), f"Step-0 weight mismatch on {k}"

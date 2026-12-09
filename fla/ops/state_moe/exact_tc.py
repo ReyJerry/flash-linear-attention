@@ -886,7 +886,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
         use_fused_score = (
             q.is_cuda
             and triton is not None
-            and read_topk == 2
+            and 2 <= read_topk <= 8
             and forced_read_idx is None
             and eff_dyn_mode in ("none", "rms")
             and cand_valid is None
@@ -904,6 +904,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
                 rms_norm_dynamic=(eff_dyn_mode == "rms"),
                 compute_top2=True,
                 written_mask=wm_in,
+                read_topk=read_topk,
             )
         else:
             if eff_dyn_mode == "rms":

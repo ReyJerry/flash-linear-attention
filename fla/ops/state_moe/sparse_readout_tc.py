@@ -1628,84 +1628,48 @@ if triton is not None:
         )
 
     @triton.jit
-    def _fused_sum_top2_out_kernel(
+    def _fused_sum_topk_out_kernel(
         edge_out_ptr,
         out_ptr,
         total_tokens,
         H: tl.constexpr,
         V: tl.constexpr,
+        KR: tl.constexpr,
         BV: tl.constexpr,
         BLOCK_N: tl.constexpr,
     ):
-        """Fused Top-2 edge_out FP32 sum + cast directly to output dtype (zero FP32 temp)."""
+        """Fused Top-K edge_out FP32 sum + cast directly to output dtype (zero FP32 temp)."""
         pid = tl.program_id(0).to(tl.int64)
         head = tl.program_id(1).to(tl.int64)
         n_off = pid * BLOCK_N + tl.arange(0, BLOCK_N)
         v_off = tl.arange(0, BV)
         mask = (n_off[:, None] < total_tokens) & (v_off[None, :] < V)
-        e0 = tl.load(
-            edge_out_ptr + ((n_off[:, None] * 2) * H + head) * V + v_off[None, :],
-            mask=mask,
-            other=0.0,
-        ).to(tl.float32)
-        e1 = tl.load(
-            edge_out_ptr + ((n_off[:, None] * 2 + 1) * H + head) * V + v_off[None, :],
-            mask=mask,
-            other=0.0,
-        ).to(tl.float32)
+        acc = tl.zeros((BLOCK_N, BV), dtype=tl.float32)
+        for r in tl.static_range(KR):
+            acc += tl.load(
+                edge_out_ptr + ((n_off[:, None] * KR + r) * H + head) * V + v_off[None, :],
+                mask=mask,
+                other=0.0,
+            ).to(tl.float32)
         tl.store(
             out_ptr + (n_off[:, None] * H + head) * V + v_off[None, :],
-            (e0 + e1).to(out_ptr.dtype.element_ty),
+            acc.to(out_ptr.dtype.element_ty),
             mask=mask,
         )
 
     @triton.jit
-    def _fused_reduce_dq_dw_top2_kernel(
+    def _fused_reduce_dq_dw_topk_kernel(
         dq_edge_ptr,
         dw_edge_ptr,
         dq_out_ptr,
         dw_out_ptr,
         H: tl.constexpr,
         K: tl.constexpr,
+        KR: tl.constexpr,
         BH: tl.constexpr,
         BK: tl.constexpr,
     ):
-        """Fused Top-2 single-V-tile reduction of dq_edge -> dq and dw_edge -> dread_weight."""
-        n = tl.program_id(0).to(tl.int64)
-        h_off = tl.arange(0, BH)
-        k_off = tl.arange(0, BK)
-        vh = h_off < H
-        vk = k_off < K
-        hk_mask = vh[:, None] & vk[None, :]
-        e0_hk = ((n * 2) * H + h_off[:, None]) * K + k_off[None, :]
-        e1_hk = ((n * 2 + 1) * H + h_off[:, None]) * K + k_off[None, :]
-        dq0 = tl.load(dq_edge_ptr + e0_hk, mask=hk_mask, other=0.0).to(tl.float32)
-        dq1 = tl.load(dq_edge_ptr + e1_hk, mask=hk_mask, other=0.0).to(tl.float32)
-        tl.store(
-            dq_out_ptr + (n * H + h_off[:, None]) * K + k_off[None, :],
-            (dq0 + dq1).to(dq_out_ptr.dtype.element_ty),
-            mask=hk_mask,
-        )
-        dw0 = tl.load(dw_edge_ptr + (n * 2) * H + h_off, mask=vh, other=0.0).to(tl.float32)
-        dw1 = tl.load(dw_edge_ptr + (n * 2 + 1) * H + h_off, mask=vh, other=0.0).to(tl.float32)
-        s0 = tl.sum(tl.where(vh, dw0, 0.0), axis=0)
-        s1 = tl.sum(tl.where(vh, dw1, 0.0), axis=0)
-        tl.store(dw_out_ptr + n * 2, s0.to(dw_out_ptr.dtype.element_ty))
-        tl.store(dw_out_ptr + n * 2 + 1, s1.to(dw_out_ptr.dtype.element_ty))
-
-    @triton.jit
-    def _fused_reduce_dq_dw_top2_nv_kernel(
-        dq_edge_ptr,
-        dw_edge_ptr,
-        dq_out_ptr,
-        dw_out_ptr,
-        H: tl.constexpr,
-        K: tl.constexpr,
-        NV: tl.constexpr,
-        BH: tl.constexpr,
-        BK: tl.constexpr,
-    ):
-        """Fused Top-2 multi-V-tile reduction of dq_edge -> dq and dw_edge -> dread_weight."""
+        """Fused Top-K single-V-tile reduction of dq_edge -> dq and dw_edge -> dread_weight."""
         n = tl.program_id(0).to(tl.int64)
         h_off = tl.arange(0, BH)
         k_off = tl.arange(0, BK)
@@ -1713,24 +1677,52 @@ if triton is not None:
         vk = k_off < K
         hk_mask = vh[:, None] & vk[None, :]
         dq_acc = tl.zeros((BH, BK), dtype=tl.float32)
-        dw0_acc = tl.zeros((BH,), dtype=tl.float32)
-        dw1_acc = tl.zeros((BH,), dtype=tl.float32)
-        for vt in tl.static_range(NV):
-            e0_hk = (((n * 2) * H + h_off[:, None]) * NV + vt) * K + k_off[None, :]
-            e1_hk = (((n * 2 + 1) * H + h_off[:, None]) * NV + vt) * K + k_off[None, :]
-            dq_acc += tl.load(dq_edge_ptr + e0_hk, mask=hk_mask, other=0.0).to(tl.float32)
-            dq_acc += tl.load(dq_edge_ptr + e1_hk, mask=hk_mask, other=0.0).to(tl.float32)
-            dw0_acc += tl.load(dw_edge_ptr + ((n * 2) * H + h_off) * NV + vt, mask=vh, other=0.0).to(tl.float32)
-            dw1_acc += tl.load(dw_edge_ptr + ((n * 2 + 1) * H + h_off) * NV + vt, mask=vh, other=0.0).to(tl.float32)
+        for r in tl.static_range(KR):
+            er_hk = ((n * KR + r) * H + h_off[:, None]) * K + k_off[None, :]
+            dq_acc += tl.load(dq_edge_ptr + er_hk, mask=hk_mask, other=0.0).to(tl.float32)
+            dw_r = tl.load(dw_edge_ptr + (n * KR + r) * H + h_off, mask=vh, other=0.0).to(tl.float32)
+            s_r = tl.sum(tl.where(vh, dw_r, 0.0), axis=0)
+            tl.store(dw_out_ptr + n * KR + r, s_r.to(dw_out_ptr.dtype.element_ty))
         tl.store(
             dq_out_ptr + (n * H + h_off[:, None]) * K + k_off[None, :],
             dq_acc.to(dq_out_ptr.dtype.element_ty),
             mask=hk_mask,
         )
-        s0 = tl.sum(tl.where(vh, dw0_acc, 0.0), axis=0)
-        s1 = tl.sum(tl.where(vh, dw1_acc, 0.0), axis=0)
-        tl.store(dw_out_ptr + n * 2, s0.to(dw_out_ptr.dtype.element_ty))
-        tl.store(dw_out_ptr + n * 2 + 1, s1.to(dw_out_ptr.dtype.element_ty))
+
+    @triton.jit
+    def _fused_reduce_dq_dw_topk_nv_kernel(
+        dq_edge_ptr,
+        dw_edge_ptr,
+        dq_out_ptr,
+        dw_out_ptr,
+        H: tl.constexpr,
+        K: tl.constexpr,
+        KR: tl.constexpr,
+        NV: tl.constexpr,
+        BH: tl.constexpr,
+        BK: tl.constexpr,
+    ):
+        """Fused Top-K multi-V-tile reduction of dq_edge -> dq and dw_edge -> dread_weight."""
+        n = tl.program_id(0).to(tl.int64)
+        h_off = tl.arange(0, BH)
+        k_off = tl.arange(0, BK)
+        vh = h_off < H
+        vk = k_off < K
+        hk_mask = vh[:, None] & vk[None, :]
+        dq_acc = tl.zeros((BH, BK), dtype=tl.float32)
+        for r in tl.static_range(KR):
+            dw_r_acc = tl.zeros((BH,), dtype=tl.float32)
+            for vt in tl.static_range(NV):
+                er_hk = (((n * KR + r) * H + h_off[:, None]) * NV + vt) * K + k_off[None, :]
+                dq_acc += tl.load(dq_edge_ptr + er_hk, mask=hk_mask, other=0.0).to(tl.float32)
+                dw_r_acc += tl.load(dw_edge_ptr + ((n * KR + r) * H + h_off) * NV + vt, mask=vh, other=0.0).to(tl.float32)
+            s_r = tl.sum(tl.where(vh, dw_r_acc, 0.0), axis=0)
+            tl.store(dw_out_ptr + n * KR + r, s_r.to(dw_out_ptr.dtype.element_ty))
+        tl.store(
+            dq_out_ptr + (n * H + h_off[:, None]) * K + k_off[None, :],
+            dq_acc.to(dq_out_ptr.dtype.element_ty),
+            mask=hk_mask,
+        )
 
     @triton.jit
     def _tc_owner_tape_reduce_kernel(
@@ -2264,7 +2256,7 @@ def build_read_plan_zero_sort(
         and triton is not None
         and total_edges > 0
         and 0 < total_buckets <= 1024
-        and num_tiles <= 512
+        and num_tiles <= 1024
     ):
         edge_bucket = torch.empty(total_edges, device=device, dtype=torch.int32)
         edge_local = torch.empty(total_edges, device=device, dtype=torch.int32)
@@ -2669,17 +2661,18 @@ def compact_owner_readout_fwd_tc(
 
     if topk == 1:
         return edge_out.view(batch, length, heads, value_dim)
-    if topk == 2 and q.is_cuda and triton is not None:
+    if 2 <= topk <= 8 and q.is_cuda and triton is not None:
         total_tokens = batch * length
         out = torch.empty((batch, length, heads, value_dim), device=q.device, dtype=q.dtype)
         bv_sum = max(16, triton.next_power_of_2(value_dim))
         block_n = 16
-        _fused_sum_top2_out_kernel[(triton.cdiv(total_tokens, block_n), heads)](
+        _fused_sum_topk_out_kernel[(triton.cdiv(total_tokens, block_n), heads)](
             edge_out,
             out.reshape(total_tokens, heads, value_dim),
             total_tokens,
             H=heads,
             V=value_dim,
+            KR=topk,
             BV=bv_sum,
             BLOCK_N=block_n,
             num_warps=4,
@@ -3091,31 +3084,33 @@ def compact_owner_readout_vjp_tc(
                     num_stages=2,
                 )
 
-    if topk == 2 and q.is_cuda and triton is not None:
+    if 2 <= topk <= 8 and q.is_cuda and triton is not None:
         total_tokens = batch * length
         dq = torch.empty((batch, length, heads, key_dim), device=q.device, dtype=q.dtype)
-        dread_weight = torch.empty((batch, length, 2), device=q.device, dtype=read_weight.dtype)
+        dread_weight = torch.empty((batch, length, topk), device=q.device, dtype=read_weight.dtype)
         bh = max(8, triton.next_power_of_2(heads))
         if nv_tiles_dq == 1:
-            _fused_reduce_dq_dw_top2_kernel[(total_tokens,)](
-                dq_edge.view(total_tokens * 2, heads, key_dim),
-                dw_edge.view(total_tokens * 2, heads),
+            _fused_reduce_dq_dw_topk_kernel[(total_tokens,)](
+                dq_edge.view(total_tokens * topk, heads, key_dim),
+                dw_edge.view(total_tokens * topk, heads),
                 dq.reshape(total_tokens, heads, key_dim),
-                dread_weight.reshape(total_tokens * 2),
+                dread_weight.reshape(total_tokens * topk),
                 H=heads,
                 K=key_dim,
+                KR=topk,
                 BH=bh,
                 BK=bk,
                 num_warps=4,
             )
         else:
-            _fused_reduce_dq_dw_top2_nv_kernel[(total_tokens,)](
-                dq_edge.view(total_tokens * 2, heads, nv_tiles_dq, key_dim),
-                dw_edge.view(total_tokens * 2, heads, nv_tiles_dq),
+            _fused_reduce_dq_dw_topk_nv_kernel[(total_tokens,)](
+                dq_edge.view(total_tokens * topk, heads, nv_tiles_dq, key_dim),
+                dw_edge.view(total_tokens * topk, heads, nv_tiles_dq),
                 dq.reshape(total_tokens, heads, key_dim),
-                dread_weight.reshape(total_tokens * 2),
+                dread_weight.reshape(total_tokens * topk),
                 H=heads,
                 K=key_dim,
+                KR=topk,
                 NV=nv_tiles_dq,
                 BH=bh,
                 BK=bk,

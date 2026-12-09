@@ -1088,9 +1088,12 @@ class UnifiedStateMoELayer(nn.Module):
                 # True write-only + Top-2 sparse readout M2 (T writes + 2T sparse reads)
                 if use_fused:
                     q_n, k_n, _, _ = fused_qk_l2norm_and_mean(q_r, k_r, compute_mean=False)
-                else:
+                elif q_r.is_cuda:
                     q_n = l2norm(q_r)
                     k_n = l2norm(k_r)
+                else:
+                    q_n = F.normalize(q_r.float(), p=2, dim=-1, eps=1e-6).to(q_r.dtype)
+                    k_n = F.normalize(k_r.float(), p=2, dim=-1, eps=1e-6).to(k_r.dtype)
                 if use_fused and self.read_topk == 2:
                     read_idx, read_weight = fused_top2_read_weight(
                         raw_logits,
@@ -1155,8 +1158,8 @@ class UnifiedStateMoELayer(nn.Module):
                 if q_r.is_cuda:
                     q_n, k_n, _, _ = fused_qk_l2norm_and_mean(q_r, k_r, compute_mean=False)
                 else:
-                    q_n = l2norm(q_r)
-                    k_n = l2norm(k_r)
+                    q_n = F.normalize(q_r.float(), p=2, dim=-1, eps=1e-6).to(q_r.dtype)
+                    k_n = F.normalize(k_r.float(), p=2, dim=-1, eps=1e-6).to(k_r.dtype)
                 c_w = F.normalize(self.route_keys.float(), p=2, dim=-1)
                 if self.per_head_address:
                     cw_flat = c_w.permute(1, 0, 2).reshape(self.num_experts, self.num_routed_heads * self.head_dim).to(k_n.dtype)
@@ -1639,21 +1642,22 @@ def build_unified_model(
     if candidate == "g64_opt":
         for idx, block in enumerate(model.model.layers):
             orig_attn = block.attn
-            opt_attn = G64OptimizedLayer(
-                hidden_size=config.hidden_size,
-                expand_v=config.expand_v,
-                head_dim=config.head_dim,
-                num_heads=config.num_heads,
-                num_v_heads=config.num_v_heads,
-                mode=config.attn_mode,
-                use_gate=config.use_gate,
-                use_short_conv=config.use_short_conv,
-                conv_size=config.conv_size,
-                conv_bias=False,
-                layer_idx=idx,
-                norm_eps=config.norm_eps,
-                fuse_abg_proj=fuse_abg_proj,
-            )
+            with torch.random.fork_rng(devices=[]):
+                opt_attn = G64OptimizedLayer(
+                    hidden_size=config.hidden_size,
+                    expand_v=config.expand_v,
+                    head_dim=config.head_dim,
+                    num_heads=config.num_heads,
+                    num_v_heads=config.num_v_heads,
+                    mode=config.attn_mode,
+                    use_gate=config.use_gate,
+                    use_short_conv=config.use_short_conv,
+                    conv_size=config.conv_size,
+                    conv_bias=False,
+                    layer_idx=idx,
+                    norm_eps=config.norm_eps,
+                    fuse_abg_proj=fuse_abg_proj,
+                )
             opt_attn.copy_backbone_from_gdn(orig_attn)
             block.attn = opt_attn
         return model
@@ -1675,21 +1679,22 @@ def build_unified_model(
         if idx not in layer_modes:
             if opt_gdn_layers:
                 orig_attn = block.attn
-                opt_attn = G64OptimizedLayer(
-                    hidden_size=config.hidden_size,
-                    expand_v=config.expand_v,
-                    head_dim=config.head_dim,
-                    num_heads=config.num_heads,
-                    num_v_heads=config.num_v_heads,
-                    mode=config.attn_mode,
-                    use_gate=config.use_gate,
-                    use_short_conv=config.use_short_conv,
-                    conv_size=config.conv_size,
-                    conv_bias=False,
-                    layer_idx=idx,
-                    norm_eps=config.norm_eps,
-                    fuse_abg_proj=fuse_abg_proj,
-                )
+                with torch.random.fork_rng(devices=[]):
+                    opt_attn = G64OptimizedLayer(
+                        hidden_size=config.hidden_size,
+                        expand_v=config.expand_v,
+                        head_dim=config.head_dim,
+                        num_heads=config.num_heads,
+                        num_v_heads=config.num_v_heads,
+                        mode=config.attn_mode,
+                        use_gate=config.use_gate,
+                        use_short_conv=config.use_short_conv,
+                        conv_size=config.conv_size,
+                        conv_bias=False,
+                        layer_idx=idx,
+                        norm_eps=config.norm_eps,
+                        fuse_abg_proj=fuse_abg_proj,
+                    )
                 opt_attn.copy_backbone_from_gdn(orig_attn)
                 block.attn = opt_attn
             continue

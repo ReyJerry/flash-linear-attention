@@ -754,8 +754,10 @@ def _fused_dyn_score_top2_fwd_kernel(
     total_tokens,
     H: tl.constexpr,
     E: tl.constexpr,
+    KR: tl.constexpr,
     BH: tl.constexpr,
     BE: tl.constexpr,
+    BKR: tl.constexpr,
     BLOCK_T: tl.constexpr,
     RMS_NORM: tl.constexpr,
     GAMMA_IS_3D: tl.constexpr,
@@ -799,15 +801,34 @@ def _fused_dyn_score_top2_fwd_kernel(
             tl.store(out_scores_ptr + pid * E + e_off, scores, mask=valid_e)
 
             if COMPUTE_TOP2:
-                r0 = tl.argmax(tl.where(valid_e, scores, -1e30), axis=0).to(tl.int32)
-                r1 = tl.argmax(tl.where(valid_e & (e_off != r0), scores, -1e30), axis=0).to(tl.int32)
-                v0 = tl.sum(tl.where(valid_e & (e_off == r0), scores, 0.0), axis=0)
-                v1 = tl.sum(tl.where(valid_e & (e_off == r1), scores, 0.0), axis=0)
-                w0 = tl.sigmoid(v0 - v1)
-                tl.store(out_read_idx_ptr + pid * 2, r0)
-                tl.store(out_read_idx_ptr + pid * 2 + 1, r1)
-                tl.store(out_read_weight_ptr + pid * 2, w0)
-                tl.store(out_read_weight_ptr + pid * 2 + 1, 1.0 - w0)
+                if KR == 2:
+                    r0 = tl.argmax(tl.where(valid_e, scores, -1e30), axis=0).to(tl.int32)
+                    r1 = tl.argmax(tl.where(valid_e & (e_off != r0), scores, -1e30), axis=0).to(tl.int32)
+                    v0 = tl.sum(tl.where(valid_e & (e_off == r0), scores, 0.0), axis=0)
+                    v1 = tl.sum(tl.where(valid_e & (e_off == r1), scores, 0.0), axis=0)
+                    w0 = tl.sigmoid(v0 - v1)
+                    tl.store(out_read_idx_ptr + pid * 2, r0)
+                    tl.store(out_read_idx_ptr + pid * 2 + 1, r1)
+                    tl.store(out_read_weight_ptr + pid * 2, w0)
+                    tl.store(out_read_weight_ptr + pid * 2 + 1, 1.0 - w0)
+                else:
+                    k_off = tl.arange(0, BKR)
+                    valid_k = k_off < KR
+                    avail = valid_e
+                    rk_vec = tl.zeros((BKR,), dtype=tl.int32)
+                    vk_vec = tl.full((BKR,), -1e30, dtype=tl.float32)
+                    for k_i in tl.static_range(KR):
+                        rk = tl.argmax(tl.where(avail, scores, -1e30), axis=0).to(tl.int32)
+                        vk = tl.sum(tl.where(avail & (e_off == rk), scores, 0.0), axis=0)
+                        rk_vec = tl.where(k_off == k_i, rk, rk_vec)
+                        vk_vec = tl.where(k_off == k_i, vk, vk_vec)
+                        avail = avail & (e_off != rk)
+                    vmax = tl.max(tl.where(valid_k, vk_vec, -1e30), axis=0)
+                    ex = tl.where(valid_k, tl.exp(vk_vec - vmax), 0.0)
+                    inv_s = 1.0 / tl.sum(ex, axis=0)
+                    w_vec = ex * inv_s
+                    tl.store(out_read_idx_ptr + pid * KR + k_off, rk_vec, mask=valid_k)
+                    tl.store(out_read_weight_ptr + pid * KR + k_off, w_vec, mask=valid_k)
 
 
 @triton.jit
@@ -829,8 +850,10 @@ def _fused_dyn_score_top2_bwd_kernel(
     total_tokens,
     H: tl.constexpr,
     E: tl.constexpr,
+    KR: tl.constexpr,
     BH: tl.constexpr,
     BE: tl.constexpr,
+    BKR: tl.constexpr,
     BLOCK_T: tl.constexpr,
     RMS_NORM: tl.constexpr,
     GAMMA_IS_3D: tl.constexpr,
@@ -856,16 +879,27 @@ def _fused_dyn_score_top2_bwd_kernel(
         pid = t_start + t_step
         if pid < total_tokens:
             if HAS_DRW:
-                r0 = tl.load(read_idx_ptr + pid * 2).to(tl.int32)
-                r1 = tl.load(read_idx_ptr + pid * 2 + 1).to(tl.int32)
-                w0 = tl.load(read_weight_ptr + pid * 2).to(tl.float32)
-                w1 = tl.load(read_weight_ptr + pid * 2 + 1).to(tl.float32)
-                dw0 = tl.load(d_rw_ptr + pid * 2).to(tl.float32)
-                dw1 = tl.load(d_rw_ptr + pid * 2 + 1).to(tl.float32)
-                dot = w0 * dw0 + w1 * dw1
-                dl0 = w0 * (dw0 - dot)
-                dl1 = w1 * (dw1 - dot)
-                d_shared = tl.where(e_off == r0, dl0, 0.0) + tl.where(e_off == r1, dl1, 0.0)
+                if KR == 2:
+                    r0 = tl.load(read_idx_ptr + pid * 2).to(tl.int32)
+                    r1 = tl.load(read_idx_ptr + pid * 2 + 1).to(tl.int32)
+                    w0 = tl.load(read_weight_ptr + pid * 2).to(tl.float32)
+                    w1 = tl.load(read_weight_ptr + pid * 2 + 1).to(tl.float32)
+                    dw0 = tl.load(d_rw_ptr + pid * 2).to(tl.float32)
+                    dw1 = tl.load(d_rw_ptr + pid * 2 + 1).to(tl.float32)
+                    dot = w0 * dw0 + w1 * dw1
+                    dl0 = w0 * (dw0 - dot)
+                    dl1 = w1 * (dw1 - dot)
+                    d_shared = tl.where(e_off == r0, dl0, 0.0) + tl.where(e_off == r1, dl1, 0.0)
+                else:
+                    k_off = tl.arange(0, BKR)
+                    valid_k = k_off < KR
+                    rk_vec = tl.load(read_idx_ptr + pid * KR + k_off, mask=valid_k, other=-1).to(tl.int32)
+                    w_vec = tl.load(read_weight_ptr + pid * KR + k_off, mask=valid_k, other=0.0).to(tl.float32)
+                    dw_vec = tl.load(d_rw_ptr + pid * KR + k_off, mask=valid_k, other=0.0).to(tl.float32)
+                    dot = tl.sum(tl.where(valid_k, w_vec * dw_vec, 0.0), axis=0)
+                    dl_vec = tl.where(valid_k, w_vec * (dw_vec - dot), 0.0)
+                    match = valid_k[:, None] & (e_off[None, :] == rk_vec[:, None])
+                    d_shared = tl.sum(tl.where(match, dl_vec[:, None], 0.0), axis=0)
             else:
                 d_shared = tl.zeros((BE,), dtype=tl.float32)
 
@@ -1738,6 +1772,7 @@ def fused_dyn_score_top2_fwd(
     rms_norm_dynamic: bool,
     compute_top2: bool = True,
     written_mask: torch.Tensor | None = None,
+    read_topk: int = 2,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
     """Fused (base_mean, dynamic_raw, gamma) -> (dyn_inv_rms, dyn_mean, scores, read_idx, read_weight)."""
     batch, length, heads, num_experts = dynamic_raw.shape
@@ -1748,10 +1783,12 @@ def fused_dyn_score_top2_fwd(
     inv_rms = torch.empty((batch, length, heads), device=device, dtype=torch.float32) if rms_norm_dynamic else torch.empty(0, device=device, dtype=torch.float32)
     dyn_mean = torch.empty((batch, length, num_experts), device=device, dtype=torch.float32)
     scores = torch.empty((batch, length, num_experts), device=device, dtype=torch.float32)
-    read_idx = torch.empty((batch, length, 2), device=device, dtype=torch.int32) if compute_top2 else None
-    read_weight = torch.empty((batch, length, 2), device=device, dtype=torch.float32) if compute_top2 else None
+    kr = int(read_topk)
+    read_idx = torch.empty((batch, length, kr), device=device, dtype=torch.int32) if compute_top2 else None
+    read_weight = torch.empty((batch, length, kr), device=device, dtype=torch.float32) if compute_top2 else None
     bh = max(2, triton.next_power_of_2(heads))
     be = max(16, triton.next_power_of_2(num_experts))
+    bkr = max(2, triton.next_power_of_2(kr))
     block_t = 32
     has_wm = written_mask is not None
     wm_arg = (
@@ -1771,7 +1808,7 @@ def fused_dyn_score_top2_fwd(
         read_weight if compute_top2 else dyn_mean,
         float(scale),
         total,
-        H=heads, E=num_experts, BH=bh, BE=be, BLOCK_T=block_t,
+        H=heads, E=num_experts, KR=kr, BH=bh, BE=be, BKR=bkr, BLOCK_T=block_t,
         RMS_NORM=rms_norm_dynamic,
         GAMMA_IS_3D=gamma_is_3d,
         COMPUTE_TOP2=compute_top2,
@@ -1809,8 +1846,10 @@ def fused_dyn_score_top2_bwd(
     has_dscores = d_scores_ext is not None
     has_dstatic = d_static_ext is not None
     has_ddyn_m = d_dyn_mean_ext is not None
+    kr = int(read_idx.shape[-1])
     bh = max(2, triton.next_power_of_2(heads))
     be = max(16, triton.next_power_of_2(num_experts))
+    bkr = max(2, triton.next_power_of_2(kr))
     block_t = 32
     has_wm = written_mask is not None
     wm_arg = (
@@ -1834,7 +1873,7 @@ def fused_dyn_score_top2_bwd(
         d_gamma,
         float(scale),
         total,
-        H=heads, E=num_experts, BH=bh, BE=be, BLOCK_T=block_t,
+        H=heads, E=num_experts, KR=kr, BH=bh, BE=be, BKR=bkr, BLOCK_T=block_t,
         RMS_NORM=rms_norm_dynamic,
         GAMMA_IS_3D=gamma_is_3d,
         HAS_DRW=has_drw,

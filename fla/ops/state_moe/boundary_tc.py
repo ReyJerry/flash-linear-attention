@@ -1694,7 +1694,7 @@ class _FastBoundaryStateMoEFn(torch.autograd.Function):
         use_fused_score = (
             q.is_cuda
             and triton is not None
-            and read_topk == 2
+            and 2 <= read_topk <= 8
             and eff_dyn_mode in ("none", "rms")
             and (
                 (gamma.ndim == 1 and gamma.numel() == heads)
@@ -1710,6 +1710,7 @@ class _FastBoundaryStateMoEFn(torch.autograd.Function):
                 rms_norm_dynamic=(eff_dyn_mode == "rms"),
                 compute_top2=True,
                 written_mask=written_mask,
+                read_topk=read_topk,
             )
         else:
             if eff_dyn_mode == "rms":

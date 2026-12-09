@@ -1,0 +1,387 @@
+# Copyright (c) 2026, State MoE GDN Round 1 contributors
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Exact O(1) single-step recurrent decode and State Cache primitives for State MoE.
+
+Supports M1, M2, S, B (including exact M-step boundary index refresh across
+arbitrary prefill/decode splits), and D (scanning only the compact r-channel
+projected index ``S[..., :R]`` and reading only the selected ``Kr`` full
+matrices). Pure PyTorch tensor operations run identically on CUDA and CPU for
+independent prefill-vs-decode parity verification and decode latency/HBM audits.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import torch
+import torch.nn.functional as F
+
+
+@dataclass
+class StateMoERecurrentState:
+    """Fixed-size per-layer recurrent cache stored inside FLA Cache."""
+
+    routed_state: torch.Tensor  # [B, H_routed, E, K, V]
+    shared_state: torch.Tensor | None = None  # [B, H_shared, K, V]
+    boundary_z: torch.Tensor | None = None  # [B, H_routed, E, K, R] for arch_mode == "b"
+    step_pos: int = 0
+
+    @property
+    def device(self) -> torch.device:
+        return self.routed_state.device
+
+
+def compute_dynamic_score_eff(
+    raw_dyn: torch.Tensor,
+    *,
+    scale: float,
+    rms_norm_dynamic: bool = False,
+    dyn_norm_mode: str | None = None,
+    dyn_bound: float = 2.0,
+    dyn_tau: float = 0.05,
+) -> torch.Tensor:
+    """Map per-head raw dynamic inner products to calibrated per-head scores.
+
+    Explicitly distinguishes:
+    - ``none``: unnormalized raw dynamic inner product.
+    - ``rms``: RMS normalization over the last dimension scaled by ``scale``.
+    - ``tanh_cal``: per-expert independent bounded score
+      ``scale * dyn_bound * tanh(raw / dyn_tau)`` enabling provably exact
+      static-margin pruning without cross-expert denominator coupling.
+    """
+    mode = dyn_norm_mode
+    if mode is None:
+        mode = "rms" if rms_norm_dynamic else "none"
+    raw_f = raw_dyn.float()
+    if mode == "none":
+        return raw_f
+    if mode == "rms":
+        inv_rms = torch.rsqrt(raw_f.square().mean(dim=-1, keepdim=True) + 1e-6)
+        return (raw_f * inv_rms) * float(scale)
+    if mode == "tanh_cal":
+        return float(scale) * float(dyn_bound) * torch.tanh(raw_f / max(float(dyn_tau), 1e-6))
+    raise ValueError(f"Unsupported dyn_norm_mode: {mode}")
+
+
+def gdn_single_step(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    g: torch.Tensor,
+    beta: torch.Tensor,
+    state: torch.Tensor | None,
+    *,
+    scale: float | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Exact single-step Gated DeltaNet recurrence on [B, 1, H, K/V]."""
+    batch, length, heads, key_dim = q.shape
+    if length != 1:
+        raise ValueError(f"gdn_single_step expects length==1, got {length}")
+    value_dim = v.shape[-1]
+    if scale is None:
+        scale = key_dim**-0.5
+    if state is None:
+        s_f = torch.zeros((batch, heads, key_dim, value_dim), device=q.device, dtype=torch.float32)
+    else:
+        s_f = state.float()
+    q_f = q[:, 0].float()  # [B, H, K]
+    k_f = k[:, 0].float()  # [B, H, K]
+    v_f = v[:, 0].float()  # [B, H, V]
+    decay = torch.exp(g[:, 0].float()).unsqueeze(-1).unsqueeze(-1)  # [B, H, 1, 1]
+    beta_f = beta[:, 0].float().unsqueeze(-1)  # [B, H, 1]
+
+    p = s_f * decay
+    kv_mem = torch.einsum("bhkv,bhk->bhv", p, k_f)
+    u = beta_f * (v_f - kv_mem)
+    s_new = p + k_f.unsqueeze(-1) * u.unsqueeze(-2)
+    out = torch.einsum("bhkv,bhk->bhv", s_new, q_f) * float(scale)
+    return out.unsqueeze(1).to(v.dtype), s_new
+
+
+def state_moe_single_step(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    g: torch.Tensor,
+    beta_eff: torch.Tensor,
+    write_idx: torch.Tensor,
+    state_cache: StateMoERecurrentState | None,
+    *,
+    arch_mode: str,
+    num_experts: int,
+    read_topk: int = 2,
+    scale: float | None = None,
+    route_scale: float | None = None,
+    read_idx: torch.Tensor | None = None,
+    read_weight: torch.Tensor | None = None,
+    address: torch.Tensor | None = None,
+    index_proj: torch.Tensor | None = None,
+    gamma: torch.Tensor | None = None,
+    refresh_interval: int = 64,
+    rms_norm_dynamic: bool = False,
+    dyn_norm_mode: str | None = None,
+    dyn_bound: float = 2.0,
+    dyn_tau: float = 0.05,
+    rerank_topk: int | None = None,
+    tie_break_epsilon: float = 1e-7,
+    return_metadata: bool = False,
+) -> tuple[torch.Tensor, StateMoERecurrentState] | tuple[torch.Tensor, StateMoERecurrentState, dict[str, torch.Tensor]]:
+    """Exact O(1) single-step decode for M1, M2, S, B, and D.
+
+    - Updates ONLY the 1 selected write expert per sequence (the other E-1
+      experts stay strictly frozen with zero decay and zero HBM writes).
+    - For B/D dynamic routing, scans ONLY the compact r-channel projected
+      index ``[B, H, E, K, R]`` (never reads all E full ``[K, V]`` matrices).
+    - Reads ONLY the selected ``Kr`` full ``[K, V]`` expert matrices.
+    """
+    batch, length, heads, key_dim = q.shape
+    if length != 1:
+        raise ValueError(f"state_moe_single_step expects length==1, got {length}")
+    value_dim = v.shape[-1]
+    if scale is None:
+        scale = key_dim**-0.5
+    if route_scale is None:
+        route_scale = scale
+
+    if state_cache is None:
+        routed_state = torch.zeros(
+            (batch, heads, num_experts, key_dim, value_dim),
+            device=q.device,
+            dtype=torch.float32,
+        )
+        boundary_z = None
+        step_pos = 0
+        shared_state = None
+    else:
+        routed_state = state_cache.routed_state.float()
+        boundary_z = state_cache.boundary_z.float() if state_cache.boundary_z is not None else None
+        step_pos = int(state_cache.step_pos)
+        shared_state = state_cache.shared_state
+
+    # 1. Refresh pre-write boundary index Z_b for B at exact multiples of refresh_interval
+    if arch_mode == "b":
+        if index_proj is None:
+            raise ValueError("index_proj is required for arch_mode=='b'.")
+        index_dim = index_proj.shape[-1]
+        if boundary_z is None or (step_pos % refresh_interval == 0):
+            boundary_z = routed_state[..., :index_dim].clone()
+
+    # 2. Sparse write update on ONLY the selected write expert per sequence
+    w_idx = write_idx[:, 0].long()  # [B]
+    q_f = q[:, 0].float()  # [B, H, K]
+    k_f = k[:, 0].float()  # [B, H, K]
+    v_f = v[:, 0].float()  # [B, H, V]
+    decay = torch.exp(g[:, 0].float())  # [B, H]
+    beta_f = beta_eff[:, 0].float()  # [B, H]
+
+    b_arange = torch.arange(batch, device=q.device)
+    s_write = routed_state[b_arange, :, w_idx]  # [B, H, K, V]
+    p = s_write * decay.unsqueeze(-1).unsqueeze(-1)
+    kv_mem = torch.einsum("bhkv,bhk->bhv", p, k_f)
+    u = beta_f.unsqueeze(-1) * (v_f - kv_mem)
+    s_write_new = p + k_f.unsqueeze(-1) * u.unsqueeze(-2)
+    routed_state = routed_state.clone()
+    routed_state[b_arange, :, w_idx] = s_write_new
+
+    # 3. Read routing (static for M1/M2/S, compact r-channel index scan for B/D)
+    static_scores = None
+    dyn_scores = None
+    shared_scores = None
+    if arch_mode == "m1":
+        r_idx = w_idx.unsqueeze(-1)  # [B, 1]
+        r_wt = torch.ones((batch, 1), device=q.device, dtype=torch.float32)
+    elif arch_mode in ("m2", "s"):
+        if read_idx is None or read_weight is None:
+            raise ValueError(f"read_idx and read_weight are required for arch_mode=='{arch_mode}'.")
+        r_idx = read_idx[:, 0].long()  # [B, Kr]
+        r_wt = read_weight[:, 0].float()  # [B, Kr]
+    elif arch_mode in ("b", "d"):
+        if address is None or index_proj is None or gamma is None:
+            raise ValueError(f"address, index_proj, and gamma are required for arch_mode=='{arch_mode}'.")
+        index_dim = index_proj.shape[-1]
+        z_scan = boundary_z if arch_mode == "b" else routed_state[..., :index_dim]  # [B, H, E, K, R]
+        q_mean = q_f.mean(dim=1)  # [B, K]
+        static_scores = F.linear(q_mean, address.float()) * float(route_scale)  # [B, E]
+        m_vec = torch.matmul(q_f, index_proj.float())  # [B, H, R]
+        gamma_f = gamma.float()
+        if gamma_f.ndim == 0 or gamma_f.numel() == 1:
+            gamma_bh = gamma_f.reshape(1, 1).expand(batch, heads)
+        elif gamma_f.ndim == 1:
+            gamma_bh = gamma_f.unsqueeze(0).expand(batch, heads)
+        elif gamma_f.ndim == 3:
+            gamma_bh = gamma_f[:, 0, :]
+        else:
+            gamma_bh = gamma_f
+
+        use_rerank = rerank_topk is not None and read_topk <= rerank_topk < num_experts
+        if use_rerank:
+            e_arange = torch.arange(num_experts, device=q.device, dtype=static_scores.dtype)
+            cand_idx = torch.topk(
+                static_scores - tie_break_epsilon * e_arange, k=int(rerank_topk), dim=-1, sorted=True
+            ).indices  # [B, KC]
+            # True candidate-sparse index gather: only touch KC experts in z_scan
+            z_cand = z_scan[b_arange.unsqueeze(-1), :, cand_idx]  # [B, KC, H, K, R]
+            raw_dyn = torch.einsum("bhk,bchkr,bhr->bhc", q_f, z_cand, m_vec)  # [B, H, KC]
+            dyn_eff = compute_dynamic_score_eff(
+                raw_dyn,
+                scale=scale,
+                rms_norm_dynamic=rms_norm_dynamic,
+                dyn_norm_mode=dyn_norm_mode,
+                dyn_bound=dyn_bound,
+                dyn_tau=dyn_tau,
+            )
+            dyn_c = (gamma_bh.unsqueeze(-1) * dyn_eff).mean(dim=1)  # [B, KC]
+            st_c = static_scores.gather(-1, cand_idx)
+            sc_c = st_c + dyn_c
+            c_arange = torch.arange(int(rerank_topk), device=q.device, dtype=sc_c.dtype)
+            rel_idx = torch.topk(sc_c - tie_break_epsilon * c_arange, k=read_topk, dim=-1, sorted=True).indices
+            r_idx = cand_idx.gather(-1, rel_idx)
+            r_wt = torch.softmax(sc_c.gather(-1, rel_idx), dim=-1)
+            dyn_scores = torch.zeros_like(static_scores).scatter_(-1, cand_idx, dyn_c)
+            shared_scores = torch.full_like(static_scores, -1.0e4).scatter_(-1, cand_idx, sc_c)
+        else:
+            raw_dyn = torch.einsum("bhk,bhekr,bhr->bhe", q_f, z_scan, m_vec)  # [B, H, E]
+            dyn_eff = compute_dynamic_score_eff(
+                raw_dyn,
+                scale=scale,
+                rms_norm_dynamic=rms_norm_dynamic,
+                dyn_norm_mode=dyn_norm_mode,
+                dyn_bound=dyn_bound,
+                dyn_tau=dyn_tau,
+            )
+            dyn_scores = (gamma_bh.unsqueeze(-1) * dyn_eff).mean(dim=1)  # [B, E]
+            shared_scores = static_scores + dyn_scores
+            e_arange = torch.arange(num_experts, device=q.device, dtype=shared_scores.dtype)
+            r_idx = torch.topk(
+                shared_scores - tie_break_epsilon * e_arange, k=read_topk, dim=-1, sorted=True
+            ).indices  # [B, Kr]
+            r_wt = torch.softmax(shared_scores.gather(-1, r_idx), dim=-1)  # [B, Kr]
+    else:
+        raise ValueError(f"Unsupported arch_mode: {arch_mode}")
+
+    # 4. Sparse full-state readout on ONLY the selected Kr experts
+    s_read = routed_state[b_arange.unsqueeze(-1), :, r_idx]  # [B, Kr, H, K, V]
+    read_vals = torch.einsum("brhkv,bhk->brhv", s_read, q_f) * float(scale)
+    out = (read_vals * r_wt.unsqueeze(-1).unsqueeze(-1)).sum(dim=1)  # [B, H, V]
+
+    new_cache = StateMoERecurrentState(
+        routed_state=routed_state,
+        shared_state=shared_state,
+        boundary_z=boundary_z,
+        step_pos=step_pos + 1,
+    )
+    out_t = out.unsqueeze(1).to(v.dtype)
+    if not return_metadata:
+        return out_t, new_cache
+    meta: dict[str, torch.Tensor] = {
+        "write_idx": write_idx.detach(),
+        "read_idx": r_idx.unsqueeze(1).to(torch.int32).detach(),
+        "read_weight": r_wt.unsqueeze(1).detach(),
+    }
+    if static_scores is not None:
+        meta["static_scores"] = static_scores.unsqueeze(1).detach()
+    if dyn_scores is not None:
+        meta["dynamic_scores"] = dyn_scores.unsqueeze(1).detach()
+    if shared_scores is not None:
+        meta["read_scores"] = shared_scores.unsqueeze(1).detach()
+    return out_t, new_cache, meta
+
+
+def state_moe_recurrent_sequence_ref(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    g: torch.Tensor,
+    beta_eff: torch.Tensor,
+    write_idx: torch.Tensor,
+    *,
+    arch_mode: str,
+    num_experts: int,
+    read_topk: int = 2,
+    scale: float | None = None,
+    route_scale: float | None = None,
+    read_idx: torch.Tensor | None = None,
+    read_weight: torch.Tensor | None = None,
+    address: torch.Tensor | None = None,
+    index_proj: torch.Tensor | None = None,
+    gamma: torch.Tensor | None = None,
+    refresh_interval: int = 64,
+    rms_norm_dynamic: bool = False,
+    dyn_norm_mode: str | None = None,
+    dyn_bound: float = 2.0,
+    dyn_tau: float = 0.05,
+    rerank_topk: int | None = None,
+    initial_cache: StateMoERecurrentState | None = None,
+    tie_break_epsilon: float = 1e-7,
+) -> tuple[torch.Tensor, StateMoERecurrentState, dict[str, torch.Tensor]]:
+    """Exact step-by-step reference recurrence over an arbitrary-length sequence."""
+    length = q.shape[1]
+    cache = initial_cache
+    outs = []
+    r_ids = []
+    r_wts = []
+    st_list = []
+    dyn_list = []
+    sc_list = []
+    for t in range(length):
+        gam_t = gamma[:, t : t + 1] if (gamma is not None and gamma.ndim == 3) else gamma
+        o_t, cache, m_t = state_moe_single_step(
+            q[:, t : t + 1],
+            k[:, t : t + 1],
+            v[:, t : t + 1],
+            g[:, t : t + 1],
+            beta_eff[:, t : t + 1],
+            write_idx[:, t : t + 1],
+            cache,
+            arch_mode=arch_mode,
+            num_experts=num_experts,
+            read_topk=read_topk,
+            scale=scale,
+            route_scale=route_scale,
+            read_idx=None if read_idx is None else read_idx[:, t : t + 1],
+            read_weight=None if read_weight is None else read_weight[:, t : t + 1],
+            address=address,
+            index_proj=index_proj,
+            gamma=gam_t,
+            refresh_interval=refresh_interval,
+            rms_norm_dynamic=rms_norm_dynamic,
+            dyn_norm_mode=dyn_norm_mode,
+            dyn_bound=dyn_bound,
+            dyn_tau=dyn_tau,
+            rerank_topk=rerank_topk,
+            tie_break_epsilon=tie_break_epsilon,
+            return_metadata=True,
+        )
+        outs.append(o_t)
+        r_ids.append(m_t["read_idx"])
+        r_wts.append(m_t["read_weight"])
+        if "static_scores" in m_t:
+            st_list.append(m_t["static_scores"])
+        if "dynamic_scores" in m_t:
+            dyn_list.append(m_t["dynamic_scores"])
+        if "read_scores" in m_t:
+            sc_list.append(m_t["read_scores"])
+    meta: dict[str, torch.Tensor] = {
+        "write_idx": write_idx.detach(),
+        "read_idx": torch.cat(r_ids, dim=1),
+        "read_weight": torch.cat(r_wts, dim=1),
+    }
+    if st_list:
+        meta["static_scores"] = torch.cat(st_list, dim=1)
+    if dyn_list:
+        meta["dynamic_scores"] = torch.cat(dyn_list, dim=1)
+    if sc_list:
+        meta["read_scores"] = torch.cat(sc_list, dim=1)
+    return torch.cat(outs, dim=1), cache, meta
+
+
+__all__ = [
+    "StateMoERecurrentState",
+    "compute_dynamic_score_eff",
+    "gdn_single_step",
+    "state_moe_single_step",
+    "state_moe_recurrent_sequence_ref",
+]

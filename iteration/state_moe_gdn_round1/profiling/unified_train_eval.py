@@ -66,14 +66,56 @@ def collect_source_sha256() -> dict[str, str]:
 
     repo_root = Path(unified_mod.__file__).resolve().parents[2]
     targets = [
+        repo_root / "fla" / "layers" / "gated_deltanet.py",
+        repo_root / "fla" / "models" / "gated_deltanet" / "modeling_gated_deltanet.py",
         repo_root / "fla" / "layers" / "state_moe_unified.py",
+        Path(__file__).resolve(),
         *sorted((repo_root / "fla" / "ops" / "state_moe").glob("*.py")),
     ]
     out: dict[str, str] = {}
     for p in targets:
         if p.is_file():
-            out[str(p.relative_to(repo_root))] = hashlib.sha256(p.read_bytes()).hexdigest()[:16]
+            try:
+                rel = str(p.relative_to(repo_root))
+            except ValueError:
+                rel = p.name
+            out[rel] = hashlib.sha256(p.read_bytes()).hexdigest()[:16]
     return out
+
+
+def _sha256_file_if_missing(entry: dict[str, Any]) -> str:
+    if entry.get("sha256"):
+        return str(entry["sha256"])
+    p = Path(entry["path"])
+    h = hashlib.sha256()
+    with p.open("rb") as f:
+        while True:
+            chunk = f.read(16 * 1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _verify_resume_compatibility(ckpt_cfg: dict[str, Any], cur_cfg: dict[str, Any]) -> list[str]:
+    keys = (
+        "seq_len",
+        "tokens_per_step",
+        "layer_schedule",
+        "num_experts",
+        "read_topk",
+        "index_dim",
+        "write_gate_mode",
+        "router_bias_mode",
+        "router_bias_max",
+        "rms_norm_dynamic",
+        "num_shared_heads",
+    )
+    mismatches = []
+    for k in keys:
+        if k in ckpt_cfg and k in cur_cfg and ckpt_cfg[k] != cur_cfg[k]:
+            mismatches.append(f"{k}: ckpt={ckpt_cfg[k]!r} vs run={cur_cfg[k]!r}")
+    return mismatches
 
 
 def save_checkpoint(
@@ -163,6 +205,8 @@ def evaluate_heldout(
     seq_ce = torch.zeros(val_seqs, device=device, dtype=torch.float64)
     bucket_nll = torch.zeros(4, device=device, dtype=torch.float64)
     bucket_cnt = torch.zeros(4, device=device, dtype=torch.float64)
+    extra_bucket_nll = torch.zeros(2, device=device, dtype=torch.float64)
+    extra_bucket_cnt = torch.zeros(2, device=device, dtype=torch.float64)
     total_nll = torch.zeros((), device=device, dtype=torch.float64)
     total_cnt = torch.zeros((), device=device, dtype=torch.float64)
 
@@ -182,12 +226,19 @@ def evaluate_heldout(
         bucket_nll[0] += nll[:512].sum(); bucket_cnt[0] += min(512, nll.numel())
         bucket_nll[1] += nll[512:1024].sum(); bucket_cnt[1] += max(0, min(1024, nll.numel()) - 512)
         bucket_nll[2] += nll[1024:2048].sum(); bucket_cnt[2] += max(0, min(2048, nll.numel()) - 1024)
-        bucket_nll[3] += nll[2048:].sum(); bucket_cnt[3] += max(0, nll.numel() - 2048)
+        bucket_nll[3] += nll[2048:4096].sum(); bucket_cnt[3] += max(0, min(4096, nll.numel()) - 2048)
+        if nll.numel() > 4096:
+            extra_bucket_nll[0] += nll[4096:8192].sum()
+            extra_bucket_cnt[0] += max(0, min(8192, nll.numel()) - 4096)
+            extra_bucket_nll[1] += nll[8192:].sum()
+            extra_bucket_cnt[1] += max(0, nll.numel() - 8192)
 
     if distributed:
         dist.all_reduce(seq_ce, op=dist.ReduceOp.SUM)
         dist.all_reduce(bucket_nll, op=dist.ReduceOp.SUM)
         dist.all_reduce(bucket_cnt, op=dist.ReduceOp.SUM)
+        dist.all_reduce(extra_bucket_nll, op=dist.ReduceOp.SUM)
+        dist.all_reduce(extra_bucket_cnt, op=dist.ReduceOp.SUM)
         dist.all_reduce(total_nll, op=dist.ReduceOp.SUM)
         dist.all_reduce(total_cnt, op=dist.ReduceOp.SUM)
 
@@ -201,6 +252,10 @@ def evaluate_heldout(
         "pos_1025_2048": round(float((bucket_nll[2] / bucket_cnt[2].clamp_min(1.0)).item()), 6),
         "pos_2049_4096": round(float((bucket_nll[3] / bucket_cnt[3].clamp_min(1.0)).item()), 6),
     }
+    if float(extra_bucket_cnt[0].item()) > 0.0:
+        buckets["pos_4097_8192"] = round(float((extra_bucket_nll[0] / extra_bucket_cnt[0].clamp_min(1.0)).item()), 6)
+    if float(extra_bucket_cnt[1].item()) > 0.0:
+        buckets["pos_8193_plus"] = round(float((extra_bucket_nll[1] / extra_bucket_cnt[1].clamp_min(1.0)).item()), 6)
     return {
         "val_ce": round(mean_ce, 6),
         "val_ppl": round(math.exp(min(mean_ce, 20.0)), 4),
@@ -216,6 +271,7 @@ def main() -> None:
     parser.add_argument("--candidate", type=str, required=True)
     parser.add_argument("--mode", choices=("benchmark", "train"), default="benchmark")
     parser.add_argument("--cache-dir", type=Path, default=Path("/mnt/cephfs/akseli/state_moe_cache"))
+    parser.add_argument("--val-cache-dir", type=Path, default=None)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seq-len", type=int, default=4096)
     parser.add_argument("--micro-batch-size", type=int, default=1)
@@ -223,6 +279,7 @@ def main() -> None:
     parser.add_argument("--warmup-steps", type=int, default=10)
     parser.add_argument("--measure-steps", type=int, default=30)
     parser.add_argument("--train-steps", type=int, default=1907)
+    parser.add_argument("--wall-budget-seconds", type=float, default=0.0)
     parser.add_argument("--eval-every", type=int, default=382)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--lr-warmup-steps", type=int, default=381)
@@ -246,14 +303,28 @@ def main() -> None:
     parser.add_argument("--b-scalar-gamma", action="store_true")
     parser.add_argument("--init-gamma", type=float, default=None)
     parser.add_argument("--rerank-topk", type=int, default=None)
+    parser.add_argument("--rerank-mode", choices=("mask", "cand_sparse", "exact_margin_prune"), default="mask")
     parser.add_argument("--rms-norm-dynamic", action="store_true")
+    parser.add_argument("--dyn-norm-mode", choices=("none", "rms", "tanh_cal"), default=None)
+    parser.add_argument("--dyn-bound", type=float, default=2.0)
+    parser.add_argument("--dyn-tau", type=float, default=0.05)
     parser.add_argument("--num-shared-heads", type=int, default=0)
     parser.add_argument("--separate-address", action="store_true")
+    parser.add_argument("--fuse-abg-proj", action="store_true")
+    parser.add_argument("--opt-gdn-layers", action="store_true")
+    parser.add_argument("--vjp-bv", type=int, default=128)
+    parser.add_argument("--vjp-num-warps", type=int, default=4)
     parser.add_argument("--deterministic-tape", action="store_true")
     parser.add_argument("--layer-schedule", type=str, default="all")
+    parser.add_argument("--hidden-size", type=int, default=1024)
+    parser.add_argument("--num-hidden-layers", type=int, default=24)
+    parser.add_argument("--num-heads", type=int, default=None)
+    parser.add_argument("--head-dim", type=int, default=None)
     parser.add_argument("--save-ckpt", type=Path, default=None)
     parser.add_argument("--save-ckpt-every", type=int, default=0)
     parser.add_argument("--resume-ckpt", type=Path, default=None)
+    parser.add_argument("--init-weights-from", type=Path, default=None)
+    parser.add_argument("--allow-config-mismatch", action="store_true")
     parser.add_argument("--diag-seqs", type=int, default=8)
     args = parser.parse_args()
 
@@ -263,9 +334,32 @@ def main() -> None:
     torch.cuda.manual_seed_all(args.seed)
 
     manifest = json.loads((args.cache_dir / "manifest.json").read_text(encoding="utf-8"))
-    train_tokens = np.memmap(manifest["train"]["path"], dtype=np.uint16, mode="r")
-    val_tokens = np.memmap(manifest["val"]["path"], dtype=np.uint16, mode="r")
-    val_seqs = int(manifest["val_seqs"])
+    val_manifest = (
+        json.loads((args.val_cache_dir / "manifest.json").read_text(encoding="utf-8"))
+        if args.val_cache_dir is not None
+        else manifest
+    )
+    train_path = Path(manifest["train"]["path"])
+    val_path = Path(val_manifest["val"]["path"])
+    if not train_path.is_file():
+        raise FileNotFoundError(f"Training token cache not found: {train_path}")
+    if not val_path.is_file():
+        raise FileNotFoundError(f"Validation token cache not found: {val_path}")
+    train_sha256 = _sha256_file_if_missing(manifest["train"]) if rank == 0 else manifest["train"].get("sha256", "")
+    val_sha256 = _sha256_file_if_missing(val_manifest["val"]) if rank == 0 else val_manifest["val"].get("sha256", "")
+    train_tokens = np.memmap(train_path, dtype=np.uint16, mode="r")
+    val_tokens = np.memmap(val_path, dtype=np.uint16, mode="r")
+    val_seqs = int(val_manifest.get("val_seqs", len(val_tokens) // args.seq_len))
+    if val_seqs * args.seq_len > len(val_tokens):
+        val_seqs = len(val_tokens) // args.seq_len
+
+    total_steps = (1 + args.warmup_steps + args.measure_steps) if args.mode == "benchmark" else args.train_steps
+    tokens_per_step = world_size * args.grad_accum * args.micro_batch_size * args.seq_len
+    if args.mode == "train" and (total_steps * tokens_per_step) > len(train_tokens):
+        raise ValueError(
+            f"Requested {total_steps} steps x {tokens_per_step:,} tok/step = "
+            f"{total_steps * tokens_per_step:,} tokens exceeds train cache size {len(train_tokens):,}"
+        )
 
     model = build_unified_model(
         args.candidate,
@@ -285,11 +379,24 @@ def main() -> None:
         b_scalar_gamma=args.b_scalar_gamma,
         init_gamma=args.init_gamma,
         rerank_topk=args.rerank_topk,
+        rerank_mode=args.rerank_mode,
         rms_norm_dynamic=args.rms_norm_dynamic,
+        dyn_norm_mode=args.dyn_norm_mode,
+        dyn_bound=args.dyn_bound,
+        dyn_tau=args.dyn_tau,
         num_shared_heads=args.num_shared_heads,
         shared_address=not args.separate_address,
+        fuse_abg_proj=args.fuse_abg_proj,
+        opt_gdn_layers=args.opt_gdn_layers,
+        vjp_bv=args.vjp_bv,
+        vjp_num_warps=args.vjp_num_warps,
         deterministic_tape=args.deterministic_tape,
         layer_schedule=args.layer_schedule,
+        hidden_size=args.hidden_size,
+        num_hidden_layers=args.num_hidden_layers,
+        num_heads=args.num_heads,
+        head_dim=args.head_dim,
+        max_position_embeddings=max(4096, args.seq_len),
     ).to(device=device)
     param_count = sum(p.numel() for p in model.parameters())
     source_sha256 = collect_source_sha256()
@@ -299,8 +406,7 @@ def main() -> None:
         )
     optimizer = build_optimizer(model, lr=args.lr, weight_decay=args.weight_decay)
 
-    total_steps = (1 + args.warmup_steps + args.measure_steps) if args.mode == "benchmark" else args.train_steps
-    tokens_per_step = world_size * args.grad_accum * args.micro_batch_size * args.seq_len
+    max_train_seqs = len(train_tokens) // args.seq_len
     diag_batches = [
         torch.from_numpy(np.asarray(val_tokens[i * args.seq_len : (i + 1) * args.seq_len], dtype=np.int64))
         .unsqueeze(0)
@@ -311,13 +417,13 @@ def main() -> None:
     def fetch_microbatch(step_idx: int, micro_idx: int) -> torch.Tensor:
         base_seq = (step_idx * args.grad_accum + micro_idx) * args.micro_batch_size
         if args.micro_batch_size == 1:
-            global_seq = base_seq * world_size + rank
+            global_seq = (base_seq * world_size + rank) % max_train_seqs
             start = global_seq * args.seq_len
             arr = np.asarray(train_tokens[start : start + args.seq_len], dtype=np.int64)
             return torch.from_numpy(arr).unsqueeze(0).to(device=device, non_blocking=True)
         rows = []
         for b_idx in range(args.micro_batch_size):
-            global_seq = (base_seq + b_idx) * world_size + rank
+            global_seq = ((base_seq + b_idx) * world_size + rank) % max_train_seqs
             start = global_seq * args.seq_len
             rows.append(np.asarray(train_tokens[start : start + args.seq_len], dtype=np.int64))
         return torch.from_numpy(np.stack(rows, axis=0)).to(device=device, non_blocking=True)
@@ -352,30 +458,74 @@ def main() -> None:
         "b_scalar_gamma": args.b_scalar_gamma,
         "init_gamma": args.init_gamma,
         "rerank_topk": args.rerank_topk,
+        "rerank_mode": args.rerank_mode,
         "rms_norm_dynamic": args.rms_norm_dynamic,
+        "dyn_norm_mode": args.dyn_norm_mode or ("rms" if args.rms_norm_dynamic else "none"),
+        "dyn_bound": args.dyn_bound,
+        "dyn_tau": args.dyn_tau,
         "num_shared_heads": args.num_shared_heads,
         "shared_address": not args.separate_address,
+        "fuse_abg_proj": args.fuse_abg_proj,
+        "opt_gdn_layers": args.opt_gdn_layers,
+        "vjp_bv": args.vjp_bv,
+        "vjp_num_warps": args.vjp_num_warps,
         "deterministic_tape": args.deterministic_tape,
         "layer_schedule": args.layer_schedule,
+        "hidden_size": args.hidden_size,
+        "num_hidden_layers": args.num_hidden_layers,
+        "wall_budget_seconds": args.wall_budget_seconds,
+        "resume_ckpt": str(args.resume_ckpt) if args.resume_ckpt is not None else None,
+        "init_weights_from": str(args.init_weights_from) if args.init_weights_from is not None else None,
+        "val_cache_dir": str(args.val_cache_dir) if args.val_cache_dir is not None else str(args.cache_dir),
     }
 
     eval_history: list[dict[str, Any]] = []
     train_losses: list[float] = []
     start_step = 0
-    if args.resume_ckpt is not None:
-        ckpt = torch.load(args.resume_ckpt, map_location=device, weights_only=False)
+    bench_data_step_offset = 0
+    if args.init_weights_from is not None:
+        init_ckpt = torch.load(args.init_weights_from, map_location=device, weights_only=False)
         raw_model = model.module if hasattr(model, "module") else model
-        raw_model.load_state_dict(ckpt["model"])
-        optimizer.load_state_dict(ckpt["optimizer"])
-        start_step = int(ckpt.get("next_step", 0))
-        eval_history = list(ckpt.get("eval_history", []))
-        train_losses = list(ckpt.get("train_losses", []))
+        missing, unexpected = raw_model.load_state_dict(init_ckpt["model"], strict=False)
         if rank == 0:
             print(
-                f"[{args.candidate}] Resumed from {args.resume_ckpt} at step={start_step} "
-                f"tokens={start_step * tokens_per_step:,}",
+                f"[{args.candidate}] Warm-started weights from {args.init_weights_from} "
+                f"(missing={len(missing)}, unexpected={len(unexpected)})",
                 flush=True,
             )
+    if args.resume_ckpt is not None:
+        ckpt = torch.load(args.resume_ckpt, map_location=device, weights_only=False)
+        ckpt_cfg = ckpt.get("config", {})
+        mismatches = _verify_resume_compatibility(ckpt_cfg, run_config)
+        if mismatches and (not args.allow_config_mismatch) and args.mode == "train":
+            raise ValueError("Resume checkpoint config mismatch: " + "; ".join(mismatches))
+        raw_model = model.module if hasattr(model, "module") else model
+        raw_model.load_state_dict(ckpt["model"])
+        if args.mode == "benchmark":
+            bench_data_step_offset = int(ckpt.get("next_step", 0))
+            if rank == 0:
+                print(
+                    f"[{args.candidate}] Benchmarking trained checkpoint {args.resume_ckpt} "
+                    f"(trained_step={bench_data_step_offset}, mismatch_notes={mismatches})",
+                    flush=True,
+                )
+        else:
+            optimizer.load_state_dict(ckpt["optimizer"])
+            start_step = int(ckpt.get("next_step", 0))
+            eval_history = list(ckpt.get("eval_history", []))
+            train_losses = list(ckpt.get("train_losses", []))
+            if "rng_cpu" in ckpt and ckpt["rng_cpu"] is not None:
+                torch.set_rng_state(ckpt["rng_cpu"].cpu())
+            if "rng_cuda" in ckpt and ckpt["rng_cuda"] is not None:
+                cuda_states = ckpt["rng_cuda"]
+                if isinstance(cuda_states, list) and local_rank < len(cuda_states):
+                    torch.cuda.set_rng_state(cuda_states[local_rank].cpu(), device=device)
+            if rank == 0:
+                print(
+                    f"[{args.candidate}] Resumed from {args.resume_ckpt} at step={start_step} "
+                    f"tokens={start_step * tokens_per_step:,}",
+                    flush=True,
+                )
 
     if args.mode == "train" and start_step == 0:
         eval0 = evaluate_heldout(
@@ -402,11 +552,14 @@ def main() -> None:
     step_times_s: list[float] = []
     non_finite_count = 0
     run_start = time.perf_counter()
+    completed_steps = start_step
+    last_lr = args.lr
 
     for step in range(start_step, total_steps):
         cur_lr = lr_for_step(
             step, base_lr=args.lr, warmup_steps=args.lr_warmup_steps, horizon_steps=args.lr_horizon_steps
         )
+        last_lr = cur_lr
         for pg in optimizer.param_groups:
             pg["lr"] = cur_lr
 
@@ -417,7 +570,7 @@ def main() -> None:
             sync_ctx = (
                 model.no_sync() if (distributed and micro + 1 < args.grad_accum) else contextlib.nullcontext()
             )
-            inp = fetch_microbatch(step, micro)
+            inp = fetch_microbatch(step + bench_data_step_offset, micro)
             with sync_ctx:
                 with torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16):
                     out = model(input_ids=inp, labels=inp, use_cache=False)
@@ -437,6 +590,7 @@ def main() -> None:
             non_finite_count += 1
             raise FloatingPointError(f"[{args.candidate}] Non-finite loss at step {step}: {loss_val}")
         train_losses.append(loss_val)
+        completed_steps = step + 1
 
         if rank == 0 and (step < 5 or (step + 1) % 50 == 0 or step + 1 == total_steps):
             toks = (step + 1) * tokens_per_step
@@ -461,6 +615,7 @@ def main() -> None:
                 eval_history.append({
                     "step": step + 1,
                     "tokens": (step + 1) * tokens_per_step,
+                    "lr": cur_lr,
                     "train_loss_last20": round(sum(train_losses[-20:]) / min(20, len(train_losses)), 6),
                     "val_ce": ev["val_ce"],
                     "val_ppl": ev["val_ppl"],
@@ -494,14 +649,28 @@ def main() -> None:
             if distributed:
                 dist.barrier()
 
+        if args.mode == "train" and args.wall_budget_seconds > 0.0:
+            elapsed_now = time.perf_counter() - run_start
+            stop_flag = torch.tensor([1 if elapsed_now >= args.wall_budget_seconds else 0], device=device)
+            if distributed:
+                dist.broadcast(stop_flag, src=0)
+            if int(stop_flag.item()) == 1:
+                if rank == 0:
+                    print(
+                        f"[{args.candidate}] Reached wall budget {args.wall_budget_seconds:.1f}s at "
+                        f"step={completed_steps} tokens={completed_steps * tokens_per_step:,}",
+                        flush=True,
+                    )
+                break
+
     if args.save_ckpt is not None and args.mode == "train":
         if rank == 0:
             save_checkpoint(
                 args.save_ckpt,
                 model=model,
                 optimizer=optimizer,
-                next_step=total_steps,
-                effective_tokens=total_steps * tokens_per_step,
+                next_step=completed_steps,
+                effective_tokens=completed_steps * tokens_per_step,
                 config=run_config,
                 source_sha256=source_sha256,
                 eval_history=eval_history,
@@ -538,6 +707,8 @@ def main() -> None:
     mean_ms = statistics.mean(steady_ms) if steady_ms else 0.0
 
     if rank == 0:
+        run_config["completed_steps"] = completed_steps
+        run_config["completed_effective_tokens"] = completed_steps * tokens_per_step
         report = {
             "candidate": args.candidate,
             "mode": args.mode,
@@ -550,13 +721,13 @@ def main() -> None:
             "config": run_config,
             "checkpoint_path": str(args.save_ckpt) if args.save_ckpt is not None else None,
             "data_manifest": {
-                "train_sha256": manifest["train"]["sha256"],
-                "val_sha256": manifest["val"]["sha256"],
-                "val_scored_tokens": manifest["val_scored_tokens"],
-                "train_val_shard_overlap": manifest["train_val_shard_overlap"],
+                "train_sha256": train_sha256,
+                "val_sha256": val_sha256,
+                "val_scored_tokens": val_manifest.get("val_scored_tokens", val_seqs * (args.seq_len - 1)),
+                "train_val_shard_overlap": manifest.get("train_val_shard_overlap", []),
             },
             "throughput": {
-                "cold_step_ms": round(step_times_s[0] * 1000.0, 2),
+                "cold_step_ms": round(step_times_s[0] * 1000.0, 2) if step_times_s else 0.0,
                 "steady_window_steps": len(steady_ms),
                 "steady_p50_ms": round(p50_ms, 2),
                 "steady_p90_ms": round(p90_ms, 2),
@@ -569,6 +740,8 @@ def main() -> None:
             },
             "training": {
                 "non_finite_count": non_finite_count,
+                "completed_steps": completed_steps,
+                "last_lr": last_lr,
                 "first_loss": round(train_losses[0], 6) if train_losses else None,
                 "last_loss": round(train_losses[-1], 6) if train_losses else None,
                 "last20_loss_mean": round(sum(train_losses[-20:]) / min(20, len(train_losses)), 6) if train_losses else None,

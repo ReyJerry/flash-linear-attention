@@ -58,6 +58,14 @@ from fla.ops.state_moe.fused_router_gate import (
     fused_dyn_score_top2_bwd,
     fused_dyn_score_top2_fwd,
 )
+from fla.ops.state_moe.exact_sparse_cand_tc import (
+    build_exact_safe_candidates,
+)
+if triton is not None:
+    from fla.ops.state_moe.exact_sparse_cand_tc import (
+        _cand_sparse_dual_chunk_bwd_kernel,
+        _cand_sparse_dual_chunk_fwd_kernel,
+    )
 from fla.ops.state_moe.sparse_readout_tc import (
     build_compact_owner_queue,
     compact_owner_readout_fwd_tc,
@@ -610,6 +618,12 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
         deterministic_tape: bool,
         rms_norm_dynamic: bool,
         rerank_topk: int | None,
+        rerank_mode: str = "mask",
+        dyn_norm_mode: str | None = None,
+        dyn_bound: float = 2.0,
+        dyn_tau: float = 0.05,
+        vjp_bv: int = 128,
+        vjp_num_warps: int = 4,
     ):
         batch, length, heads, key_dim = q.shape
         value_dim = v.shape[-1]
@@ -617,6 +631,11 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
         index_dim = index_proj.shape[-1]
         has_init = initial_state is not None
         io_dtype = q.dtype
+        eff_dyn_mode = dyn_norm_mode if dyn_norm_mode is not None else ("rms" if rms_norm_dynamic else "none")
+        if eff_dyn_mode not in ("none", "rms", "tanh_cal"):
+            raise ValueError(f"Unsupported dyn_norm_mode: {eff_dyn_mode}")
+        if rerank_mode not in ("mask", "cand_sparse", "exact_margin_prune"):
+            raise ValueError(f"Unsupported rerank_mode: {rerank_mode}")
 
         # 1. Shared write-only WY/UT transition (exact, zero-sort)
         wcomp = build_write_plan_components(write_idx, num_experts, chunk_size=write_chunk_size)
@@ -687,12 +706,43 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
         static_mean = F.linear(q_mean_f, address.float()) * route_scale  # [B, T, E]
         m_io = torch.matmul(q, index_proj.to(io_dtype)).contiguous()  # [B, T, H, R]
 
-        use_rerank = (
+        cand_valid = None
+        if rerank_mode == "exact_margin_prune" and forced_read_idx is None:
+            if eff_dyn_mode != "tanh_cal":
+                raise ValueError("rerank_mode='exact_margin_prune' requires dyn_norm_mode='tanh_cal'")
+            k_cap = int(rerank_topk) if rerank_topk is not None else min(6, num_experts)
+            if read_topk <= k_cap < num_experts:
+                cand_idx_safe, cand_valid_safe, prune_stats = build_exact_safe_candidates(
+                    static_mean,
+                    gamma,
+                    read_topk=read_topk,
+                    scale=scale,
+                    dyn_bound=dyn_bound,
+                    tie_break_epsilon=tie_break_epsilon,
+                    max_cand=k_cap,
+                )
+                if prune_stats["exact_safe_fraction"] >= 1.0:
+                    use_rerank = True
+                    cand_idx = cand_idx_safe
+                    cand_valid = cand_valid_safe
+                    static_score_in = static_mean.gather(-1, cand_idx.long()).contiguous()
+                    score_e = k_cap
+                else:
+                    use_rerank = False
+                    cand_idx = torch.empty(0, device=q.device, dtype=torch.int32)
+                    static_score_in = static_mean
+                    score_e = num_experts
+            else:
+                use_rerank = False
+                cand_idx = torch.empty(0, device=q.device, dtype=torch.int32)
+                static_score_in = static_mean
+                score_e = num_experts
+        elif (
             rerank_topk is not None
             and forced_read_idx is None
             and read_topk <= rerank_topk < num_experts
-        )
-        if use_rerank:
+        ):
+            use_rerank = True
             e_arange = torch.arange(num_experts, device=q.device, dtype=static_mean.dtype)
             cand_idx = torch.topk(
                 static_mean - tie_break_epsilon * e_arange, k=rerank_topk, dim=-1, sorted=True
@@ -700,6 +750,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             static_score_in = static_mean.gather(-1, cand_idx.long()).contiguous()
             score_e = rerank_topk
         else:
+            use_rerank = False
             cand_idx = torch.empty(0, device=q.device, dtype=torch.int32)
             static_score_in = static_mean
             score_e = num_experts
@@ -707,44 +758,79 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
         ur_orig = _unpack_event_ur(event_v_new, wcomp["inverse_write_pos"], batch, length, index_dim, io_dtype)
         num_tiles = ceil(length / routing_chunk_size)
         dynamic_raw = torch.empty((batch, length, heads, score_e), device=q.device, dtype=torch.float32)
-        g_tile = torch.empty((batch, length, heads, num_experts), device=q.device, dtype=torch.float32)
         bk = max(16, triton.next_power_of_2(key_dim))
-        br = max(16, triton.next_power_of_2(index_dim))
-        br_z = max(4, triton.next_power_of_2(index_dim))
-        be = max(16, triton.next_power_of_2(num_experts))
-        _exact_dual_chunk_fused_fwd_kernel[(batch * num_tiles, heads)](
-            q.contiguous(),
-            k.contiguous(),
-            m_io,
-            ur_orig.contiguous(),
-            g.float().contiguous(),
-            write_idx.contiguous(),
-            boundary_z.contiguous(),
-            cand_idx if use_rerank else write_idx.contiguous(),
-            dynamic_raw,
-            g_tile,
-            length,
-            num_tiles,
-            num_experts,
-            H=heads,
-            K=key_dim,
-            R=index_dim,
-            CT=routing_chunk_size,
-            BK=bk,
-            BR=br,
-            BR_Z=br_z,
-            BE=be,
-            BER=be * br_z,
-            HAS_CAND=use_rerank,
-            KC=rerank_topk if use_rerank else 1,
-            num_warps=4,
+        use_cand_sparse = (
+            use_rerank
+            and rerank_mode in ("cand_sparse", "exact_margin_prune")
+            and q.is_cuda
+            and triton is not None
         )
+        if use_cand_sparse:
+            g_orig = g.float().contiguous()
+            g_tile = torch.empty((batch, length, heads, score_e), device=q.device, dtype=torch.float32)
+            _cand_sparse_dual_chunk_fwd_kernel[(batch * num_tiles, heads)](
+                q.contiguous(),
+                k.contiguous(),
+                m_io,
+                ur_orig.contiguous(),
+                g_orig,
+                write_idx.contiguous(),
+                boundary_z.contiguous(),
+                cand_idx,
+                dynamic_raw,
+                g_tile,
+                length,
+                num_tiles,
+                num_experts,
+                H=heads,
+                K=key_dim,
+                R=index_dim,
+                CT=routing_chunk_size,
+                BK=bk,
+                KC=score_e,
+                num_warps=4,
+            )
+        else:
+            g_orig = torch.empty(0, device=q.device, dtype=torch.float32)
+            g_tile = torch.empty((batch, length, heads, num_experts), device=q.device, dtype=torch.float32)
+            br = max(16, triton.next_power_of_2(index_dim))
+            br_z = max(4, triton.next_power_of_2(index_dim))
+            be = max(16, triton.next_power_of_2(num_experts))
+            _exact_dual_chunk_fused_fwd_kernel[(batch * num_tiles, heads)](
+                q.contiguous(),
+                k.contiguous(),
+                m_io,
+                ur_orig.contiguous(),
+                g.float().contiguous(),
+                write_idx.contiguous(),
+                boundary_z.contiguous(),
+                cand_idx if use_rerank else write_idx.contiguous(),
+                dynamic_raw,
+                g_tile,
+                length,
+                num_tiles,
+                num_experts,
+                H=heads,
+                K=key_dim,
+                R=index_dim,
+                CT=routing_chunk_size,
+                BK=bk,
+                BR=br,
+                BR_Z=br_z,
+                BE=be,
+                BER=be * br_z,
+                HAS_CAND=use_rerank,
+                KC=score_e if use_rerank else 1,
+                num_warps=4,
+            )
 
         use_fused_score = (
             q.is_cuda
             and triton is not None
             and read_topk == 2
             and forced_read_idx is None
+            and eff_dyn_mode in ("none", "rms")
+            and cand_valid is None
             and (
                 (gamma.ndim == 1 and gamma.numel() == heads)
                 or (gamma.ndim == 3 and gamma.shape == (batch, length, heads))
@@ -756,13 +842,16 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
                 dynamic_raw,
                 gamma,
                 scale=scale,
-                rms_norm_dynamic=rms_norm_dynamic,
+                rms_norm_dynamic=(eff_dyn_mode == "rms"),
                 compute_top2=True,
             )
         else:
-            if rms_norm_dynamic:
+            if eff_dyn_mode == "rms":
                 dyn_inv_rms = torch.rsqrt(dynamic_raw.square().mean(dim=-1, keepdim=True) + 1e-6)
                 dynamic_eff = (dynamic_raw * dyn_inv_rms) * scale
+            elif eff_dyn_mode == "tanh_cal":
+                dyn_inv_rms = torch.tanh(dynamic_raw / max(float(dyn_tau), 1e-6))
+                dynamic_eff = (float(scale) * float(dyn_bound)) * dyn_inv_rms
             else:
                 dyn_inv_rms = torch.empty(0, device=q.device)
                 dynamic_eff = dynamic_raw
@@ -770,8 +859,17 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             dyn_mean_in = (gamma_bth.unsqueeze(-1) * dynamic_eff).mean(dim=2)
             shared_in = static_score_in + dyn_mean_in
             if forced_read_idx is None:
-                e_arange = torch.arange(score_e, device=q.device, dtype=shared_in.dtype)
-                sel_scores = shared_in - tie_break_epsilon * e_arange
+                if use_rerank and cand_valid is not None:
+                    sel_scores = torch.where(
+                        cand_valid,
+                        shared_in - tie_break_epsilon * cand_idx.float(),
+                        torch.full_like(shared_in, -1.0e9),
+                    )
+                elif use_rerank:
+                    sel_scores = shared_in - tie_break_epsilon * cand_idx.float()
+                else:
+                    e_arange = torch.arange(score_e, device=q.device, dtype=shared_in.dtype)
+                    sel_scores = shared_in - tie_break_epsilon * e_arange
                 rel_read_idx = torch.topk(sel_scores, k=read_topk, dim=-1, sorted=True).indices.to(torch.int32)
             else:
                 rel_read_idx = forced_read_idx.to(device=q.device, dtype=torch.int32).contiguous()
@@ -842,6 +940,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
         ctx.save_for_backward(
             q,
             k,
+            g_orig,
             event_k,
             event_v,
             event_g,
@@ -880,9 +979,15 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
         ctx.route_scale = route_scale
         ctx.deterministic_tape = deterministic_tape
         ctx.rms_norm_dynamic = rms_norm_dynamic
+        ctx.eff_dyn_mode = eff_dyn_mode
+        ctx.dyn_bound = float(dyn_bound)
+        ctx.dyn_tau = max(float(dyn_tau), 1e-6)
         ctx.use_fused_score = use_fused_score
         ctx.use_rerank = use_rerank
-        ctx.rerank_topk = rerank_topk if use_rerank else 1
+        ctx.use_cand_sparse = use_cand_sparse
+        ctx.rerank_topk = score_e if use_rerank else 1
+        ctx.vjp_bv = int(vjp_bv)
+        ctx.vjp_num_warps = int(vjp_num_warps)
         ctx.mark_non_differentiable(read_idx)
         return output, final_state, read_idx, read_weight, shared_scores, static_mean, dyn_mean
 
@@ -901,6 +1006,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
         (
             q,
             k,
+            g_orig,
             event_k,
             event_v,
             event_g,
@@ -968,11 +1074,12 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
                 num_streams=num_streams,
                 query_tile=64,
                 rows_per_task=256,
-                bv=128,
+                bv=ctx.vjp_bv,
                 deterministic_tape=ctx.deterministic_tape,
                 owner_queue=ctx.owner_queue,
                 init_queue=ctx.init_queue,
                 keep_fp32_grads=True,
+                vjp_num_warps=ctx.vjp_num_warps,
             )
         else:
             d_q_read = torch.zeros_like(q, dtype=torch.float32)
@@ -1010,7 +1117,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
                 dyn_inv_rms,
                 gamma,
                 scale=scale,
-                rms_norm_dynamic=ctx.rms_norm_dynamic,
+                rms_norm_dynamic=(ctx.eff_dyn_mode == "rms"),
             )
         else:
             dot_rw = (read_weight * d_rw_total).sum(dim=-1, keepdim=True)
@@ -1023,19 +1130,26 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             d_dyn_mean = d_shared + (0.0 if g_dyn_in is None else g_dyn_in.float())
             d_dyn_ph_scaled = (d_dyn_mean / float(heads)).unsqueeze(2).expand(batch, length, heads, score_e)
             gamma_bth = _broadcast_gamma_exact(gamma, batch, length, heads)
-            if ctx.rms_norm_dynamic:
+            if ctx.eff_dyn_mode == "rms":
                 u_norm = dynamic_raw * dyn_inv_rms
                 dynamic_eff = u_norm * scale
+            elif ctx.eff_dyn_mode == "tanh_cal":
+                u_norm = dyn_inv_rms
+                dynamic_eff = (scale * ctx.dyn_bound) * u_norm
             else:
                 u_norm = dynamic_raw
                 dynamic_eff = dynamic_raw
             d_gamma_bth = (d_dyn_ph_scaled * dynamic_eff).sum(dim=-1)
             d_gamma = _reduce_gamma_grad(d_gamma_bth, gamma.shape, gamma.dtype)
             d_dyn_eff = d_dyn_ph_scaled * gamma_bth.unsqueeze(-1)
-            if ctx.rms_norm_dynamic:
+            if ctx.eff_dyn_mode == "rms":
                 d_u = d_dyn_eff * scale
                 c_rms = (d_u * u_norm).mean(dim=-1, keepdim=True)
                 d_dyn = (dyn_inv_rms * (d_u - u_norm * c_rms)).contiguous()
+            elif ctx.eff_dyn_mode == "tanh_cal":
+                d_dyn = (
+                    d_dyn_eff * ((scale * ctx.dyn_bound / ctx.dyn_tau) * (1.0 - u_norm * u_norm))
+                ).contiguous()
             else:
                 d_dyn = d_dyn_eff.contiguous()
         if use_rerank:
@@ -1064,48 +1178,83 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
         d_m_io = torch.empty((batch, length, heads, index_dim), device=q.device, dtype=q.dtype)
         d_ur_local = torch.empty((batch, length, heads, index_dim), device=q.device, dtype=torch.float32)
         d_g_local = torch.empty((batch, length, heads), device=q.device, dtype=torch.float32)
-        d_boundary_z = torch.empty(
-            (batch, num_tiles, heads, key_dim, num_experts, index_dim),
-            device=q.device,
-            dtype=torch.float32,
-        )
 
         bk = max(16, triton.next_power_of_2(key_dim))
-        br = max(16, triton.next_power_of_2(index_dim))
-        br_z = max(4, triton.next_power_of_2(index_dim))
-        be = max(16, triton.next_power_of_2(num_experts))
-        _exact_dual_chunk_fused_bwd_kernel[(batch * num_tiles, heads)](
-            d_dyn,
-            q.contiguous(),
-            k.contiguous(),
-            m_io,
-            ur_orig,
-            write_idx.contiguous(),
-            boundary_z.contiguous(),
-            g_tile,
-            cand_idx if use_rerank else write_idx.contiguous(),
-            d_q_dyn,
-            d_k_local,
-            d_m_io,
-            d_ur_local,
-            d_g_local,
-            d_boundary_z,
-            length,
-            num_tiles,
-            num_experts,
-            H=heads,
-            K=key_dim,
-            R=index_dim,
-            CT=routing_chunk_size,
-            BK=bk,
-            BR=br,
-            BR_Z=br_z,
-            BE=be,
-            BER=be * br_z,
-            HAS_CAND=use_rerank,
-            KC=ctx.rerank_topk if use_rerank else 1,
-            num_warps=4,
-        )
+        if ctx.use_cand_sparse:
+            d_boundary_z = torch.zeros(
+                (batch, num_tiles, heads, key_dim, num_experts, index_dim),
+                device=q.device,
+                dtype=torch.float32,
+            )
+            _cand_sparse_dual_chunk_bwd_kernel[(batch * num_tiles, heads)](
+                d_dyn,
+                q.contiguous(),
+                k.contiguous(),
+                m_io,
+                ur_orig,
+                g_orig,
+                write_idx.contiguous(),
+                boundary_z.contiguous(),
+                cand_idx,
+                g_tile,
+                d_q_dyn,
+                d_k_local,
+                d_m_io,
+                d_ur_local,
+                d_g_local,
+                d_boundary_z,
+                length,
+                num_tiles,
+                num_experts,
+                H=heads,
+                K=key_dim,
+                R=index_dim,
+                CT=routing_chunk_size,
+                BK=bk,
+                KC=ctx.rerank_topk,
+                num_warps=4,
+            )
+        else:
+            d_boundary_z = torch.empty(
+                (batch, num_tiles, heads, key_dim, num_experts, index_dim),
+                device=q.device,
+                dtype=torch.float32,
+            )
+            br = max(16, triton.next_power_of_2(index_dim))
+            br_z = max(4, triton.next_power_of_2(index_dim))
+            be = max(16, triton.next_power_of_2(num_experts))
+            _exact_dual_chunk_fused_bwd_kernel[(batch * num_tiles, heads)](
+                d_dyn,
+                q.contiguous(),
+                k.contiguous(),
+                m_io,
+                ur_orig,
+                write_idx.contiguous(),
+                boundary_z.contiguous(),
+                g_tile,
+                cand_idx if use_rerank else write_idx.contiguous(),
+                d_q_dyn,
+                d_k_local,
+                d_m_io,
+                d_ur_local,
+                d_g_local,
+                d_boundary_z,
+                length,
+                num_tiles,
+                num_experts,
+                H=heads,
+                K=key_dim,
+                R=index_dim,
+                CT=routing_chunk_size,
+                BK=bk,
+                BR=br,
+                BR_Z=br_z,
+                BE=be,
+                BER=be * br_z,
+                HAS_CAND=use_rerank,
+                KC=ctx.rerank_topk if use_rerank else 1,
+                num_warps=4,
+            )
 
         # 4. Projection gradients for index_proj and merged d_q
         d_index_proj = torch.matmul(
@@ -1222,6 +1371,12 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             None,
             None,
             None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
         )
 
 
@@ -1255,6 +1410,12 @@ def fast_exact_projected_state_routing(
     beta_is_effective: bool = False,
     return_metadata: bool = False,
     rerank_topk: int | None = None,
+    rerank_mode: str = "mask",
+    dyn_norm_mode: str | None = None,
+    dyn_bound: float = 2.0,
+    dyn_tau: float = 0.05,
+    vjp_bv: int = 128,
+    vjp_num_warps: int = 4,
 ):
     """Dual-Chunk BF16 Tensor Core Exact Projected State Routing (D)."""
     if index_dim is None:
@@ -1310,6 +1471,12 @@ def fast_exact_projected_state_routing(
             bool(deterministic_tape),
             bool(rms_norm_dynamic),
             None if rerank_topk is None else int(rerank_topk),
+            str(rerank_mode),
+            dyn_norm_mode,
+            float(dyn_bound),
+            float(dyn_tau),
+            int(vjp_bv),
+            int(vjp_num_warps),
         )
     )
     if not return_metadata:

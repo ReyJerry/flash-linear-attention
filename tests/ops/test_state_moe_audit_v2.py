@@ -1,0 +1,614 @@
+# Copyright (c) 2026, State MoE GDN Round 1 contributors
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Audit v2 verification suite (CPU pure-PyTorch oracle tests + H20 CUDA production gates).
+
+Covers:
+1. Exact O(1) recurrent decode & arbitrary-split prefill/decode parity (M1, M2, S, B, D).
+2. Provably exact static-margin pruning under bounded ``tanh_cal`` (bit-exact Top-2 + grads).
+3. Candidate-major Dual-Chunk score forward & backward parity vs step-by-step recurrent oracle.
+4. Mathematical verification of deadzone vs ema_legacy router bias rescue at max=2.0.
+5. CUDA H20 tests: candidate-major Triton kernel parity, Wave 4 VJP tiling (bv=64, warps=8),
+   production shapes (H=8, E=16, B=1/2, T=4096/8192), extreme collapse & sentinel routes,
+   chunk-size invariance (64 vs 128), G64 vs G64_opt bit-level checkpoint & gradient parity,
+   UnifiedStateMoELayer FLA Cache prefill/decode parity, and checkpoint resume equivalence.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import math
+import sys
+import types
+from pathlib import Path
+
+import pytest
+import torch
+import torch.nn.functional as F
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load_pure_torch_modules():
+    """Import recurrent_decode and exact_sparse_cand_tc even on CPU-only dev hosts lacking einops."""
+    try:
+        from fla.ops.state_moe import exact_sparse_cand_tc as esc
+        from fla.ops.state_moe import recurrent_decode as rd
+        return rd, esc
+    except ModuleNotFoundError:
+        # Minimal namespace stub for pure-PyTorch CPU testing when optional GPU deps are absent
+        for pkg in ("fla", "fla.ops", "fla.ops.state_moe"):
+            if pkg not in sys.modules:
+                m = types.ModuleType(pkg)
+                m.__path__ = [str(_REPO_ROOT / pkg.replace(".", "/"))]
+                sys.modules[pkg] = m
+
+        def _load_file(mod_name: str, rel_path: str):
+            spec = importlib.util.spec_from_file_location(mod_name, _REPO_ROOT / rel_path)
+            assert spec is not None and spec.loader is not None
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[mod_name] = mod
+            spec.loader.exec_module(mod)
+            return mod
+
+        rd = _load_file("fla.ops.state_moe.recurrent_decode", "fla/ops/state_moe/recurrent_decode.py")
+        esc = _load_file("fla.ops.state_moe.exact_sparse_cand_tc", "fla/ops/state_moe/exact_sparse_cand_tc.py")
+        return rd, esc
+
+
+RD, ESC = _load_pure_torch_modules()
+HAS_CUDA = torch.cuda.is_available()
+
+
+# ---------------------------------------------------------------------------
+# A. Pure-PyTorch CPU-runnable mathematical & reference tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "arch_mode,dyn_norm_mode,rerank_topk",
+    [
+        ("m1", "none", None),
+        ("m2", "none", None),
+        ("s", "none", None),
+        ("b", "rms", None),
+        ("b", "tanh_cal", None),
+        ("d", "none", None),
+        ("d", "rms", None),
+        ("d", "tanh_cal", None),
+        ("d", "rms", 4),
+    ],
+)
+def test_recurrent_decode_prefill_split_parity_cpu(arch_mode: str, dyn_norm_mode: str, rerank_topk: int | None):
+    """Full-sequence recurrence must match prefill(0..97) + single-step decode(97..140) across M=64."""
+    torch.manual_seed(1234)
+    B, T, H, E, K, V, R = 2, 140, 4, 8, 16, 24, 4
+    split = 97  # intentionally NOT a multiple of refresh_interval=64
+    q = F.normalize(torch.randn(B, T, H, K), p=2, dim=-1)
+    k = F.normalize(torch.randn(B, T, H, K), p=2, dim=-1)
+    v = torch.randn(B, T, H, V)
+    g = -F.softplus(torch.randn(B, T, H) - 1.5)
+    beta_eff = torch.sigmoid(torch.randn(B, T, H)) * 0.5
+    write_idx = torch.randint(0, E, (B, T), dtype=torch.int32)
+    read_idx = torch.stack(
+        [torch.randint(0, E, (B, T), dtype=torch.int32), torch.randint(0, E, (B, T), dtype=torch.int32)], dim=-1
+    )
+    read_weight = torch.softmax(torch.randn(B, T, 2), dim=-1)
+    address = F.normalize(torch.randn(E, K), p=2, dim=-1)
+    index_proj = torch.randn(K, R) * (K**-0.5)
+    gamma = torch.linspace(0.6, 1.4, H)
+
+    full_out, full_cache, full_meta = RD.state_moe_recurrent_sequence_ref(
+        q, k, v, g, beta_eff, write_idx,
+        arch_mode=arch_mode,
+        num_experts=E,
+        read_topk=1 if arch_mode == "m1" else 2,
+        read_idx=read_idx if arch_mode in ("m2", "s") else None,
+        read_weight=read_weight if arch_mode in ("m2", "s") else None,
+        address=address if arch_mode in ("b", "d") else None,
+        index_proj=index_proj if arch_mode in ("b", "d") else None,
+        gamma=gamma if arch_mode in ("b", "d") else None,
+        refresh_interval=64,
+        dyn_norm_mode=dyn_norm_mode,
+        rerank_topk=rerank_topk,
+    )
+
+    pre_out, cache, pre_meta = RD.state_moe_recurrent_sequence_ref(
+        q[:, :split], k[:, :split], v[:, :split], g[:, :split], beta_eff[:, :split], write_idx[:, :split],
+        arch_mode=arch_mode,
+        num_experts=E,
+        read_topk=1 if arch_mode == "m1" else 2,
+        read_idx=read_idx[:, :split] if arch_mode in ("m2", "s") else None,
+        read_weight=read_weight[:, :split] if arch_mode in ("m2", "s") else None,
+        address=address if arch_mode in ("b", "d") else None,
+        index_proj=index_proj if arch_mode in ("b", "d") else None,
+        gamma=gamma if arch_mode in ("b", "d") else None,
+        refresh_interval=64,
+        dyn_norm_mode=dyn_norm_mode,
+        rerank_topk=rerank_topk,
+    )
+    dec_outs = [pre_out]
+    dec_ridx = [pre_meta["read_idx"]]
+    for t in range(split, T):
+        o_t, cache, m_t = RD.state_moe_single_step(
+            q[:, t : t + 1], k[:, t : t + 1], v[:, t : t + 1], g[:, t : t + 1], beta_eff[:, t : t + 1],
+            write_idx[:, t : t + 1], cache,
+            arch_mode=arch_mode,
+            num_experts=E,
+            read_topk=1 if arch_mode == "m1" else 2,
+            read_idx=read_idx[:, t : t + 1] if arch_mode in ("m2", "s") else None,
+            read_weight=read_weight[:, t : t + 1] if arch_mode in ("m2", "s") else None,
+            address=address if arch_mode in ("b", "d") else None,
+            index_proj=index_proj if arch_mode in ("b", "d") else None,
+            gamma=gamma if arch_mode in ("b", "d") else None,
+            refresh_interval=64,
+            dyn_norm_mode=dyn_norm_mode,
+            rerank_topk=rerank_topk,
+            return_metadata=True,
+        )
+        dec_outs.append(o_t)
+        dec_ridx.append(m_t["read_idx"])
+
+    cat_out = torch.cat(dec_outs, dim=1)
+    cat_ridx = torch.cat(dec_ridx, dim=1)
+    assert torch.equal(cat_ridx, full_meta["read_idx"])
+    assert (cat_out - full_out).abs().max().item() < 1e-6
+    assert (cache.routed_state - full_cache.routed_state).abs().max().item() < 1e-6
+    assert cache.step_pos == T
+
+
+@pytest.mark.parametrize("static_scale,max_cand", [(0.4, 6), (1.5, 4), (0.05, 6), (0.0, 4)])
+def test_exact_margin_prune_bit_exact_and_grad_parity_cpu(static_scale: float, max_cand: int):
+    """Exact margin pruning under tanh_cal must be bit-exact vs brute-force all-E (indices, weights, grads)."""
+    torch.manual_seed(777)
+    B, T, H, E = 2, 128, 8, 16
+    scale = 64.0**-0.5
+    dyn_bound = 2.0
+    dyn_tau = 0.05
+    tb = 1e-7
+
+    st_base = torch.randn(B, T, E) * static_scale
+    # Inject deliberate near-ties and exact ties
+    st_base[0, :8, :4] = 0.25
+    raw_base = torch.randn(B, T, H, E) * 0.08
+    gam_base = torch.linspace(0.4, 1.3, H)
+
+    st1 = st_base.clone().requires_grad_(True)
+    raw1 = raw_base.clone().requires_grad_(True)
+    gam1 = gam_base.clone().requires_grad_(True)
+    # Brute-force all-E reference
+    dyn_eff_all = RD.compute_dynamic_score_eff(raw1, scale=scale, dyn_norm_mode="tanh_cal", dyn_bound=dyn_bound, dyn_tau=dyn_tau)
+    sc_all = st1 + (gam1.view(1, 1, H, 1) * dyn_eff_all).mean(dim=2)
+    e_ar = torch.arange(E, dtype=sc_all.dtype)
+    ref_idx = torch.topk(sc_all - tb * e_ar, k=2, dim=-1, sorted=True).indices.to(torch.int32)
+    ref_wt = torch.softmax(sc_all.gather(-1, ref_idx.long()), dim=-1)
+    grad_w = torch.randn_like(ref_wt)
+    (ref_wt * grad_w).sum().backward()
+
+    st2 = st_base.clone().requires_grad_(True)
+    raw2 = raw_base.clone().requires_grad_(True)
+    gam2 = gam_base.clone().requires_grad_(True)
+    pr_idx, pr_wt, stats = ESC.exact_margin_prune_routing_ref(
+        st2, raw2, gam2,
+        read_topk=2, scale=scale, dyn_bound=dyn_bound, dyn_tau=dyn_tau,
+        tie_break_epsilon=tb, max_cand=max_cand,
+    )
+    (pr_wt * grad_w).sum().backward()
+
+    assert torch.equal(pr_idx, ref_idx), f"Exact margin prune mismatch (stats={stats})"
+    assert (pr_wt - ref_wt).abs().max().item() < 1e-6
+    assert (st2.grad - st1.grad).abs().max().item() < 1e-6
+    assert (raw2.grad - raw1.grad).abs().max().item() < 1e-6
+    assert (gam2.grad - gam1.grad).abs().max().item() < 1e-6
+    if static_scale >= 1.5:
+        assert stats["top2_only_fraction"] > 0.15
+        assert stats["mean_active_experts"] < E * 0.5
+
+
+def test_cand_sparse_dual_chunk_score_ref_vs_recurrent_cpu():
+    """Candidate-major Dual-Chunk score & autograd must match exact step-by-step Z_t recurrence."""
+    torch.manual_seed(2026)
+    B, T, H, E, K, R, KC, CT = 2, 150, 4, 8, 16, 4, 4, 64
+    q = torch.randn(B, T, H, K, requires_grad=True)
+    k = torch.randn(B, T, H, K, requires_grad=True)
+    m = torch.randn(B, T, H, R, requires_grad=True)
+    ur = torch.randn(B, T, H, R, requires_grad=True)
+    g = (-F.softplus(torch.randn(B, T, H) - 1.0)).detach().requires_grad_(True)
+    write_idx = torch.randint(0, E, (B, T), dtype=torch.int32)
+    cand_idx = torch.topk(torch.randn(B, T, E), k=KC, dim=-1).indices.to(torch.int32)
+
+    # Build exact step-by-step Z_t recurrence and record pre-tile boundary Z_pre
+    num_tiles = math.ceil(T / CT)
+    z_cur = torch.zeros(B, H, E, K, R)
+    z_pre_list = []
+    ref_scores_t = []
+    for t in range(T):
+        if t % CT == 0:
+            z_pre_list.append(z_cur.permute(0, 1, 3, 2, 4))  # [B, H, K, E, R]
+        # Update written expert e = write_idx[:, t]
+        w_t = write_idx[:, t].long()  # [B]
+        z_next = z_cur.clone()
+        for b in range(B):
+            ew = int(w_t[b].item())
+            dec = torch.exp(g[b, t]).view(H, 1, 1)
+            upd = k[b, t].unsqueeze(-1) * ur[b, t].unsqueeze(-2)  # [H, K, R]
+            z_next[b, :, ew] = z_cur[b, :, ew] * dec + upd
+        z_cur = z_next
+        # Score candidates for token t
+        sc_c = []
+        for ci in range(KC):
+            ce = cand_idx[:, t, ci].long()
+            z_sel = torch.stack([z_cur[b, :, int(ce[b].item())] for b in range(B)], dim=0)  # [B, H, K, R]
+            sc_c.append(torch.einsum("bhk,bhkr,bhr->bh", q[:, t], z_sel, m[:, t]))
+        ref_scores_t.append(torch.stack(sc_c, dim=-1))  # [B, H, KC]
+    ref_dyn = torch.stack(ref_scores_t, dim=1)  # [B, T, H, KC]
+    boundary_z = torch.stack(z_pre_list, dim=1).detach().requires_grad_(True)  # [B, num_tiles, H, K, E, R]
+
+    # Re-evaluate using exact candidate-major Dual-Chunk formula
+    q2 = q.detach().clone().requires_grad_(True)
+    k2 = k.detach().clone().requires_grad_(True)
+    m2 = m.detach().clone().requires_grad_(True)
+    ur2 = ur.detach().clone().requires_grad_(True)
+    g2 = g.detach().clone().requires_grad_(True)
+    cand_dyn = ESC.cand_sparse_dual_chunk_score_ref(
+        q2, k2, m2, ur2, g2, write_idx, boundary_z, cand_idx, routing_chunk_size=CT
+    )
+    scale_ref = max(float(ref_dyn.abs().max().item()), 1.0)
+    assert (cand_dyn - ref_dyn).abs().max().item() / scale_ref < 1e-5
+
+    # Verify autograd wrt Q and M (which do not cross tile boundaries)
+    gw = torch.randn_like(ref_dyn)
+    (ref_dyn * gw).sum().backward()
+    (cand_dyn * gw).sum().backward()
+    assert (q2.grad - q.grad).abs().max().item() / max(float(q.grad.abs().max().item()), 1.0) < 1e-5
+    assert (m2.grad - m.grad).abs().max().item() / max(float(m.grad.abs().max().item()), 1.0) < 1e-5
+
+
+def test_deadzone_bias_symmetric_rescue_at_max2_cpu():
+    """Verify AUDIT_CORRECTIONS fixed-point math: deadzone delivers ~4.0-sigma swing on partial collapse vs 1.0-sigma ema_legacy."""
+    E = 16
+    # Fixed-point restoring swing under partial collapse (8 active at ratio=2.0, 8 underused at ratio=0.0)
+    ratios_8v8 = torch.tensor([2.0] * 8 + [0.0] * 8)
+    b_ema = torch.zeros(E)
+    b_dz = torch.zeros(E)
+    for _ in range(1000):
+        b_ema = (b_ema * 0.9 + 0.05 * (1.0 - ratios_8v8)).clamp(-2.0, 2.0)
+        delta = torch.where(
+            ratios_8v8 > 2.5,
+            torch.full_like(ratios_8v8, -0.02),
+            torch.where(ratios_8v8 < 0.4, torch.full_like(ratios_8v8, 0.02), torch.zeros_like(ratios_8v8)),
+        )
+        in_band = (ratios_8v8 >= 0.4) & (ratios_8v8 <= 2.5)
+        b_dz = torch.where(in_band, b_dz * 0.99, b_dz + delta)
+        b_dz = (b_dz - b_dz.mean()).clamp(-2.0, 2.0)
+    ema_swing = float((b_ema.max() - b_ema.min()).item())
+    dz_swing = float((b_dz.max() - b_dz.min()).item())
+    assert abs(ema_swing - 1.0) < 0.02
+    assert dz_swing > 3.9  # ~3.973 sigma vs 1.000 sigma
+
+    # Active rescue test: 8 experts favored by +2.0 sigma over 8 unfavored experts
+    # ema_legacy (1.0 sigma cap) stays permanently collapsed on the 8 active experts; deadzone rescues all 16!
+    raw_8v8 = torch.tensor([1.0] * 8 + [-1.0] * 8)  # 2.0 sigma gap between active and inactive halves
+    assert float((raw_8v8[:8].min() - raw_8v8[8:].max()).item()) == 2.0
+    assert float(((raw_8v8 + b_ema)[:8].min() - (raw_8v8 + b_ema)[8:].max()).item()) > 0.9  # ema_legacy fails to cross
+    assert float(((raw_8v8 + b_dz)[8:].min() - (raw_8v8 + b_dz)[:8].max()).item()) > 1.8  # deadzone decisively crosses
+
+
+# ---------------------------------------------------------------------------
+# B. H20 CUDA production kernel, layer, cache, and resume verification tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(not HAS_CUDA, reason="CUDA H20 test")
+@pytest.mark.parametrize("kc", [4, 6])
+def test_cand_sparse_triton_fwd_bwd_parity_cuda(kc: int):
+    """Verify _cand_sparse_dual_chunk_fwd/bwd Triton kernels match cand_sparse_dual_chunk_score_ref."""
+    import triton
+    from fla.ops.state_moe.exact_sparse_cand_tc import (
+        _cand_sparse_dual_chunk_bwd_kernel,
+        _cand_sparse_dual_chunk_fwd_kernel,
+        cand_sparse_dual_chunk_score_ref,
+    )
+
+    torch.manual_seed(42)
+    device = torch.device("cuda")
+    B, T, H, E, K, R, CT = 2, 150, 8, 16, 64, 4, 64
+    num_tiles = math.ceil(T / CT)
+    q = F.normalize(torch.randn(B, T, H, K, device=device, dtype=torch.bfloat16), p=2, dim=-1)
+    k = F.normalize(torch.randn(B, T, H, K, device=device, dtype=torch.bfloat16), p=2, dim=-1)
+    m = torch.randn(B, T, H, R, device=device, dtype=torch.bfloat16) * 0.25
+    ur = torch.randn(B, T, H, R, device=device, dtype=torch.bfloat16) * 0.25
+    g = (-F.softplus(torch.randn(B, T, H, device=device, dtype=torch.float32) - 1.5)).contiguous()
+    write_idx = torch.randint(0, E, (B, T), device=device, dtype=torch.int32)
+    z_pre = (torch.randn(B, num_tiles, H, K, E, R, device=device, dtype=torch.bfloat16) * 0.1).contiguous()
+    cand_idx = torch.topk(torch.randn(B, T, E, device=device), k=kc, dim=-1).indices.to(torch.int32).contiguous()
+
+    # Triton forward
+    dyn_tri = torch.empty((B, T, H, kc), device=device, dtype=torch.float32)
+    g_cand_tri = torch.empty((B, T, H, kc), device=device, dtype=torch.float32)
+    bk = max(16, triton.next_power_of_2(K))
+    _cand_sparse_dual_chunk_fwd_kernel[(B * num_tiles, H)](
+        q.contiguous(), k.contiguous(), m.contiguous(), ur.contiguous(), g,
+        write_idx.contiguous(), z_pre, cand_idx, dyn_tri, g_cand_tri,
+        T, num_tiles, E, H=H, K=K, R=R, CT=CT, BK=bk, KC=kc, num_warps=4,
+    )
+
+    # PyTorch FP32 reference on the same BF16 inputs
+    q_r = q.float().detach().requires_grad_(True)
+    k_r = k.float().detach().requires_grad_(True)
+    m_r = m.float().detach().requires_grad_(True)
+    ur_r = ur.float().detach().requires_grad_(True)
+    g_r = g.float().detach().requires_grad_(True)
+    z_r = z_pre.float().detach().requires_grad_(True)
+    dyn_ref = cand_sparse_dual_chunk_score_ref(q_r, k_r, m_r, ur_r, g_r, write_idx, z_r, cand_idx, routing_chunk_size=CT)
+    assert (dyn_tri - dyn_ref).abs().max().item() < 2e-3
+
+    # Backward parity
+    d_dyn = torch.randn_like(dyn_tri)
+    (dyn_ref * d_dyn).sum().backward()
+    dq_t = torch.empty((B, T, H, K), device=device, dtype=torch.float32)
+    dk_t = torch.empty((B, T, H, K), device=device, dtype=torch.float32)
+    dm_t = torch.empty((B, T, H, R), device=device, dtype=q.dtype)
+    dur_t = torch.empty((B, T, H, R), device=device, dtype=torch.float32)
+    dg_t = torch.empty((B, T, H), device=device, dtype=torch.float32)
+    dz_t = torch.zeros((B, num_tiles, H, K, E, R), device=device, dtype=torch.float32)
+    _cand_sparse_dual_chunk_bwd_kernel[(B * num_tiles, H)](
+        d_dyn, q.contiguous(), k.contiguous(), m.contiguous(), ur.contiguous(), g,
+        write_idx.contiguous(), z_pre, cand_idx, g_cand_tri,
+        dq_t, dk_t, dm_t, dur_t, dg_t, dz_t,
+        T, num_tiles, E, H=H, K=K, R=R, CT=CT, BK=bk, KC=kc, num_warps=4,
+    )
+    for name, tri_g, ref_g in (
+        ("dq", dq_t, q_r.grad),
+        ("dk", dk_t, k_r.grad),
+        ("dm", dm_t.float(), m_r.grad),
+        ("dur", dur_t, ur_r.grad),
+        ("dg", dg_t, g_r.grad),
+        ("dz", dz_t, z_r.grad),
+    ):
+        rel = (tri_g - ref_g).abs().max().item() / max(ref_g.abs().max().item(), 1.0)
+        assert rel < 1.5e-2, f"cand_sparse bwd mismatch on {name}: rel={rel:.4e}"
+
+
+@pytest.mark.skipif(not HAS_CUDA, reason="CUDA H20 test")
+def test_exact_tc_margin_prune_and_vjp_tiling_cuda():
+    """Verify exact_margin_prune (tanh_cal) & Wave 4 VJP tiling (bv=64, warps=8) parity on CUDA."""
+    from fla.ops.state_moe.exact_tc import fast_exact_projected_state_routing
+
+    torch.manual_seed(99)
+    device = torch.device("cuda")
+    B, T, H, E, K, V, R = 1, 256, 8, 16, 64, 128, 4
+    q0 = F.normalize(torch.randn(B, T, H, K, device=device, dtype=torch.bfloat16), p=2, dim=-1)
+    k0 = F.normalize(torch.randn(B, T, H, K, device=device, dtype=torch.bfloat16), p=2, dim=-1)
+    v0 = torch.randn(B, T, H, V, device=device, dtype=torch.bfloat16) * 0.5
+    g0 = -F.softplus(torch.randn(B, T, H, device=device, dtype=torch.float32) - 2.0)
+    beta0 = torch.sigmoid(torch.randn(B, T, H, device=device, dtype=torch.float32)) * 0.4
+    addr0 = F.normalize(torch.randn(E, K, device=device, dtype=torch.float32), p=2, dim=-1)
+    proj0 = torch.randn(K, R, device=device, dtype=torch.float32) * (K**-0.5)
+    gam0 = torch.full((H,), 0.4, device=device, dtype=torch.float32)
+
+    def _run(**kw):
+        q = q0.clone().requires_grad_(True)
+        k = k0.clone().requires_grad_(True)
+        v = v0.clone().requires_grad_(True)
+        g = g0.clone().requires_grad_(True)
+        b = beta0.clone().requires_grad_(True)
+        a = addr0.clone().requires_grad_(True)
+        p = proj0.clone().requires_grad_(True)
+        gm = gam0.clone().requires_grad_(True)
+        o, _, meta = fast_exact_projected_state_routing(
+            q, k, v, g, b, a, p, gm,
+            normalize_qk=False, normalize_address=False, beta_is_effective=True,
+            dyn_norm_mode="tanh_cal", dyn_bound=1.5, dyn_tau=0.05,
+            return_metadata=True, **kw,
+        )
+        go = torch.ones_like(o)
+        (o * go).sum().backward()
+        return o.detach(), meta["read_idx"].detach(), [x.grad.detach() for x in (q, k, v, g, b, a, p, gm)]
+
+    o_ref, r_ref, g_ref = _run(rerank_mode="mask", vjp_bv=128, vjp_num_warps=4)
+    o_pr, r_pr, g_pr = _run(rerank_mode="exact_margin_prune", rerank_topk=8, vjp_bv=64, vjp_num_warps=8)
+    assert torch.equal(r_ref, r_pr)
+    assert (o_ref.float() - o_pr.float()).abs().max().item() < 5e-3
+    for gr, gp in zip(g_ref, g_pr):
+        rel = (gr.float() - gp.float()).abs().max().item() / max(gr.float().abs().max().item(), 1.0)
+        assert rel < 2.5e-2
+
+
+@pytest.mark.skipif(not HAS_CUDA, reason="CUDA H20 test")
+@pytest.mark.parametrize("seq_len", [4096, 8192])
+def test_production_shapes_extreme_routes_and_chunk_invariance_cuda(seq_len: int):
+    """Test H=8, E=16, K=64, V=128 at T=4096/8192 + 100% collapse + 100% sentinel + chunk invariance."""
+    from fla.ops.state_moe.boundary_tc import fast_boundary_state_moe
+    from fla.ops.state_moe.exact_tc import fast_exact_projected_state_routing
+    from fla.ops.state_moe.sparse_readout_tc import fast_write_only_sparse_readout
+
+    torch.manual_seed(3407)
+    device = torch.device("cuda")
+    B, H, E, K, V, R = 1, 8, 16, 64, 128, 4
+    q = F.normalize(torch.randn(B, seq_len, H, K, device=device, dtype=torch.bfloat16), p=2, dim=-1).requires_grad_(True)
+    k = F.normalize(torch.randn(B, seq_len, H, K, device=device, dtype=torch.bfloat16), p=2, dim=-1).requires_grad_(True)
+    v = (torch.randn(B, seq_len, H, V, device=device, dtype=torch.bfloat16) * 0.5).requires_grad_(True)
+    g = (-F.softplus(torch.randn(B, seq_len, H, device=device, dtype=torch.float32) - 2.0)).detach().requires_grad_(True)
+    beta = (torch.sigmoid(torch.randn(B, seq_len, H, device=device, dtype=torch.float32)) * 0.4).detach().requires_grad_(True)
+    addr = F.normalize(torch.randn(E, K, device=device, dtype=torch.float32), p=2, dim=-1).detach().requires_grad_(True)
+    proj = (torch.randn(K, R, device=device, dtype=torch.float32) * (K**-0.5)).detach().requires_grad_(True)
+    gam = torch.ones(H, device=device, dtype=torch.float32, requires_grad=True)
+
+    # 1. Production T=4096/8192 forward+backward finite check on D
+    o_d, _ = fast_exact_projected_state_routing(
+        q, k, v, g, beta, addr, proj, gam,
+        normalize_qk=False, normalize_address=False, beta_is_effective=True, rms_norm_dynamic=True,
+    )
+    assert torch.isfinite(o_d).all()
+    o_d.float().mean().backward()
+    assert all(torch.isfinite(x.grad).all() for x in (q, k, v, g, beta, addr, proj, gam))
+
+    # 2. Extreme routes at T=4096: 100% single-expert write collapse + 100% sentinel empty reads
+    if seq_len == 4096:
+        w_col = torch.zeros((B, seq_len), device=device, dtype=torch.int32)
+        r_sent = torch.stack(
+            [torch.ones((B, seq_len), device=device, dtype=torch.int32), torch.full((B, seq_len), 2, device=device, dtype=torch.int32)],
+            dim=-1,
+        )
+        rw = torch.full((B, seq_len, 2), 0.5, device=device, dtype=torch.float32)
+        qs = q.detach().clone().requires_grad_(True)
+        ks = k.detach().clone().requires_grad_(True)
+        vs = v.detach().clone().requires_grad_(True)
+        gs = g.detach().clone().requires_grad_(True)
+        bs = beta.detach().clone().requires_grad_(True)
+        o_sent, _ = fast_write_only_sparse_readout(qs, ks, vs, gs, bs, w_col, r_sent, rw, num_experts=E)
+        assert o_sent.abs().max().item() == 0.0  # reading unwritten experts with zero init -> exact 0
+        o_sent.float().sum().backward()
+        assert all(torch.isfinite(x.grad).all() for x in (qs, ks, vs, gs, bs))
+
+        # 3. Chunk-size invariance (chunk_size=64 vs 128) on B & D at T=512
+        sl = 512
+        o_b64, _ = fast_boundary_state_moe(
+            q[:, :sl].detach(), k[:, :sl].detach(), v[:, :sl].detach(), g[:, :sl].detach(), beta[:, :sl].detach(),
+            addr.detach(), index_proj=proj.detach(), gamma=gam.detach(), chunk_size=64, refresh_interval=64, rms_norm_dynamic=True,
+        )
+        o_b128, _ = fast_boundary_state_moe(
+            q[:, :sl].detach(), k[:, :sl].detach(), v[:, :sl].detach(), g[:, :sl].detach(), beta[:, :sl].detach(),
+            addr.detach(), index_proj=proj.detach(), gamma=gam.detach(), chunk_size=128, refresh_interval=64, rms_norm_dynamic=True,
+        )
+        assert (o_b64.float() - o_b128.float()).abs().max().item() < 1e-2
+
+
+@pytest.mark.skipif(not HAS_CUDA, reason="CUDA H20 test")
+@pytest.mark.parametrize("fuse_abg", [False, True])
+def test_g64_vs_g64_opt_parity_and_cache_cuda(fuse_abg: bool):
+    """G64OptimizedLayer must load official GatedDeltaNet state_dict strictly and match fwd/bwd/cache."""
+    from fla.layers.gated_deltanet import GatedDeltaNet
+    from fla.layers.state_moe_unified import G64OptimizedLayer
+    from fla.models.cache_utils import Cache
+
+    torch.manual_seed(11)
+    device = torch.device("cuda")
+    ref = GatedDeltaNet(hidden_size=512, head_dim=64, num_heads=8, expand_v=2.0, layer_idx=0).to(device)
+    opt = G64OptimizedLayer(hidden_size=512, head_dim=64, num_heads=8, expand_v=2.0, layer_idx=0, fuse_abg_proj=fuse_abg).to(device)
+    opt.load_state_dict(ref.state_dict(), strict=True)
+
+    x1 = torch.randn(2, 128, 512, device=device, dtype=torch.bfloat16, requires_grad=True)
+    x2 = x1.detach().clone().requires_grad_(True)
+    with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+        o1, _, _ = ref(x1)
+        o2, _, _ = opt(x2)
+    assert (o1.float() - o2.float()).abs().max().item() < 2e-2
+    go = torch.randn_like(o1)
+    (o1 * go).sum().backward()
+    (o2 * go).sum().backward()
+    assert (x1.grad.float() - x2.grad.float()).abs().max().item() < 3e-2
+
+    # Cache prefill + single-step decode parity
+    ref.eval()
+    opt.eval()
+    with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16):
+        c1, c2 = Cache(), Cache()
+        p1, _, _ = ref(x1[:, :97], past_key_values=c1, use_cache=True)
+        p2, _, _ = opt(x1[:, :97], past_key_values=c2, use_cache=True)
+        d1, _, _ = ref(x1[:, 97:98], past_key_values=c1, use_cache=True)
+        d2, _, _ = opt(x1[:, 97:98], past_key_values=c2, use_cache=True)
+    assert (p1.float() - p2.float()).abs().max().item() < 2e-2
+    assert (d1.float() - d2.float()).abs().max().item() < 2e-2
+
+
+@pytest.mark.skipif(not HAS_CUDA, reason="CUDA H20 test")
+@pytest.mark.parametrize("arch_mode,num_shared_heads", [("s", 0), ("b", 0), ("d", 0), ("d", 4)])
+def test_unified_layer_cache_prefill_decode_parity_cuda(arch_mode: str, num_shared_heads: int):
+    """UnifiedStateMoELayer full forward must match prefill(97) + 16 single-step decodes with Cache."""
+    from fla.layers.state_moe_unified import UnifiedStateMoELayer
+    from fla.models.cache_utils import Cache
+
+    torch.manual_seed(2026)
+    device = torch.device("cuda")
+    layer = UnifiedStateMoELayer(
+        arch_mode=arch_mode,
+        hidden_size=512,
+        head_dim=64,
+        num_heads=8,
+        expand_v=2.0,
+        num_experts=8,
+        read_topk=2,
+        index_dim=4,
+        chunk_size=64,
+        refresh_interval=64,
+        b_scalar_gamma=True,
+        rms_norm_dynamic=True,
+        num_shared_heads=num_shared_heads,
+        layer_idx=0,
+    ).to(device).eval()
+    x = torch.randn(1, 113, 512, device=device, dtype=torch.bfloat16)
+    with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16):
+        full_o, _, _ = layer(x, use_cache=False)
+        cache = Cache()
+        pre_o, _, _ = layer(x[:, :97], past_key_values=cache, use_cache=True)
+        dec = [pre_o]
+        for t in range(97, 113):
+            dt, _, _ = layer(x[:, t : t + 1], past_key_values=cache, use_cache=True)
+            dec.append(dt)
+        cat_o = torch.cat(dec, dim=1)
+    assert (full_o.float() - cat_o.float()).abs().max().item() < 5e-2
+
+
+@pytest.mark.skipif(not HAS_CUDA, reason="CUDA H20 test")
+def test_checkpoint_save_resume_equivalence_cuda(tmp_path: Path):
+    """Verify 4 continuous steps match 2 steps -> save_checkpoint -> resume -> 2 steps."""
+    from fla.layers.state_moe_unified import build_unified_model, step_router_bias
+    from iteration.state_moe_gdn_round1.profiling.unified_train_eval import build_optimizer, save_checkpoint
+
+    device = torch.device("cuda")
+    seqs = [torch.randint(0, 32000, (1, 128), device=device) for _ in range(4)]
+
+    def _make():
+        torch.manual_seed(3407)
+        m = build_unified_model(
+            "d", hidden_size=256, num_hidden_layers=2, num_heads=4, head_dim=64,
+            num_experts=8, layer_schedule="every_2", rms_norm_dynamic=True,
+            write_gate_mode="softmax_calibrated", router_bias_mode="deadzone",
+        ).to(device)
+        opt = build_optimizer(m, lr=3e-4, weight_decay=0.1)
+        return m, opt
+
+    m_ref, opt_ref = _make()
+    losses_ref = []
+    for s in range(4):
+        opt_ref.zero_grad(set_to_none=True)
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+            loss = m_ref(input_ids=seqs[s], labels=seqs[s], use_cache=False).loss
+        loss.backward()
+        opt_ref.step()
+        step_router_bias(m_ref, distributed=False)
+        losses_ref.append(float(loss.item()))
+
+    m_res, opt_res = _make()
+    for s in range(2):
+        opt_res.zero_grad(set_to_none=True)
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+            loss = m_res(input_ids=seqs[s], labels=seqs[s], use_cache=False).loss
+        loss.backward()
+        opt_res.step()
+        step_router_bias(m_res, distributed=False)
+    ckpt_path = tmp_path / "mini_resume.pt"
+    save_checkpoint(
+        ckpt_path, model=m_res, optimizer=opt_res, next_step=2, effective_tokens=256,
+        config={}, source_sha256={}, eval_history=[], train_losses=[],
+    )
+
+    m_res2, opt_res2 = _make()
+    ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+    m_res2.load_state_dict(ckpt["model"])
+    opt_res2.load_state_dict(ckpt["optimizer"])
+    losses_res = []
+    for s in range(2, 4):
+        opt_res2.zero_grad(set_to_none=True)
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+            loss = m_res2(input_ids=seqs[s], labels=seqs[s], use_cache=False).loss
+        loss.backward()
+        opt_res2.step()
+        step_router_bias(m_res2, distributed=False)
+        losses_res.append(float(loss.item()))
+
+    assert abs(losses_res[-1] - losses_ref[-1]) < 1e-4

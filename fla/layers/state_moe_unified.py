@@ -33,10 +33,11 @@ import torch.nn.functional as F
 from einops import rearrange
 
 from fla.models.gated_deltanet import GatedDeltaNetConfig, GatedDeltaNetForCausalLM
+from fla.layers.utils import get_layer_cache, repad_hidden_states, unpad_hidden_states, update_layer_cache
 from fla.modules import FusedRMSNormGated, RMSNorm, ShortConvolution
 from fla.modules.causal_conv1d import causal_conv1d
 from fla.modules.norm.l2norm import l2norm
-from fla.ops.gated_delta_rule import chunk_gated_delta_rule
+from fla.ops.gated_delta_rule import chunk_gated_delta_rule, fused_recurrent_gated_delta_rule
 from fla.ops.state_moe.boundary_tc import fast_boundary_state_moe
 from fla.ops.state_moe.exact_tc import fast_exact_projected_state_routing
 from fla.ops.state_moe.fused_router_gate import (
@@ -49,6 +50,12 @@ from fla.ops.state_moe.fused_router_gate import (
     fused_top2_read_weight,
 )
 from fla.ops.state_moe.mom_m1 import chunk_state_moe_m1
+from fla.ops.state_moe.recurrent_decode import (
+    StateMoERecurrentState,
+    gdn_single_step,
+    state_moe_recurrent_sequence_ref,
+    state_moe_single_step,
+)
 from fla.ops.state_moe.sparse_readout_tc import (
     fast_accum_expert_counts,
     fast_write_only_sparse_readout,
@@ -85,6 +92,244 @@ def _compute_write_gate(
     if scale != 1.0:
         gate = gate * scale
     return gate
+
+
+class G64OptimizedLayer(nn.Module):
+    """Engineering-matched GDN control (G64-Optimized) with identical parameter names.
+
+    Preserves official ``fla/layers/gated_deltanet.py`` unmodified while applying
+    the exact same projection fusions used in ``UnifiedStateMoELayer`` (single
+    fused QKV GEMM + fused QKV short conv, plus optional fused ``a/b/g`` GEMM).
+    Checkpoints saved from official ``G64`` load directly with ``strict=True``.
+    """
+
+    def __init__(
+        self,
+        *,
+        hidden_size: int = 1024,
+        expand_v: float = 2.0,
+        head_dim: int = 64,
+        num_heads: int = 8,
+        num_v_heads: int | None = None,
+        mode: str = "chunk",
+        use_gate: bool = True,
+        use_short_conv: bool = True,
+        allow_neg_eigval: bool = False,
+        conv_size: int = 4,
+        conv_bias: bool = False,
+        layer_idx: int | None = None,
+        norm_eps: float = 1e-6,
+        fuse_abg_proj: bool = False,
+    ) -> None:
+        super().__init__()
+        self.mode = mode
+        self.allow_neg_eigval = allow_neg_eigval
+        self.hidden_size = hidden_size
+        self.expand_v = expand_v
+        self.use_gate = use_gate
+        self.use_short_conv = use_short_conv
+        self.conv_size = conv_size
+        self.conv_bias = conv_bias
+        self.head_dim = head_dim
+        self.num_heads = num_heads
+        self.num_v_heads = num_v_heads if num_v_heads is not None else num_heads
+        self.head_k_dim = head_dim
+        self.head_v_dim = int(self.head_dim * self.expand_v)
+        self.key_dim = int(self.num_heads * self.head_k_dim)
+        self.value_dim = int(self.num_v_heads * self.head_v_dim)
+        self.layer_idx = layer_idx
+        self.fuse_abg_proj = bool(fuse_abg_proj)
+
+        self.q_proj = nn.Linear(hidden_size, self.key_dim, bias=False)
+        self.k_proj = nn.Linear(hidden_size, self.key_dim, bias=False)
+        self.v_proj = nn.Linear(hidden_size, self.value_dim, bias=False)
+        self.a_proj = nn.Linear(hidden_size, self.num_v_heads, bias=False)
+        self.b_proj = nn.Linear(hidden_size, self.num_v_heads, bias=False)
+
+        A = torch.empty(self.num_v_heads, dtype=torch.float32).uniform_(0, 16)
+        self.A_log = nn.Parameter(torch.log(A))
+        self.A_log._no_weight_decay = True
+        dt = torch.exp(torch.rand(self.num_v_heads) * (math.log(0.1) - math.log(0.001)) + math.log(0.001)).clamp(min=1e-4)
+        inv_dt = dt + torch.log(-torch.expm1(-dt))
+        self.dt_bias = nn.Parameter(inv_dt)
+        self.dt_bias._no_weight_decay = True
+
+        if use_short_conv:
+            self.q_conv1d = ShortConvolution(
+                hidden_size=self.key_dim,
+                kernel_size=conv_size,
+                bias=conv_bias,
+                activation="silu",
+            )
+            self.k_conv1d = ShortConvolution(
+                hidden_size=self.key_dim,
+                kernel_size=conv_size,
+                bias=conv_bias,
+                activation="silu",
+            )
+            self.v_conv1d = ShortConvolution(
+                hidden_size=self.value_dim,
+                kernel_size=conv_size,
+                bias=conv_bias,
+                activation="silu",
+            )
+        if use_gate:
+            self.g_proj = nn.Linear(hidden_size, self.value_dim, bias=False)
+            self.o_norm = FusedRMSNormGated(self.head_v_dim, eps=norm_eps)
+        else:
+            self.o_norm = RMSNorm(self.head_v_dim, eps=norm_eps, dtype=torch.float32)
+        self.o_proj = nn.Linear(self.value_dim, hidden_size, bias=False)
+
+    def _apply(self, fn, recurse: bool = True):
+        super()._apply(fn, recurse=recurse)
+        self.A_log.data = self.A_log.data.float()
+        self.dt_bias.data = self.dt_bias.data.float()
+        return self
+
+    def copy_backbone_from_gdn(self, gdn_layer: nn.Module) -> None:
+        with torch.no_grad():
+            self.load_state_dict(gdn_layer.state_dict(), strict=True)
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        attention_mask: torch.Tensor | None = None,
+        past_key_values=None,
+        use_cache: bool = False,
+        output_attentions: bool = False,
+        **kwargs,
+    ):
+        del output_attentions
+        batch_size, q_len, _ = hidden_states.shape
+        if torch.is_grad_enabled():
+            mode = "chunk"
+        elif q_len <= 64 and not self.training:
+            mode = "fused_recurrent"
+        else:
+            mode = self.mode
+        last_state = get_layer_cache(module=self, past_key_values=past_key_values)
+        cu_seqlens = kwargs.get("cu_seqlens")
+        hidden_states, indices, cu_seqlens = unpad_hidden_states(
+            hidden_states=hidden_states,
+            cu_seqlens=cu_seqlens,
+            attention_mask=attention_mask,
+            q_len=q_len,
+        )
+
+        qkv_proj_w = torch.cat((self.q_proj.weight, self.k_proj.weight, self.v_proj.weight), dim=0)
+        qkv_raw = F.linear(hidden_states, qkv_proj_w)
+        conv_state_q, conv_state_k, conv_state_v = None, None, None
+        if self.use_short_conv and (not use_cache) and last_state is None and cu_seqlens is None and not self.conv_bias:
+            qkv_weight = torch.cat(
+                (
+                    self.q_conv1d.weight.squeeze(1),
+                    self.k_conv1d.weight.squeeze(1),
+                    self.v_conv1d.weight.squeeze(1),
+                ),
+                dim=0,
+            ).to(qkv_raw.dtype)
+            qkv, _ = causal_conv1d(
+                x=qkv_raw,
+                weight=qkv_weight,
+                bias=None,
+                activation=self.q_conv1d.activation,
+                backend=self.q_conv1d.backend,
+            )
+            q, k, v = torch.split(qkv, [self.key_dim, self.key_dim, self.value_dim], dim=-1)
+        elif self.use_short_conv:
+            q_in, k_in, v_in = torch.split(qkv_raw, [self.key_dim, self.key_dim, self.value_dim], dim=-1)
+            if last_state is not None:
+                conv_state_q, conv_state_k, conv_state_v = last_state["conv_state"]
+            q, conv_state_q = self.q_conv1d(
+                x=q_in.contiguous(),
+                cache=conv_state_q,
+                output_final_state=use_cache,
+                cu_seqlens=cu_seqlens,
+            )
+            k, conv_state_k = self.k_conv1d(
+                x=k_in.contiguous(),
+                cache=conv_state_k,
+                output_final_state=use_cache,
+                cu_seqlens=cu_seqlens,
+            )
+            v, conv_state_v = self.v_conv1d(
+                x=v_in.contiguous(),
+                cache=conv_state_v,
+                output_final_state=use_cache,
+                cu_seqlens=cu_seqlens,
+            )
+        else:
+            q_in, k_in, v_in = torch.split(F.silu(qkv_raw), [self.key_dim, self.key_dim, self.value_dim], dim=-1)
+            q, k, v = q_in, k_in, v_in
+
+        q = q.reshape(q.shape[0], q.shape[1], self.num_heads, self.head_k_dim)
+        k = k.reshape(k.shape[0], k.shape[1], self.num_heads, self.head_k_dim)
+        v = v.reshape(v.shape[0], v.shape[1], self.num_v_heads, self.head_v_dim)
+
+        if self.fuse_abg_proj and self.use_gate:
+            abg_w = torch.cat((self.a_proj.weight, self.b_proj.weight, self.g_proj.weight), dim=0)
+            abg = F.linear(hidden_states, abg_w)
+            a_raw, b_raw, g_raw = torch.split(abg, [self.num_v_heads, self.num_v_heads, self.value_dim], dim=-1)
+        else:
+            a_raw = self.a_proj(hidden_states)
+            b_raw = self.b_proj(hidden_states)
+            g_raw = None
+
+        recurrent_state = last_state["recurrent_state"] if last_state is not None else None
+        if mode == "chunk":
+            o, recurrent_state = chunk_gated_delta_rule(
+                q=q,
+                k=k,
+                v=v,
+                g=a_raw,
+                beta=b_raw,
+                initial_state=recurrent_state,
+                output_final_state=use_cache,
+                use_qk_l2norm_in_kernel=True,
+                use_beta_sigmoid_in_kernel=True,
+                allow_neg_eigval=self.allow_neg_eigval,
+                state_v_first=True,
+                cu_seqlens=cu_seqlens,
+                use_gate_in_kernel=True,
+                A_log=self.A_log,
+                dt_bias=self.dt_bias,
+            )
+        else:
+            o, recurrent_state = fused_recurrent_gated_delta_rule(
+                q=q,
+                k=k,
+                v=v,
+                g=a_raw,
+                beta=b_raw,
+                initial_state=recurrent_state,
+                output_final_state=use_cache,
+                use_qk_l2norm_in_kernel=True,
+                use_gate_in_kernel=True,
+                A_log=self.A_log,
+                dt_bias=self.dt_bias,
+                use_beta_sigmoid_in_kernel=True,
+                allow_neg_eigval=self.allow_neg_eigval,
+                state_v_first=True,
+                cu_seqlens=cu_seqlens,
+            )
+
+        update_layer_cache(
+            module=self,
+            past_key_values=past_key_values,
+            recurrent_state=recurrent_state,
+            conv_state=(conv_state_q, conv_state_k, conv_state_v) if self.use_short_conv else None,
+            offset=q_len,
+        )
+        if self.use_gate:
+            g_out = (self.g_proj(hidden_states) if g_raw is None else g_raw).reshape(
+                o.shape[0], o.shape[1], self.num_v_heads, self.head_v_dim
+            )
+            o = self.o_norm(o, g_out)
+        else:
+            o = self.o_norm(o)
+        o = self.o_proj(o.reshape(o.shape[0], o.shape[1], -1))
+        o = repad_hidden_states(hidden_states=o, indices=indices, batch_size=batch_size, q_len=q_len)
+        return o, None, past_key_values
 
 
 class UnifiedStateMoELayer(nn.Module):
@@ -124,6 +369,13 @@ class UnifiedStateMoELayer(nn.Module):
         b_scalar_gamma: bool = False,
         init_gamma: float | None = None,
         rerank_topk: int | None = None,
+        rerank_mode: str = "mask",
+        dyn_norm_mode: str | None = None,
+        dyn_bound: float = 2.0,
+        dyn_tau: float = 0.05,
+        fuse_abg_proj: bool = False,
+        vjp_bv: int = 128,
+        vjp_num_warps: int = 4,
         deterministic_tape: bool = False,
         layer_idx: int = 0,
     ) -> None:
@@ -164,10 +416,22 @@ class UnifiedStateMoELayer(nn.Module):
         self.router_logit_scale = None if router_logit_scale is None else float(router_logit_scale)
         self.b_scalar_gamma = bool(b_scalar_gamma)
         self.rerank_topk = None if rerank_topk is None else int(rerank_topk)
+        self.rerank_mode = str(rerank_mode)
+        self.dyn_norm_mode = dyn_norm_mode if dyn_norm_mode is not None else ("rms" if rms_norm_dynamic else "none")
+        self.dyn_bound = float(dyn_bound)
+        self.dyn_tau = float(dyn_tau)
+        self.fuse_abg_proj = bool(fuse_abg_proj)
+        self.vjp_bv = int(vjp_bv)
+        self.vjp_num_warps = int(vjp_num_warps)
         self.deterministic_tape = bool(deterministic_tape)
         self.layer_idx = int(layer_idx)
         self._capture_diagnostics = False
         self.last_diagnostics: dict[str, Any] | None = None
+        # Eval-only causal intervention hooks (None in normal training/benchmarking)
+        self._override_arch_mode: str | None = None
+        self._override_refresh_interval: int | None = None
+        self._dynamic_intervention: str | None = None
+        self._intervention_seed: int = 1337
 
         # Exact GatedDeltaNet projections
         self.q_proj = nn.Linear(hidden_size, self.key_dim, bias=False)
@@ -267,10 +531,14 @@ class UnifiedStateMoELayer(nn.Module):
         **kwargs,
     ):
         del attention_mask, output_attentions, kwargs
-        if use_cache or past_key_values is not None:
-            raise NotImplementedError("UnifiedStateMoELayer supports full-sequence training/eval only.")
+        is_cached_mode = bool(use_cache or past_key_values is not None)
+        last_state = get_layer_cache(module=self, past_key_values=past_key_values) if is_cached_mode else None
+        prev_rec: StateMoERecurrentState | None = (
+            last_state["recurrent_state"] if last_state is not None else None
+        )
+        conv_state_q, conv_state_k, conv_state_v = None, None, None
 
-        if self.use_short_conv:
+        if self.use_short_conv and (not is_cached_mode):
             qkv_proj_w = torch.cat(
                 (self.q_proj.weight, self.k_proj.weight, self.v_proj.weight),
                 dim=0,
@@ -291,6 +559,22 @@ class UnifiedStateMoELayer(nn.Module):
                 activation=self.q_conv1d.activation,
                 backend=self.q_conv1d.backend,
             )
+        elif self.use_short_conv:
+            qkv = None
+            qkv_proj_w = torch.cat(
+                (self.q_proj.weight, self.k_proj.weight, self.v_proj.weight),
+                dim=0,
+            )
+            q_in, k_in, v_in = torch.split(
+                F.linear(hidden_states, qkv_proj_w),
+                [self.key_dim, self.key_dim, self.value_dim],
+                dim=-1,
+            )
+            if last_state is not None and last_state.get("conv_state") is not None:
+                conv_state_q, conv_state_k, conv_state_v = last_state["conv_state"]
+            q, conv_state_q = self.q_conv1d(x=q_in.contiguous(), cache=conv_state_q, output_final_state=use_cache)
+            k, conv_state_k = self.k_conv1d(x=k_in.contiguous(), cache=conv_state_k, output_final_state=use_cache)
+            v, conv_state_v = self.v_conv1d(x=v_in.contiguous(), cache=conv_state_v, output_final_state=use_cache)
         else:
             qkv = None
             q = F.silu(self.q_proj(hidden_states))
@@ -298,13 +582,195 @@ class UnifiedStateMoELayer(nn.Module):
             v = F.silu(self.v_proj(hidden_states))
 
         batch, length, _ = hidden_states.shape
-        a_raw = self.a_proj(hidden_states)
-        b_raw = self.b_proj(hidden_states)
+        if self.fuse_abg_proj and self.use_gate:
+            abg_w = torch.cat((self.a_proj.weight, self.b_proj.weight, self.g_proj.weight), dim=0)
+            abg = F.linear(hidden_states, abg_w)
+            a_raw, b_raw, g_raw_cached = torch.split(
+                abg, [self.num_heads, self.num_heads, self.value_dim], dim=-1
+            )
+        else:
+            a_raw = self.a_proj(hidden_states)
+            b_raw = self.b_proj(hidden_states)
+            g_raw_cached = None
+
+        eff_arch_mode = self._override_arch_mode or self.arch_mode
+        eff_refresh_interval = int(self._override_refresh_interval or self.refresh_interval)
+        scale = self.head_dim**-0.5
+        route_scale = scale if self.router_logit_scale is None else self.router_logit_scale
+
+        # Real O(1) single-step recurrent decode (or mid-window B continuation) under use_cache
+        if is_cached_mode and (not self.training) and (
+            length == 1
+            or (
+                eff_arch_mode == "b"
+                and prev_rec is not None
+                and (prev_rec.step_pos % eff_refresh_interval) != 0
+            )
+        ):
+            if qkv is not None:
+                q, k, v = torch.split(qkv, [self.key_dim, self.key_dim, self.value_dim], dim=-1)
+            q = q.reshape(batch, length, self.num_heads, self.head_dim)
+            k = k.reshape(batch, length, self.num_heads, self.head_dim)
+            v = v.reshape(batch, length, self.num_heads, self.head_v_dim)
+            if self.num_shared_heads > 0:
+                hs = self.num_shared_heads
+                q_s, k_s, v_s, a_s, b_s = q[:, :, :hs], k[:, :, :hs], v[:, :, :hs], a_raw[:, :, :hs], b_raw[:, :, :hs]
+                q_r, k_r, v_r, a_r, b_r = q[:, :, hs:], k[:, :, hs:], v[:, :, hs:], a_raw[:, :, hs:], b_raw[:, :, hs:]
+                A_s, dt_s = self.A_log[:hs], self.dt_bias[:hs]
+                A_r, dt_r = self.A_log[hs:], self.dt_bias[hs:]
+                g_s = -A_s.float().exp() * F.softplus(a_s.float() + dt_s.float())
+                beta_s = torch.sigmoid(b_s.float())
+                q_sn = F.normalize(q_s.float(), p=2, dim=-1, eps=1e-6)
+                k_sn = F.normalize(k_s.float(), p=2, dim=-1, eps=1e-6)
+                sh_state = None if prev_rec is None else prev_rec.shared_state
+                sh_outs = []
+                for t_i in range(length):
+                    o_st, sh_state = gdn_single_step(
+                        q_sn[:, t_i : t_i + 1],
+                        k_sn[:, t_i : t_i + 1],
+                        v_s[:, t_i : t_i + 1],
+                        g_s[:, t_i : t_i + 1],
+                        beta_s[:, t_i : t_i + 1],
+                        sh_state,
+                        scale=scale,
+                    )
+                    sh_outs.append(o_st)
+                o_shared = torch.cat(sh_outs, dim=1).to(v.dtype)
+            else:
+                o_shared = None
+                sh_state = None
+                q_r, k_r, v_r, a_r, b_r, A_r, dt_r = q, k, v, a_raw, b_raw, self.A_log, self.dt_bias
+
+            g_r = -A_r.float().exp() * F.softplus(a_r.float() + dt_r.float())
+            beta_pre_r = torch.sigmoid(b_r.float())
+            q_rn = F.normalize(q_r.float(), p=2, dim=-1, eps=1e-6)
+            k_rn = F.normalize(k_r.float(), p=2, dim=-1, eps=1e-6)
+
+            if eff_arch_mode in ("m1", "m2"):
+                raw_logits = self.router(hidden_states).float()
+                if self.router_logit_scale is not None:
+                    raw_logits = raw_logits * self.router_logit_scale
+                sel_logits = self._biased_selection_logits(raw_logits)
+                write_idx = sel_logits.argmax(dim=-1).to(torch.int32)
+                write_gate = _compute_write_gate(
+                    raw_logits, write_idx.long(),
+                    mode=self.write_gate_mode, num_experts=self.num_experts, scale=self.write_gate_scale,
+                )
+                beta_eff_r = beta_pre_r * write_gate.unsqueeze(-1)
+                if eff_arch_mode == "m2":
+                    read_idx = torch.topk(sel_logits, self.read_topk, dim=-1, sorted=True).indices.to(torch.int32)
+                    if self.include_write_in_read:
+                        has_w = (read_idx == write_idx.unsqueeze(-1)).any(dim=-1)
+                        read_idx = read_idx.clone()
+                        read_idx[..., -1] = torch.where(has_w, read_idx[..., -1], write_idx)
+                    read_weight = torch.softmax(raw_logits.gather(-1, read_idx.long()), dim=-1)
+                else:
+                    read_idx = None
+                    read_weight = None
+                addr_use = None
+                idx_proj_use = None
+                gamma_use = None
+            else:
+                c_w = F.normalize(self.route_keys.float(), p=2, dim=-1)
+                write_logits = F.linear(k_rn.mean(dim=2), c_w) * route_scale
+                sel_w = self._biased_selection_logits(write_logits)
+                write_idx = sel_w.argmax(dim=-1).to(torch.int32)
+                write_gate = _compute_write_gate(
+                    write_logits, write_idx.long(),
+                    mode=self.write_gate_mode, num_experts=self.num_experts, scale=self.write_gate_scale,
+                )
+                beta_eff_r = beta_pre_r * write_gate.unsqueeze(-1)
+                if eff_arch_mode == "s":
+                    c_r = c_w if self.shared_address else F.normalize(self.read_route_keys.float(), p=2, dim=-1)
+                    r_logits = F.linear(q_rn.mean(dim=2), c_r) * route_scale
+                    read_idx = torch.topk(r_logits, self.read_topk, dim=-1, sorted=True).indices.to(torch.int32)
+                    read_weight = torch.softmax(r_logits.gather(-1, read_idx.long()), dim=-1)
+                    addr_use = None
+                    idx_proj_use = None
+                    gamma_use = None
+                else:
+                    read_idx = None
+                    read_weight = None
+                    addr_use = c_w
+                    idx_proj_use = self.index_proj
+                    if eff_arch_mode == "b" and not self.b_scalar_gamma and hasattr(self, "gamma_proj"):
+                        gamma_use = F.softplus(self.gamma_proj(hidden_states).float())
+                    else:
+                        gamma_use = self.gamma
+
+            if length == 1:
+                o_routed, new_rec = state_moe_single_step(
+                    q_rn, k_rn, v_r, g_r, beta_eff_r, write_idx, prev_rec,
+                    arch_mode=eff_arch_mode,
+                    num_experts=self.num_experts,
+                    read_topk=self.read_topk,
+                    scale=scale,
+                    route_scale=route_scale,
+                    read_idx=read_idx,
+                    read_weight=read_weight,
+                    address=addr_use,
+                    index_proj=idx_proj_use,
+                    gamma=gamma_use,
+                    refresh_interval=eff_refresh_interval,
+                    rms_norm_dynamic=self.rms_norm_dynamic,
+                    dyn_norm_mode=self.dyn_norm_mode,
+                    dyn_bound=self.dyn_bound,
+                    dyn_tau=self.dyn_tau,
+                    rerank_topk=self.rerank_topk,
+                    return_metadata=False,
+                )
+            else:
+                o_routed, new_rec, _ = state_moe_recurrent_sequence_ref(
+                    q_rn, k_rn, v_r, g_r, beta_eff_r, write_idx,
+                    arch_mode=eff_arch_mode,
+                    num_experts=self.num_experts,
+                    read_topk=self.read_topk,
+                    scale=scale,
+                    route_scale=route_scale,
+                    read_idx=read_idx,
+                    read_weight=read_weight,
+                    address=addr_use,
+                    index_proj=idx_proj_use,
+                    gamma=gamma_use,
+                    refresh_interval=eff_refresh_interval,
+                    rms_norm_dynamic=self.rms_norm_dynamic,
+                    dyn_norm_mode=self.dyn_norm_mode,
+                    dyn_bound=self.dyn_bound,
+                    dyn_tau=self.dyn_tau,
+                    rerank_topk=self.rerank_topk,
+                    initial_cache=prev_rec,
+                )
+            new_rec.shared_state = sh_state
+            update_layer_cache(
+                module=self,
+                past_key_values=past_key_values,
+                recurrent_state=new_rec,
+                conv_state=(conv_state_q, conv_state_k, conv_state_v) if self.use_short_conv else None,
+                offset=length,
+            )
+            output = torch.cat((o_shared, o_routed), dim=2) if o_shared is not None else o_routed
+            if self.use_gate:
+                g_out = (self.g_proj(hidden_states) if g_raw_cached is None else g_raw_cached).reshape(
+                    batch, length, self.num_heads, self.head_v_dim
+                )
+                output = self.o_norm(output, g_out)
+            else:
+                output = self.o_norm(output)
+            output = self.o_proj(output.reshape(batch, length, -1))
+            return output, None, past_key_values
+
+        init_routed_state = None
+        init_shared_state = None
+        if prev_rec is not None:
+            init_routed_state = prev_rec.routed_state.to(hidden_states.dtype)
+            init_shared_state = (
+                None if prev_rec.shared_state is None else prev_rec.shared_state.to(hidden_states.dtype)
+            )
 
         # Optional Hybrid Shared+Routed head split (default num_shared_heads=0 for strict M/S/B/D)
         if self.num_shared_heads > 0:
             hs = self.num_shared_heads
-            use_fused_split = qkv is not None and hidden_states.is_cuda
+            use_fused_split = qkv is not None and hidden_states.is_cuda and (not is_cached_mode)
             if use_fused_split:
                 q_s, k_s, v_s, a_s, b_s, q_r, k_r, v_r, a_r, b_r = fused_split_qkvab_heads(
                     qkv,
@@ -329,18 +795,20 @@ class UnifiedStateMoELayer(nn.Module):
                 v_r = v[:, :, hs:].contiguous()
                 a_r = a_raw[:, :, hs:].contiguous()
                 b_r = b_raw[:, :, hs:].contiguous()
-            o_shared, _ = chunk_gated_delta_rule(
+            o_shared, shared_final_state = chunk_gated_delta_rule(
                 q=q_s,
                 k=k_s,
                 v=v_s,
                 g=a_s,
                 beta=b_s,
+                initial_state=init_shared_state,
+                output_final_state=use_cache,
                 use_qk_l2norm_in_kernel=not use_fused_split,
                 use_gate_in_kernel=True,
                 A_log=self.A_log[:hs],
                 dt_bias=self.dt_bias[:hs],
                 use_beta_sigmoid_in_kernel=not use_fused_split,
-                state_v_first=True,
+                state_v_first=not is_cached_mode,
                 chunk_size=self.chunk_size,
             )
             A_r = self.A_log[hs:]
@@ -352,10 +820,9 @@ class UnifiedStateMoELayer(nn.Module):
             k = k.reshape(batch, length, self.num_heads, self.head_dim)
             v = v.reshape(batch, length, self.num_heads, self.head_v_dim)
             o_shared = None
+            shared_final_state = None
             q_r, k_r, v_r, a_r, b_r, A_r, dt_r = q, k, v, a_raw, b_raw, self.A_log, self.dt_bias
 
-        scale = self.head_dim**-0.5
-        route_scale = scale if self.router_logit_scale is None else self.router_logit_scale
         use_fused = hidden_states.is_cuda and self.write_gate_mode in (
             "softmax_top1",
             "selected_sigmoid",
@@ -363,18 +830,20 @@ class UnifiedStateMoELayer(nn.Module):
         )
         rec_counts = bool(self.router_bias_enabled and self.training)
         diag_meta: dict[str, torch.Tensor] | None = None
+        routed_final_state: torch.Tensor | None = None
+        last_boundary_z: torch.Tensor | None = None
 
-        if self.arch_mode in ("m1", "m2"):
+        if eff_arch_mode in ("m1", "m2"):
             raw_logits = self.router(hidden_states)
             if self.router_logit_scale is not None:
                 raw_logits = raw_logits * self.router_logit_scale
             if use_fused:
                 write_idx, write_gate, g_r, beta_eff_r = fused_router_decay_beta(
                     raw_logits,
-                    None if self.arch_mode == "m1" else a_r,
+                    None if eff_arch_mode == "m1" else a_r,
                     b_r,
-                    None if self.arch_mode == "m1" else A_r,
-                    None if self.arch_mode == "m1" else dt_r,
+                    None if eff_arch_mode == "m1" else A_r,
+                    None if eff_arch_mode == "m1" else dt_r,
                     self.router_bias,
                     self.router_bias_pending_counts,
                     write_gate_mode=self.write_gate_mode,
@@ -394,14 +863,16 @@ class UnifiedStateMoELayer(nn.Module):
                     mode=self.write_gate_mode, num_experts=self.num_experts, scale=self.write_gate_scale,
                 )
                 beta_eff_r = beta_pre_r * write_gate.unsqueeze(-1)
-            if self.arch_mode == "m1":
-                o_routed, _ = chunk_state_moe_m1(
+            if eff_arch_mode == "m1":
+                o_routed, routed_final_state = chunk_state_moe_m1(
                     q=q_r,
                     k=k_r,
                     v=v_r,
                     g=a_r if use_fused else g_r,
                     beta=beta_eff_r,
                     write_idx=write_idx, read_idx=None, read_weight=None,
+                    initial_state=init_routed_state,
+                    output_final_state=use_cache,
                     num_experts=self.num_experts, chunk_size=self.chunk_size,
                     validate_routes=False, state_v_first=True,
                     use_gate_in_kernel=use_fused,
@@ -445,11 +916,15 @@ class UnifiedStateMoELayer(nn.Module):
                         read_idx = read_idx.clone()
                         read_idx[..., -1] = torch.where(has_w, read_idx[..., -1], write_idx)
                     read_weight = torch.softmax(raw_f.gather(-1, read_idx.long()), dim=-1)
-                o_routed, _ = fast_write_only_sparse_readout(
+                o_routed, routed_final_state = fast_write_only_sparse_readout(
                     q_n, k_n, v_r, g_r, beta_eff_r,
                     write_idx, read_idx, read_weight,
                     num_experts=self.num_experts, chunk_size=self.chunk_size, scale=scale,
+                    initial_state=init_routed_state,
+                    output_final_state=use_cache,
                     deterministic_tape=self.deterministic_tape,
+                    vjp_bv=self.vjp_bv,
+                    vjp_num_warps=self.vjp_num_warps,
                 )
                 if self._capture_diagnostics:
                     with torch.no_grad():
@@ -465,12 +940,12 @@ class UnifiedStateMoELayer(nn.Module):
                     }
         else:
             # S, B, D share fused Triton L2-normalized Q/K and shared address matrix C
-            if use_fused and (self.arch_mode != "s" or self.read_topk == 2):
+            if use_fused and (eff_arch_mode != "s" or self.read_topk == 2):
                 q_n, k_n, c_w, write_idx, write_gate, g_r, beta_eff_r, read_idx, read_weight = fused_static_route_prep(
                     q_r,
                     k_r,
                     self.route_keys,
-                    None if (self.arch_mode != "s" or self.shared_address) else self.read_route_keys,
+                    None if (eff_arch_mode != "s" or self.shared_address) else self.read_route_keys,
                     a_r,
                     b_r,
                     A_r,
@@ -482,7 +957,7 @@ class UnifiedStateMoELayer(nn.Module):
                     write_gate_scale=self.write_gate_scale,
                     use_bias=self.router_bias_enabled,
                     record_counts=rec_counts,
-                    compute_read_top2=(self.arch_mode == "s"),
+                    compute_read_top2=(eff_arch_mode == "s"),
                 )
             else:
                 q_n = l2norm(q_r)
@@ -504,17 +979,21 @@ class UnifiedStateMoELayer(nn.Module):
                 read_idx = None
                 read_weight = None
 
-            if self.arch_mode == "s":
+            if eff_arch_mode == "s":
                 if read_idx is None:
                     c_r = c_w if self.shared_address else F.normalize(self.read_route_keys.float(), p=2, dim=-1)
                     read_logits = F.linear(q_mean, c_r) * route_scale
                     read_idx = torch.topk(read_logits.detach(), self.read_topk, dim=-1, sorted=True).indices.to(torch.int32)
                     read_weight = torch.softmax(read_logits.gather(-1, read_idx.long()), dim=-1)
-                o_routed, _ = fast_write_only_sparse_readout(
+                o_routed, routed_final_state = fast_write_only_sparse_readout(
                     q_n, k_n, v_r, g_r, beta_eff_r,
                     write_idx, read_idx, read_weight,
                     num_experts=self.num_experts, chunk_size=self.chunk_size, scale=scale,
+                    initial_state=init_routed_state,
+                    output_final_state=use_cache,
                     deterministic_tape=self.deterministic_tape,
+                    vjp_bv=self.vjp_bv,
+                    vjp_num_warps=self.vjp_num_warps,
                 )
                 if self._capture_diagnostics:
                     with torch.no_grad():
@@ -528,70 +1007,150 @@ class UnifiedStateMoELayer(nn.Module):
                         "beta_eff": beta_eff_r.detach(),
                         "log_decay": g_r.detach(),
                     }
-            elif self.arch_mode == "b":
-                gamma = self.gamma if self.b_scalar_gamma else F.softplus(self.gamma_proj(hidden_states).float())
+            elif eff_arch_mode == "b":
+                gamma = self.gamma if (self.b_scalar_gamma or not hasattr(self, "gamma_proj")) else F.softplus(self.gamma_proj(hidden_states).float())
+                need_b_meta = bool(self._capture_diagnostics or use_cache or self._dynamic_intervention is not None)
                 ret = fast_boundary_state_moe(
                     q_n, k_n, v_r, g_r, beta_eff_r, c_w,
                     index_proj=self.index_proj, gamma=gamma, write_idx=write_idx,
-                    refresh_interval=self.refresh_interval, read_topk=self.read_topk,
+                    refresh_interval=eff_refresh_interval, read_topk=self.read_topk,
                     chunk_size=self.chunk_size, scale=scale, route_scale=route_scale,
+                    initial_state=init_routed_state,
+                    output_final_state=use_cache,
                     deterministic_tape=self.deterministic_tape,
                     rms_norm_dynamic=self.rms_norm_dynamic,
-                    return_metadata=self._capture_diagnostics,
+                    return_metadata=need_b_meta,
+                    dyn_norm_mode=self.dyn_norm_mode,
+                    dyn_bound=self.dyn_bound,
+                    dyn_tau=self.dyn_tau,
+                    vjp_bv=self.vjp_bv,
+                    vjp_num_warps=self.vjp_num_warps,
                 )
-                if self._capture_diagnostics:
-                    o_routed, _, bmeta = ret
-                    with torch.no_grad():
-                        bp_diag = torch.sigmoid(b_r.float())
-                        static_s = F.linear(q_n.float().mean(dim=2), c_w) * route_scale
-                        dyn_s = bmeta["read_logits"] - static_s
-                    diag_meta = {
-                        "write_idx": write_idx.detach(),
-                        "read_idx": bmeta["read_idx"].detach(),
-                        "read_weight": bmeta["read_weight"].detach(),
-                        "write_gate": write_gate.detach(),
-                        "beta_pre": bp_diag.detach(),
-                        "beta_eff": beta_eff_r.detach(),
-                        "log_decay": g_r.detach(),
-                        "static_scores": static_s.detach(),
-                        "dynamic_scores": dyn_s.detach(),
-                        "read_scores": bmeta["read_logits"].detach(),
-                        "gamma": gamma.detach(),
-                    }
+                if need_b_meta:
+                    o_routed, routed_final_state, bmeta = ret
+                    last_boundary_z = bmeta.get("last_boundary_z")
+                    if self._dynamic_intervention in ("shuffle_expert", "shuffle_time"):
+                        with torch.no_grad():
+                            static_s = F.linear(q_n.float().mean(dim=2), c_w) * route_scale
+                            dyn_s = bmeta["read_logits"].float() - static_s
+                            gen = torch.Generator(device=dyn_s.device)
+                            gen.manual_seed(self._intervention_seed + int(self.layer_idx or 0))
+                            if self._dynamic_intervention == "shuffle_expert":
+                                perm = torch.rand(dyn_s.shape, device=dyn_s.device, generator=gen).argsort(dim=-1)
+                                dyn_perm = dyn_s.gather(-1, perm)
+                            else:
+                                t_perm = torch.randperm(length, device=dyn_s.device, generator=gen)
+                                dyn_perm = dyn_s[:, t_perm, :]
+                            shuf_scores = static_s + dyn_perm
+                            shuf_idx = torch.topk(shuf_scores, self.read_topk, dim=-1, sorted=True).indices.to(torch.int32)
+                            shuf_wt = torch.softmax(shuf_scores.gather(-1, shuf_idx.long()), dim=-1)
+                            o_routed, routed_final_state = fast_write_only_sparse_readout(
+                                q_n, k_n, v_r, g_r, beta_eff_r,
+                                write_idx, shuf_idx, shuf_wt,
+                                num_experts=self.num_experts, chunk_size=self.chunk_size, scale=scale,
+                                initial_state=init_routed_state, output_final_state=use_cache,
+                                deterministic_tape=self.deterministic_tape,
+                            )
+                    if self._capture_diagnostics:
+                        with torch.no_grad():
+                            bp_diag = torch.sigmoid(b_r.float())
+                            static_s = F.linear(q_n.float().mean(dim=2), c_w) * route_scale
+                            dyn_s = bmeta["read_logits"] - static_s
+                        diag_meta = {
+                            "write_idx": write_idx.detach(),
+                            "read_idx": bmeta["read_idx"].detach(),
+                            "read_weight": bmeta["read_weight"].detach(),
+                            "write_gate": write_gate.detach(),
+                            "beta_pre": bp_diag.detach(),
+                            "beta_eff": beta_eff_r.detach(),
+                            "log_decay": g_r.detach(),
+                            "static_scores": static_s.detach(),
+                            "dynamic_scores": dyn_s.detach(),
+                            "read_scores": bmeta["read_logits"].detach(),
+                            "gamma": gamma.detach(),
+                        }
                 else:
-                    o_routed, _ = ret
-            else:  # arch_mode == "d"
+                    o_routed, routed_final_state = ret
+            else:  # eff_arch_mode == "d"
+                need_d_meta = bool(self._capture_diagnostics or self._dynamic_intervention is not None)
                 ret = fast_exact_projected_state_routing(
                     q_n, k_n, v_r, g_r, beta_eff_r, c_w, self.index_proj, self.gamma,
                     read_topk=self.read_topk, index_dim=self.index_dim,
                     routing_chunk_size=self.chunk_size, write_chunk_size=self.chunk_size,
                     scale=scale, route_scale=route_scale, normalize_qk=False, normalize_address=False,
+                    initial_state=init_routed_state,
+                    output_final_state=use_cache,
                     write_idx=write_idx, write_gate=None,
                     beta_is_effective=True,
                     deterministic_tape=self.deterministic_tape,
                     rms_norm_dynamic=self.rms_norm_dynamic,
                     rerank_topk=self.rerank_topk,
-                    return_metadata=self._capture_diagnostics,
+                    rerank_mode=self.rerank_mode,
+                    dyn_norm_mode=self.dyn_norm_mode,
+                    dyn_bound=self.dyn_bound,
+                    dyn_tau=self.dyn_tau,
+                    vjp_bv=self.vjp_bv,
+                    vjp_num_warps=self.vjp_num_warps,
+                    return_metadata=need_d_meta,
                 )
-                if self._capture_diagnostics:
-                    o_routed, _, dmeta = ret
-                    with torch.no_grad():
-                        bp_diag = torch.sigmoid(b_r.float())
-                    diag_meta = {
-                        "write_idx": write_idx.detach(),
-                        "read_idx": dmeta["read_idx"].detach(),
-                        "read_weight": dmeta["read_weight"].detach(),
-                        "write_gate": write_gate.detach(),
-                        "beta_pre": bp_diag.detach(),
-                        "beta_eff": beta_eff_r.detach(),
-                        "log_decay": g_r.detach(),
-                        "static_scores": dmeta["static_scores"].detach(),
-                        "dynamic_scores": dmeta["dynamic_scores"].detach(),
-                        "read_scores": dmeta["read_scores"].detach(),
-                        "gamma": self.gamma.detach(),
-                    }
+                if need_d_meta:
+                    o_routed, routed_final_state, dmeta = ret
+                    if self._dynamic_intervention in ("shuffle_expert", "shuffle_time"):
+                        with torch.no_grad():
+                            static_s = dmeta["static_scores"].float()
+                            dyn_s = dmeta["dynamic_scores"].float()
+                            gen = torch.Generator(device=dyn_s.device)
+                            gen.manual_seed(self._intervention_seed + int(self.layer_idx or 0))
+                            if self._dynamic_intervention == "shuffle_expert":
+                                perm = torch.rand(dyn_s.shape, device=dyn_s.device, generator=gen).argsort(dim=-1)
+                                dyn_perm = dyn_s.gather(-1, perm)
+                            else:
+                                t_perm = torch.randperm(length, device=dyn_s.device, generator=gen)
+                                dyn_perm = dyn_s[:, t_perm, :]
+                            shuf_scores = static_s + dyn_perm
+                            shuf_idx = torch.topk(shuf_scores, self.read_topk, dim=-1, sorted=True).indices.to(torch.int32)
+                            shuf_wt = torch.softmax(shuf_scores.gather(-1, shuf_idx.long()), dim=-1)
+                            o_routed, routed_final_state = fast_write_only_sparse_readout(
+                                q_n, k_n, v_r, g_r, beta_eff_r,
+                                write_idx, shuf_idx, shuf_wt,
+                                num_experts=self.num_experts, chunk_size=self.chunk_size, scale=scale,
+                                initial_state=init_routed_state, output_final_state=use_cache,
+                                deterministic_tape=self.deterministic_tape,
+                            )
+                    if self._capture_diagnostics:
+                        with torch.no_grad():
+                            bp_diag = torch.sigmoid(b_r.float())
+                        diag_meta = {
+                            "write_idx": write_idx.detach(),
+                            "read_idx": dmeta["read_idx"].detach(),
+                            "read_weight": dmeta["read_weight"].detach(),
+                            "write_gate": write_gate.detach(),
+                            "beta_pre": bp_diag.detach(),
+                            "beta_eff": beta_eff_r.detach(),
+                            "log_decay": g_r.detach(),
+                            "static_scores": dmeta["static_scores"].detach(),
+                            "dynamic_scores": dmeta["dynamic_scores"].detach(),
+                            "read_scores": dmeta["read_scores"].detach(),
+                            "gamma": self.gamma.detach(),
+                        }
                 else:
-                    o_routed, _ = ret
+                    o_routed, routed_final_state = ret
+
+        if use_cache and past_key_values is not None and routed_final_state is not None:
+            prev_pos = 0 if prev_rec is None else prev_rec.step_pos
+            new_rec = StateMoERecurrentState(
+                routed_state=routed_final_state.float(),
+                shared_state=None if shared_final_state is None else shared_final_state.float(),
+                boundary_z=last_boundary_z if eff_arch_mode == "b" else None,
+                step_pos=prev_pos + length,
+            )
+            update_layer_cache(
+                module=self,
+                past_key_values=past_key_values,
+                recurrent_state=new_rec,
+                conv_state=(conv_state_q, conv_state_k, conv_state_v) if self.use_short_conv else None,
+                offset=length,
+            )
 
         if self._capture_diagnostics and diag_meta is not None:
             self.last_diagnostics = diag_meta
@@ -601,7 +1160,9 @@ class UnifiedStateMoELayer(nn.Module):
         else:
             output = o_routed
         if self.use_gate:
-            g_out = self.g_proj(hidden_states).reshape(batch, length, self.num_heads, self.head_v_dim)
+            g_out = (self.g_proj(hidden_states) if g_raw_cached is None else g_raw_cached).reshape(
+                batch, length, self.num_heads, self.head_v_dim
+            )
             output = self.o_norm(output, g_out)
         else:
             output = self.o_norm(output)
@@ -629,6 +1190,55 @@ def _parse_layer_schedule(layer_schedule: str, num_layers: int) -> set[int]:
     raise ValueError(f"Unsupported layer_schedule: {layer_schedule}")
 
 
+def _parse_layer_modes(default_arch_mode: str, layer_schedule: str, num_layers: int) -> dict[int, str]:
+    """Resolve per-layer State MoE mode map ``{layer_idx: arch_mode}``.
+
+    Supports all legacy uniform schedules plus explicit heterogeneous specs:
+    - ``hetero:1=s,3=s,13=d,17=d`` (entries with ``=gdn`` stay dense GDN)
+    - ``preset:d_every2_no23``: odd layers ``1..21`` as ``d``, layer ``23`` as ``gdn``
+    - ``preset:gsd_mid6``: ``{1,3,5,19,21}=s``, ``{7,9,11,13,15,17}=d``, ``23=gdn``
+    - ``preset:gbd_core4``: ``{1,3,5,7,9,19,21}=b``, ``{11,13,15,17}=d``, ``23=gdn``
+    - ``preset:gsbd_tiered``: ``{1,3,5}=s``, ``{7,9,19,21}=b``, ``{11,13,15,17}=d``, ``23=gdn``
+    """
+    if layer_schedule.startswith("preset:"):
+        preset = layer_schedule[len("preset:") :].strip()
+        if preset == "d_every2_no23":
+            return {i: "d" for i in range(1, num_layers - 1, 2)}
+        if preset == "gsd_mid6":
+            raw = {1: "s", 3: "s", 5: "s", 7: "d", 9: "d", 11: "d", 13: "d", 15: "d", 17: "d", 19: "s", 21: "s"}
+            return {i: m for i, m in raw.items() if 0 <= i < num_layers}
+        if preset == "gbd_core4":
+            raw = {1: "b", 3: "b", 5: "b", 7: "b", 9: "b", 11: "d", 13: "d", 15: "d", 17: "d", 19: "b", 21: "b"}
+            return {i: m for i, m in raw.items() if 0 <= i < num_layers}
+        if preset == "gsbd_tiered":
+            raw = {1: "s", 3: "s", 5: "s", 7: "b", 9: "b", 11: "d", 13: "d", 15: "d", 17: "d", 19: "b", 21: "b"}
+            return {i: m for i, m in raw.items() if 0 <= i < num_layers}
+        raise ValueError(f"Unsupported layer preset: {preset}")
+    if layer_schedule.startswith("hetero:"):
+        mode_map: dict[int, str] = {}
+        spec = layer_schedule[len("hetero:") :].strip()
+        for token in spec.split(","):
+            token = token.strip()
+            if not token:
+                continue
+            if "=" not in token:
+                raise ValueError(f"Invalid hetero entry '{token}', expected '<idx>=<mode>'")
+            lhs, rhs = token.split("=", 1)
+            mode = rhs.strip().lower()
+            if mode not in ("gdn", "m1", "m2", "s", "b", "d"):
+                raise ValueError(f"Unsupported hetero layer mode: {mode}")
+            idx_val = int(lhs.strip())
+            if not (0 <= idx_val < num_layers):
+                raise ValueError(f"Layer index {idx_val} out of range [0, {num_layers})")
+            if mode == "gdn":
+                mode_map.pop(idx_val, None)
+            else:
+                mode_map[idx_val] = mode
+        return mode_map
+    active_layers = _parse_layer_schedule(layer_schedule, num_layers)
+    return {i: default_arch_mode for i in sorted(active_layers)}
+
+
 def build_unified_model(
     candidate: str,
     *,
@@ -648,28 +1258,44 @@ def build_unified_model(
     b_scalar_gamma: bool = False,
     init_gamma: float | None = None,
     rerank_topk: int | None = None,
+    rerank_mode: str = "mask",
     rms_norm_dynamic: bool = False,
+    dyn_norm_mode: str | None = None,
+    dyn_bound: float = 2.0,
+    dyn_tau: float = 0.05,
     num_shared_heads: int = 0,
     shared_address: bool = True,
+    fuse_abg_proj: bool = False,
+    opt_gdn_layers: bool = False,
+    vjp_bv: int = 128,
+    vjp_num_warps: int = 4,
     deterministic_tape: bool = False,
     layer_schedule: str = "all",
+    hidden_size: int = 1024,
+    num_hidden_layers: int = 24,
+    num_heads: int | None = None,
+    head_dim: int | None = None,
+    expand_v: float = 2.0,
+    max_position_embeddings: int = 4096,
 ) -> GatedDeltaNetForCausalLM:
-    """Build the exact 374M 24-layer GatedDeltaNetForCausalLM for any candidate."""
+    """Build the GatedDeltaNetForCausalLM backbone (default 374M 24L) for any candidate."""
     is_g128 = candidate == "g128"
+    eff_head_dim = (128 if is_g128 else 64) if head_dim is None else int(head_dim)
+    eff_num_heads = (4 if is_g128 else 8) if num_heads is None else int(num_heads)
     config = GatedDeltaNetConfig(
         attn_mode="chunk",
-        hidden_size=1024,
-        expand_v=2.0,
+        hidden_size=int(hidden_size),
+        expand_v=float(expand_v),
         use_gate=True,
         use_short_conv=True,
         conv_size=4,
-        head_dim=128 if is_g128 else 64,
-        num_heads=4 if is_g128 else 8,
-        num_v_heads=4 if is_g128 else 8,
-        max_position_embeddings=4096,
+        head_dim=eff_head_dim,
+        num_heads=eff_num_heads,
+        num_v_heads=eff_num_heads,
+        max_position_embeddings=int(max_position_embeddings),
         hidden_ratio=4,
         hidden_act="swish",
-        num_hidden_layers=24,
+        num_hidden_layers=int(num_hidden_layers),
         norm_eps=1e-6,
         use_cache=False,
         fuse_norm=True,
@@ -681,6 +1307,27 @@ def build_unified_model(
     )
     model = GatedDeltaNetForCausalLM(config)
     if candidate in ("g64", "g128"):
+        return model
+    if candidate == "g64_opt":
+        for idx, block in enumerate(model.model.layers):
+            orig_attn = block.attn
+            opt_attn = G64OptimizedLayer(
+                hidden_size=config.hidden_size,
+                expand_v=config.expand_v,
+                head_dim=config.head_dim,
+                num_heads=config.num_heads,
+                num_v_heads=config.num_v_heads,
+                mode=config.attn_mode,
+                use_gate=config.use_gate,
+                use_short_conv=config.use_short_conv,
+                conv_size=config.conv_size,
+                conv_bias=False,
+                layer_idx=idx,
+                norm_eps=config.norm_eps,
+                fuse_abg_proj=fuse_abg_proj,
+            )
+            opt_attn.copy_backbone_from_gdn(orig_attn)
+            block.attn = opt_attn
         return model
 
     # Parse cleanly versioned architectural variants if requested
@@ -695,13 +1342,32 @@ def build_unified_model(
         arch_mode = arch_mode[: -len("_hybrid_h2")]
         num_shared_heads = 2
 
-    active_layers = _parse_layer_schedule(layer_schedule, len(model.model.layers))
+    layer_modes = _parse_layer_modes(arch_mode, layer_schedule, len(model.model.layers))
     for idx, block in enumerate(model.model.layers):
-        if idx not in active_layers:
+        if idx not in layer_modes:
+            if opt_gdn_layers:
+                orig_attn = block.attn
+                opt_attn = G64OptimizedLayer(
+                    hidden_size=config.hidden_size,
+                    expand_v=config.expand_v,
+                    head_dim=config.head_dim,
+                    num_heads=config.num_heads,
+                    num_v_heads=config.num_v_heads,
+                    mode=config.attn_mode,
+                    use_gate=config.use_gate,
+                    use_short_conv=config.use_short_conv,
+                    conv_size=config.conv_size,
+                    conv_bias=False,
+                    layer_idx=idx,
+                    norm_eps=config.norm_eps,
+                    fuse_abg_proj=fuse_abg_proj,
+                )
+                opt_attn.copy_backbone_from_gdn(orig_attn)
+                block.attn = opt_attn
             continue
         orig_attn = block.attn
         new_attn = UnifiedStateMoELayer(
-            arch_mode=arch_mode,
+            arch_mode=layer_modes[idx],
             hidden_size=config.hidden_size,
             head_dim=config.head_dim,
             num_heads=config.num_heads,
@@ -719,6 +1385,9 @@ def build_unified_model(
             write_gate_scale=write_gate_scale,
             shared_address=shared_address,
             rms_norm_dynamic=rms_norm_dynamic,
+            dyn_norm_mode=dyn_norm_mode,
+            dyn_bound=dyn_bound,
+            dyn_tau=dyn_tau,
             num_shared_heads=num_shared_heads,
             router_bias_enabled=router_bias_enabled,
             router_bias_mode=router_bias_mode,
@@ -729,6 +1398,10 @@ def build_unified_model(
             b_scalar_gamma=b_scalar_gamma,
             init_gamma=init_gamma,
             rerank_topk=rerank_topk,
+            rerank_mode=rerank_mode,
+            fuse_abg_proj=fuse_abg_proj,
+            vjp_bv=vjp_bv,
+            vjp_num_warps=vjp_num_warps,
             deterministic_tape=deterministic_tape,
             layer_idx=idx,
         )
@@ -957,6 +1630,7 @@ def collect_route_diagnostics(model: nn.Module, batch_input_ids: list[torch.Tens
 
 
 __all__ = [
+    "G64OptimizedLayer",
     "UnifiedStateMoELayer",
     "build_unified_model",
     "step_router_bias",

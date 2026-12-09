@@ -1303,12 +1303,20 @@ class _FastBoundaryStateMoEFn(torch.autograd.Function):
         index_only_scan: bool,
         deterministic_tape: bool,
         rms_norm_dynamic: bool,
+        dyn_norm_mode: str | None = None,
+        dyn_bound: float = 2.0,
+        dyn_tau: float = 0.05,
+        vjp_bv: int = 128,
+        vjp_num_warps: int = 4,
     ):
         batch, length, heads, key_dim = q.shape
         value_dim = v.shape[-1]
         num_experts = route_keys.shape[0]
         index_dim = index_proj.shape[-1]
         has_init = initial_state is not None
+        eff_dyn_mode = dyn_norm_mode if dyn_norm_mode is not None else ("rms" if rms_norm_dynamic else "none")
+        if eff_dyn_mode not in ("none", "rms", "tanh_cal"):
+            raise ValueError(f"Unsupported dyn_norm_mode: {eff_dyn_mode}")
 
         # 1. Shared write-only transition (exact, zero-sort)
         wcomp = build_write_plan_components(write_idx, num_experts, chunk_size=chunk_size)
@@ -1383,6 +1391,7 @@ class _FastBoundaryStateMoEFn(torch.autograd.Function):
             q.is_cuda
             and triton is not None
             and read_topk == 2
+            and eff_dyn_mode in ("none", "rms")
             and (
                 (gamma.ndim == 1 and gamma.numel() == heads)
                 or (gamma.ndim == 3 and gamma.shape == (batch, length, heads))
@@ -1394,13 +1403,16 @@ class _FastBoundaryStateMoEFn(torch.autograd.Function):
                 dynamic_raw,
                 gamma,
                 scale=scale,
-                rms_norm_dynamic=rms_norm_dynamic,
+                rms_norm_dynamic=(eff_dyn_mode == "rms"),
                 compute_top2=True,
             )
         else:
-            if rms_norm_dynamic:
+            if eff_dyn_mode == "rms":
                 dyn_inv_rms = torch.rsqrt(dynamic_raw.square().mean(dim=-1, keepdim=True) + 1e-6)
                 dynamic_eff = (dynamic_raw * dyn_inv_rms) * scale
+            elif eff_dyn_mode == "tanh_cal":
+                dyn_inv_rms = torch.tanh(dynamic_raw / max(float(dyn_tau), 1e-6))
+                dynamic_eff = (float(scale) * float(dyn_bound)) * dyn_inv_rms
             else:
                 dyn_inv_rms = torch.empty(0, device=q.device)
                 dynamic_eff = dynamic_raw
@@ -1464,6 +1476,11 @@ class _FastBoundaryStateMoEFn(torch.autograd.Function):
                 .permute(0, 2, 1, 3, 4)
                 .contiguous()
             )
+        last_boundary_z = (
+            boundary_z[:, -1].permute(0, 1, 3, 2, 4).detach().float().contiguous()
+            if output_final_state
+            else torch.empty(0, device=q.device, dtype=torch.float32)
+        )
 
         saved_init = initial_state if has_init else torch.empty(0, device=q.device, dtype=q.dtype)
         saved_cinit = compact_initial if has_init else torch.empty(0, device=q.device, dtype=q.dtype)
@@ -1503,9 +1520,14 @@ class _FastBoundaryStateMoEFn(torch.autograd.Function):
         ctx.index_only_scan = index_only_scan
         ctx.deterministic_tape = deterministic_tape
         ctx.rms_norm_dynamic = rms_norm_dynamic
+        ctx.eff_dyn_mode = eff_dyn_mode
+        ctx.dyn_bound = float(dyn_bound)
+        ctx.dyn_tau = max(float(dyn_tau), 1e-6)
         ctx.use_fused_score = use_fused_score
-        ctx.mark_non_differentiable(read_idx)
-        return output, final_state, read_idx, read_weight, read_logits
+        ctx.vjp_bv = int(vjp_bv)
+        ctx.vjp_num_warps = int(vjp_num_warps)
+        ctx.mark_non_differentiable(read_idx, last_boundary_z)
+        return output, final_state, read_idx, read_weight, read_logits, last_boundary_z
 
     @staticmethod
     def backward(
@@ -1515,8 +1537,9 @@ class _FastBoundaryStateMoEFn(torch.autograd.Function):
         grad_read_idx: torch.Tensor | None,
         grad_read_weight: torch.Tensor | None,
         grad_read_logits: torch.Tensor | None,
+        grad_last_boundary_z: torch.Tensor | None,
     ):
-        del grad_read_idx
+        del grad_read_idx, grad_last_boundary_z
         (
             q,
             event_k,
@@ -1581,11 +1604,12 @@ class _FastBoundaryStateMoEFn(torch.autograd.Function):
                 num_streams=num_streams,
                 query_tile=64,
                 rows_per_task=256,
-                bv=128,
+                bv=ctx.vjp_bv,
                 deterministic_tape=ctx.deterministic_tape,
                 owner_queue=ctx.owner_queue,
                 init_queue=ctx.init_queue,
                 keep_fp32_grads=True,
+                vjp_num_warps=ctx.vjp_num_warps,
             )
         else:
             d_q_read = torch.zeros_like(q, dtype=torch.float32)
@@ -1612,7 +1636,7 @@ class _FastBoundaryStateMoEFn(torch.autograd.Function):
                 dyn_inv_rms,
                 gamma,
                 scale=scale,
-                rms_norm_dynamic=ctx.rms_norm_dynamic,
+                rms_norm_dynamic=(ctx.eff_dyn_mode == "rms"),
             )
         else:
             dot_rw = (read_weight * d_rw_total).sum(dim=-1, keepdim=True)
@@ -1623,19 +1647,24 @@ class _FastBoundaryStateMoEFn(torch.autograd.Function):
                 d_read_logits = d_read_logits + grad_read_logits.float()
             d_comb = (d_read_logits / float(heads)).unsqueeze(2).expand(batch, length, heads, num_experts)
             gamma_bth = _broadcast_gamma_bth(gamma, batch, length, heads)
-            if ctx.rms_norm_dynamic:
+            if ctx.eff_dyn_mode == "rms":
                 u_norm = dynamic_raw * dyn_inv_rms
                 dynamic_eff = u_norm * scale
+            elif ctx.eff_dyn_mode == "tanh_cal":
+                u_norm = dyn_inv_rms
+                dynamic_eff = (scale * ctx.dyn_bound) * u_norm
             else:
                 u_norm = dynamic_raw
                 dynamic_eff = dynamic_raw
             d_gamma_bth = (d_comb * dynamic_eff).sum(dim=-1)
             d_gamma = _reduce_grad_gamma(d_gamma_bth, gamma.shape, gamma.dtype)
             d_dyn_eff = d_comb * gamma_bth.unsqueeze(-1)
-            if ctx.rms_norm_dynamic:
+            if ctx.eff_dyn_mode == "rms":
                 d_u = d_dyn_eff * scale
                 c_rms = (d_u * u_norm).mean(dim=-1, keepdim=True)
                 d_dyn = dyn_inv_rms * (d_u - u_norm * c_rms)
+            elif ctx.eff_dyn_mode == "tanh_cal":
+                d_dyn = d_dyn_eff * ((scale * ctx.dyn_bound / ctx.dyn_tau) * (1.0 - u_norm * u_norm))
             else:
                 d_dyn = d_dyn_eff
 
@@ -1759,6 +1788,11 @@ class _FastBoundaryStateMoEFn(torch.autograd.Function):
             None,
             None,
             None,
+            None,
+            None,
+            None,
+            None,
+            None,
         )
 
 
@@ -1784,6 +1818,11 @@ def fast_boundary_state_moe(
     deterministic_tape: bool = False,
     rms_norm_dynamic: bool = False,
     return_metadata: bool = False,
+    dyn_norm_mode: str | None = None,
+    dyn_bound: float = 2.0,
+    dyn_tau: float = 0.05,
+    vjp_bv: int = 128,
+    vjp_num_warps: int = 4,
 ):
     """Write-first BF16 Tensor Core Boundary-index State MoE (B)."""
     if scale is None:
@@ -1794,7 +1833,7 @@ def fast_boundary_state_moe(
         with torch.no_grad():
             write_idx = F.linear(k.float().mean(dim=2), route_keys.float()).argmax(dim=-1)
     write_idx = write_idx.to(torch.int32).contiguous()
-    output, final_state, read_idx, read_weight, read_logits = _FastBoundaryStateMoEFn.apply(
+    output, final_state, read_idx, read_weight, read_logits, last_boundary_z = _FastBoundaryStateMoEFn.apply(
         q,
         k,
         v,
@@ -1814,6 +1853,11 @@ def fast_boundary_state_moe(
         bool(index_only_scan),
         bool(deterministic_tape),
         bool(rms_norm_dynamic),
+        dyn_norm_mode,
+        float(dyn_bound),
+        float(dyn_tau),
+        int(vjp_bv),
+        int(vjp_num_warps),
     )
     if not return_metadata:
         return output, final_state
@@ -1822,6 +1866,7 @@ def fast_boundary_state_moe(
         "read_idx": read_idx,
         "read_weight": read_weight,
         "read_logits": read_logits,
+        "last_boundary_z": last_boundary_z if output_final_state else None,
     }
     return output, final_state, meta
 

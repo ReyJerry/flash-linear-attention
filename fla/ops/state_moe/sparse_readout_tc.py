@@ -1336,6 +1336,45 @@ if triton is not None:
         tl.store(dw_out_ptr + n * 2 + 1, s1.to(dw_out_ptr.dtype.element_ty))
 
     @triton.jit
+    def _fused_reduce_dq_dw_top2_nv_kernel(
+        dq_edge_ptr,
+        dw_edge_ptr,
+        dq_out_ptr,
+        dw_out_ptr,
+        H: tl.constexpr,
+        K: tl.constexpr,
+        NV: tl.constexpr,
+        BH: tl.constexpr,
+        BK: tl.constexpr,
+    ):
+        """Fused Top-2 multi-V-tile reduction of dq_edge -> dq and dw_edge -> dread_weight."""
+        n = tl.program_id(0).to(tl.int64)
+        h_off = tl.arange(0, BH)
+        k_off = tl.arange(0, BK)
+        vh = h_off < H
+        vk = k_off < K
+        hk_mask = vh[:, None] & vk[None, :]
+        dq_acc = tl.zeros((BH, BK), dtype=tl.float32)
+        dw0_acc = tl.zeros((BH,), dtype=tl.float32)
+        dw1_acc = tl.zeros((BH,), dtype=tl.float32)
+        for vt in tl.static_range(NV):
+            e0_hk = (((n * 2) * H + h_off[:, None]) * NV + vt) * K + k_off[None, :]
+            e1_hk = (((n * 2 + 1) * H + h_off[:, None]) * NV + vt) * K + k_off[None, :]
+            dq_acc += tl.load(dq_edge_ptr + e0_hk, mask=hk_mask, other=0.0).to(tl.float32)
+            dq_acc += tl.load(dq_edge_ptr + e1_hk, mask=hk_mask, other=0.0).to(tl.float32)
+            dw0_acc += tl.load(dw_edge_ptr + ((n * 2) * H + h_off) * NV + vt, mask=vh, other=0.0).to(tl.float32)
+            dw1_acc += tl.load(dw_edge_ptr + ((n * 2 + 1) * H + h_off) * NV + vt, mask=vh, other=0.0).to(tl.float32)
+        tl.store(
+            dq_out_ptr + (n * H + h_off[:, None]) * K + k_off[None, :],
+            dq_acc.to(dq_out_ptr.dtype.element_ty),
+            mask=hk_mask,
+        )
+        s0 = tl.sum(tl.where(vh, dw0_acc, 0.0), axis=0)
+        s1 = tl.sum(tl.where(vh, dw1_acc, 0.0), axis=0)
+        tl.store(dw_out_ptr + n * 2, s0.to(dw_out_ptr.dtype.element_ty))
+        tl.store(dw_out_ptr + n * 2 + 1, s1.to(dw_out_ptr.dtype.element_ty))
+
+    @triton.jit
     def _tc_owner_tape_reduce_kernel(
         task_offsets_ptr,
         chunk_offsets_ptr,
@@ -2319,6 +2358,7 @@ def compact_owner_readout_vjp_tc(
     owner_queue: CompactOwnerQueue | None = None,
     init_queue: CompactOwnerQueue | None = None,
     keep_fp32_grads: bool = False,
+    vjp_num_warps: int = 4,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor]:
     """Blockwise BF16 Tensor Core GEMM VJP for sparse readout (zero host syncs)."""
     batch, length, heads, key_dim = q.shape
@@ -2572,26 +2612,40 @@ def compact_owner_readout_vjp_tc(
                     BK=bk,
                     BV=bv_eff,
                     NV_TILES=nv_tiles,
-                    num_warps=4,
+                    num_warps=int(vjp_num_warps),
                     num_stages=2,
                 )
 
-    if topk == 2 and nv_tiles == 1 and q.is_cuda and triton is not None:
+    if topk == 2 and q.is_cuda and triton is not None:
         total_tokens = batch * length
         dq = torch.empty((batch, length, heads, key_dim), device=q.device, dtype=q.dtype)
         dread_weight = torch.empty((batch, length, 2), device=q.device, dtype=read_weight.dtype)
         bh = max(8, triton.next_power_of_2(heads))
-        _fused_reduce_dq_dw_top2_kernel[(total_tokens,)](
-            dq_edge.view(total_tokens * 2, heads, key_dim),
-            dw_edge.view(total_tokens * 2, heads),
-            dq.reshape(total_tokens, heads, key_dim),
-            dread_weight.reshape(total_tokens * 2),
-            H=heads,
-            K=key_dim,
-            BH=bh,
-            BK=bk,
-            num_warps=4,
-        )
+        if nv_tiles == 1:
+            _fused_reduce_dq_dw_top2_kernel[(total_tokens,)](
+                dq_edge.view(total_tokens * 2, heads, key_dim),
+                dw_edge.view(total_tokens * 2, heads),
+                dq.reshape(total_tokens, heads, key_dim),
+                dread_weight.reshape(total_tokens * 2),
+                H=heads,
+                K=key_dim,
+                BH=bh,
+                BK=bk,
+                num_warps=4,
+            )
+        else:
+            _fused_reduce_dq_dw_top2_nv_kernel[(total_tokens,)](
+                dq_edge.view(total_tokens * 2, heads, nv_tiles, key_dim),
+                dw_edge.view(total_tokens * 2, heads, nv_tiles),
+                dq.reshape(total_tokens, heads, key_dim),
+                dread_weight.reshape(total_tokens * 2),
+                H=heads,
+                K=key_dim,
+                NV=nv_tiles,
+                BH=bh,
+                BK=bk,
+                num_warps=4,
+            )
     else:
         dq = dq_edge.view(batch, length, topk, heads, nv_tiles, key_dim).sum(dim=(2, 4)).to(q.dtype)
         dread_weight = dw_edge.view(batch, length, topk, heads, nv_tiles).sum(dim=(3, 4)).to(read_weight.dtype)
@@ -2763,6 +2817,8 @@ class _FastWriteOnlySparseReadoutFn(torch.autograd.Function):
         rows_per_task_bwd: int,
         bv: int,
         deterministic_tape: bool,
+        vjp_bv: int = 128,
+        vjp_num_warps: int = 4,
     ):
         batch, length, heads, key_dim = q.shape
         value_dim = v.shape[-1]
@@ -2882,6 +2938,8 @@ class _FastWriteOnlySparseReadoutFn(torch.autograd.Function):
         ctx.query_tile = query_tile
         ctx.rows_per_task_bwd = rows_per_task_bwd
         ctx.bv = bv
+        ctx.vjp_bv = vjp_bv
+        ctx.vjp_num_warps = vjp_num_warps
         ctx.deterministic_tape = deterministic_tape
         ctx.owner_queue_fwd = owner_queue_fwd if rows_per_task_fwd == rows_per_task_bwd else None
         ctx.init_queue_fwd = init_queue_fwd if rows_per_task_fwd == rows_per_task_bwd else None
@@ -2935,11 +2993,12 @@ class _FastWriteOnlySparseReadoutFn(torch.autograd.Function):
                 num_streams=num_streams,
                 query_tile=ctx.query_tile,
                 rows_per_task=ctx.rows_per_task_bwd,
-                bv=ctx.bv,
+                bv=ctx.vjp_bv,
                 deterministic_tape=ctx.deterministic_tape,
                 owner_queue=ctx.owner_queue_fwd,
                 init_queue=ctx.init_queue_fwd,
                 keep_fp32_grads=True,
+                vjp_num_warps=ctx.vjp_num_warps,
             )
         else:
             d_q = torch.zeros_like(q)
@@ -3022,6 +3081,8 @@ class _FastWriteOnlySparseReadoutFn(torch.autograd.Function):
             None,
             None,
             None,
+            None,
+            None,
         )
 
 
@@ -3045,10 +3106,13 @@ def fast_write_only_sparse_readout(
     rows_per_task_bwd: int = 256,
     bv: int = 128,
     deterministic_tape: bool = False,
+    vjp_bv: int | None = None,
+    vjp_num_warps: int = 4,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """Zero-sync BF16 Tensor Core write-only WY/UT + sparse readout."""
     if scale is None:
         scale = q.shape[-1] ** -0.5
+    vjp_bv_eff = bv if vjp_bv is None else vjp_bv
     return _FastWriteOnlySparseReadoutFn.apply(
         q,
         k,
@@ -3068,6 +3132,8 @@ def fast_write_only_sparse_readout(
         int(rows_per_task_bwd),
         int(bv),
         bool(deterministic_tape),
+        int(vjp_bv_eff),
+        int(vjp_num_warps),
     )
 
 

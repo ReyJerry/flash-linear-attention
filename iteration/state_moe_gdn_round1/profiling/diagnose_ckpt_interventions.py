@@ -23,6 +23,32 @@ from fla.layers.state_moe_unified import (
     build_unified_model,
     collect_route_diagnostics,
 )
+from fla.ops.state_moe.exact_sparse_cand_tc import build_exact_safe_candidates
+
+
+def paired_delta_ci(
+    base_seq_ce: list[float],
+    alt_seq_ce: list[float],
+    *,
+    n_boot: int = 2000,
+    seed: int = 2026,
+) -> dict[str, Any]:
+    """Paired bootstrap 95% CI for (alt - base) over identical validation sequences."""
+    n = min(len(base_seq_ce), len(alt_seq_ce))
+    if n == 0:
+        return {"delta": 0.0, "ci95_lo": 0.0, "ci95_hi": 0.0, "worse_seqs": 0, "total_seqs": 0}
+    diffs = np.asarray(alt_seq_ce[:n], dtype=np.float64) - np.asarray(base_seq_ce[:n], dtype=np.float64)
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, n, size=(n_boot, n))
+    means = diffs[idx].mean(axis=1)
+    lo, hi = np.percentile(means, [2.5, 97.5])
+    return {
+        "delta": round(float(diffs.mean()), 5),
+        "ci95_lo": round(float(lo), 5),
+        "ci95_hi": round(float(hi), 5),
+        "worse_seqs": int((diffs > 0.0).sum()),
+        "total_seqs": n,
+    }
 
 
 @torch.no_grad()
@@ -40,6 +66,9 @@ def eval_val_ce(
     total_tok = 0
     bucket_nll = [0.0, 0.0, 0.0, 0.0]
     bucket_tok = [0, 0, 0, 0]
+    pos_nll = [0.0, 0.0, 0.0, 0.0]
+    pos_tok = [0, 0, 0, 0]
+    per_seq_ce: list[float] = []
     bsize = seq_len // 4
     for s0 in range(0, num_seqs, batch_size):
         s1 = min(num_seqs, s0 + batch_size)
@@ -60,22 +89,37 @@ def eval_val_ce(
         ).view(shift_labels.shape)
         total_nll += float(per_tok.sum().item())
         total_tok += int(shift_labels.numel())
+        per_seq_ce.extend(float(v) for v in per_tok.mean(dim=-1).cpu().tolist())
         for bi in range(4):
             lo = bi * bsize
             hi = min((bi + 1) * bsize, shift_labels.shape[1])
             if hi > lo:
                 bucket_nll[bi] += float(per_tok[:, lo:hi].sum().item())
                 bucket_tok[bi] += int(per_tok[:, lo:hi].numel())
+        # Match unified_train_eval.py log-spaced position buckets
+        for pi, (lo, hi) in enumerate(((0, 512), (512, 1024), (1024, 2048), (2048, shift_labels.shape[1]))):
+            hi_c = min(hi, shift_labels.shape[1])
+            if hi_c > lo:
+                pos_nll[pi] += float(per_tok[:, lo:hi_c].sum().item())
+                pos_tok[pi] += int(per_tok[:, lo:hi_c].numel())
     val_ce = total_nll / max(1, total_tok)
     buckets = {
         f"b{bi}": round(bucket_nll[bi] / max(1, bucket_tok[bi]), 5)
         for bi in range(4)
+    }
+    pos_buckets = {
+        "pos_1_512": round(pos_nll[0] / max(1, pos_tok[0]), 5),
+        "pos_513_1024": round(pos_nll[1] / max(1, pos_tok[1]), 5),
+        "pos_1025_2048": round(pos_nll[2] / max(1, pos_tok[2]), 5),
+        "pos_2049_4096": round(pos_nll[3] / max(1, pos_tok[3]), 5),
     }
     return {
         "val_ce": round(val_ce, 5),
         "val_ppl": round(math.exp(min(val_ce, 20.0)), 3),
         "scored_tokens": total_tok,
         "position_buckets": buckets,
+        "aligned_position_buckets": pos_buckets,
+        "per_seq_ce": [round(v, 6) for v in per_seq_ce],
     }
 
 
@@ -92,6 +136,8 @@ def measure_static_rerank_recall(
     per_layer_hits = {m.layer_idx: {k: 0 for k in ks} for m in layers}
     per_layer_both = {m.layer_idx: {k: 0 for k in ks} for m in layers}
     per_layer_tot = {m.layer_idx: 0 for m in layers}
+    margin_samples: dict[int, list[np.ndarray]] = {m.layer_idx: [] for m in layers}
+    prune_stats_acc: dict[int, list[dict[str, float]]] = {m.layer_idx: [] for m in layers}
     for m in layers:
         m._capture_diagnostics = True
     model.eval()
@@ -106,6 +152,16 @@ def measure_static_rerank_recall(
             ri = d["read_idx"].long()  # [B, T, 2]
             num_e = st.shape[-1]
             per_layer_tot[m.layer_idx] += int(ri.shape[0] * ri.shape[1])
+            if num_e >= 3:
+                top3 = torch.topk(st, k=3, dim=-1).values
+                margin23 = (top3[..., 1] - top3[..., 2]).reshape(-1).cpu().numpy()
+                margin_samples[m.layer_idx].append(margin23)
+            if "gamma" in d and d["gamma"] is not None:
+                scale = m.head_dim**-0.5
+                _, _, pstat = build_exact_safe_candidates(
+                    st, d["gamma"], read_topk=m.read_topk, scale=scale, dyn_bound=m.dyn_bound, max_cand=6
+                )
+                prune_stats_acc[m.layer_idx].append(pstat)
             for k in ks:
                 k_eff = min(k, num_e)
                 top_s = torch.topk(st, k=k_eff, dim=-1).indices  # [B, T, k]
@@ -117,7 +173,13 @@ def measure_static_rerank_recall(
         m._capture_diagnostics = False
         m.last_diagnostics = None
 
-    summary: dict[str, Any] = {"global_edge_recall": {}, "global_both_recall": {}, "per_layer_both_k4": {}}
+    summary: dict[str, Any] = {
+        "global_edge_recall": {},
+        "global_both_recall": {},
+        "per_layer_both_k4": {},
+        "static_margin_2_3": {},
+        "tanh_cal_safe_prune_k6": {},
+    }
     tot_all = sum(per_layer_tot.values())
     if tot_all > 0:
         for k in ks:
@@ -130,6 +192,24 @@ def measure_static_rerank_recall(
                 summary["per_layer_both_k4"][f"L{idx}"] = round(
                     per_layer_both[idx][4] / float(per_layer_tot[idx]), 4
                 )
+            if margin_samples[idx]:
+                arr = np.concatenate(margin_samples[idx])
+                p10, p25, p50, p75, p90 = np.percentile(arr, [10, 25, 50, 75, 90])
+                summary["static_margin_2_3"][f"L{idx}"] = {
+                    "p10": round(float(p10), 4),
+                    "p25": round(float(p25), 4),
+                    "p50": round(float(p50), 4),
+                    "p75": round(float(p75), 4),
+                    "p90": round(float(p90), 4),
+                }
+            if prune_stats_acc[idx]:
+                ps = prune_stats_acc[idx]
+                summary["tanh_cal_safe_prune_k6"][f"L{idx}"] = {
+                    "bound_m": round(float(np.mean([x["bound_m"] for x in ps])), 4),
+                    "mean_active_experts": round(float(np.mean([x["mean_active_experts"] for x in ps])), 3),
+                    "top2_only_fraction": round(float(np.mean([x["top2_only_fraction"] for x in ps])), 4),
+                    "exact_safe_fraction_k6": round(float(np.mean([x["exact_safe_fraction"] for x in ps])), 4),
+                }
     return summary
 
 
@@ -156,11 +236,19 @@ def build_model_from_ckpt(ckpt: dict[str, Any], candidate_override: str | None =
         b_scalar_gamma=bool(cfg.get("b_scalar_gamma", False)),
         init_gamma=cfg.get("init_gamma", None),
         rerank_topk=cfg.get("rerank_topk", None),
+        rerank_mode=str(cfg.get("rerank_mode", "mask")),
         rms_norm_dynamic=bool(cfg.get("rms_norm_dynamic", False)),
+        dyn_norm_mode=cfg.get("dyn_norm_mode", None),
+        dyn_bound=float(cfg.get("dyn_bound", 2.0)),
+        dyn_tau=float(cfg.get("dyn_tau", 0.05)),
         num_shared_heads=int(cfg.get("num_shared_heads", 0)),
         shared_address=bool(cfg.get("shared_address", True)),
+        fuse_abg_proj=bool(cfg.get("fuse_abg_proj", False)),
+        opt_gdn_layers=bool(cfg.get("opt_gdn_layers", False)),
         deterministic_tape=bool(cfg.get("deterministic_tape", False)),
         layer_schedule=str(cfg.get("layer_schedule", "all")),
+        hidden_size=int(cfg.get("hidden_size", 1024)),
+        num_hidden_layers=int(cfg.get("num_hidden_layers", 24)),
     )
     model.load_state_dict(ckpt.get("model", ckpt.get("model_state_dict")), strict=True)
     return model
@@ -172,9 +260,12 @@ def main() -> None:
     parser.add_argument("--candidate", type=str, default=None)
     parser.add_argument("--cache-dir", type=Path, default=Path("/mnt/cephfs/akseli/state_moe_cache"))
     parser.add_argument("--full-val-seqs", type=int, default=264)
-    parser.add_argument("--ablation-seqs", type=int, default=48)
+    parser.add_argument("--ablation-seqs", type=int, default=0, help="0 uses full-val-seqs (264)")
     parser.add_argument("--diag-seqs", type=int, default=16)
     parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--skip-per-layer", action="store_true")
+    parser.add_argument("--skip-d-to-b", action="store_true")
+    parser.add_argument("--skip-content-shuffle", action="store_true")
     parser.add_argument("--output-json", type=Path, required=True)
     args = parser.parse_args()
 
@@ -189,7 +280,7 @@ def main() -> None:
     layers = [m for m in model.modules() if isinstance(m, UnifiedStateMoELayer)]
 
     full_n = min(args.full_val_seqs, val_seqs_max)
-    abl_n = min(args.ablation_seqs, val_seqs_max)
+    abl_n = full_n if args.ablation_seqs <= 0 else min(args.ablation_seqs, val_seqs_max)
     diag_n = min(args.diag_seqs, val_seqs_max)
     diag_batches = [
         torch.from_numpy(np.asarray(val_tokens[i * seq_len : (i + 1) * seq_len], dtype=np.int64))
@@ -199,7 +290,11 @@ def main() -> None:
     ]
 
     base_full = eval_val_ce(model, val_tokens, num_seqs=full_n, seq_len=seq_len, batch_size=args.batch_size, device=device)
-    base_abl = eval_val_ce(model, val_tokens, num_seqs=abl_n, seq_len=seq_len, batch_size=args.batch_size, device=device)
+    base_abl = (
+        base_full
+        if abl_n == full_n
+        else eval_val_ce(model, val_tokens, num_seqs=abl_n, seq_len=seq_len, batch_size=args.batch_size, device=device)
+    )
     diag = collect_route_diagnostics(model, diag_batches) if layers else {"enabled": False}
     recall = measure_static_rerank_recall(model, diag_batches)
 
@@ -224,6 +319,10 @@ def main() -> None:
     gamma0_global_full = None
     gamma0_per_layer: list[dict[str, Any]] = []
     gamma0_blocks: dict[str, Any] = {}
+    gamma0_subsets: dict[str, Any] = {}
+    d_to_b_global: dict[str, Any] = {}
+    d_to_b_per_layer: list[dict[str, Any]] = []
+    content_shuffle: dict[str, Any] = {}
     if gamma_orig:
         # 1. Global gamma=0 ablation on FULL validation set
         with torch.no_grad():
@@ -232,12 +331,13 @@ def main() -> None:
                     m.gamma.zero_()
         gamma0_global_full = eval_val_ce(model, val_tokens, num_seqs=full_n, seq_len=seq_len, batch_size=args.batch_size, device=device)
         gamma0_global_full["delta_val_ce"] = round(gamma0_global_full["val_ce"] - base_full["val_ce"], 5)
+        gamma0_global_full["paired_ci"] = paired_delta_ci(base_full["per_seq_ce"], gamma0_global_full["per_seq_ce"])
         with torch.no_grad():
             for m in layers:
                 if m.layer_idx in gamma_orig:
                     m.gamma.copy_(gamma_orig[m.layer_idx])
 
-        # 2. Block-level gamma=0 ablation (early 0..7, mid 8..15, late 16..23) on ablation set
+        # 2. Block-level gamma=0 ablation (early 0..7, mid 8..15, late 16..23)
         for bname, rng in (("early_0_7", range(0, 8)), ("mid_8_15", range(8, 16)), ("late_16_23", range(16, 24))):
             with torch.no_grad():
                 for m in layers:
@@ -247,26 +347,111 @@ def main() -> None:
             gamma0_blocks[bname] = {
                 "val_ce": ev_b["val_ce"],
                 "delta_val_ce": round(ev_b["val_ce"] - base_abl["val_ce"], 5),
+                "paired_ci": paired_delta_ci(base_abl["per_seq_ce"], ev_b["per_seq_ce"]),
+                "aligned_position_buckets": ev_b["aligned_position_buckets"],
             }
             with torch.no_grad():
                 for m in layers:
                     if m.layer_idx in rng and m.layer_idx in gamma_orig:
                         m.gamma.copy_(gamma_orig[m.layer_idx])
 
-        # 3. Single-layer gamma=0 ablation across all 24 layers on ablation set
-        for m in layers:
-            if m.layer_idx not in gamma_orig:
+        # 2b. Joint multi-layer subset interventions (grounding heterogeneous GDN+S+B+D schedules)
+        active_dyn_ids = sorted(gamma_orig.keys())
+        subset_specs = {
+            "keep_only_13_17": {i for i in active_dyn_ids if i not in {13, 17}},
+            "keep_only_11_13_15_17": {i for i in active_dyn_ids if i not in {11, 13, 15, 17}},
+            "keep_only_7_to_17": {i for i in active_dyn_ids if not (7 <= i <= 17)},
+            "disable_early_0_6_and_23": {i for i in active_dyn_ids if i < 7 or i == 23},
+            "disable_23_only": {i for i in active_dyn_ids if i == 23},
+        }
+        for sname, zero_set in subset_specs.items():
+            if not zero_set or len(zero_set) == len(active_dyn_ids):
                 continue
             with torch.no_grad():
-                m.gamma.zero_()
-            ev_l = eval_val_ce(model, val_tokens, num_seqs=abl_n, seq_len=seq_len, batch_size=args.batch_size, device=device)
+                for m in layers:
+                    if m.layer_idx in zero_set:
+                        m.gamma.zero_()
+            ev_s = eval_val_ce(model, val_tokens, num_seqs=abl_n, seq_len=seq_len, batch_size=args.batch_size, device=device)
+            gamma0_subsets[sname] = {
+                "zeroed_layers": sorted(zero_set),
+                "val_ce": ev_s["val_ce"],
+                "delta_val_ce": round(ev_s["val_ce"] - base_abl["val_ce"], 5),
+                "paired_ci": paired_delta_ci(base_abl["per_seq_ce"], ev_s["per_seq_ce"]),
+                "aligned_position_buckets": ev_s["aligned_position_buckets"],
+            }
             with torch.no_grad():
-                m.gamma.copy_(gamma_orig[m.layer_idx])
-            gamma0_per_layer.append({
-                "layer_idx": m.layer_idx,
-                "val_ce": ev_l["val_ce"],
-                "delta_val_ce": round(ev_l["val_ce"] - base_abl["val_ce"], 5),
-            })
+                for m in layers:
+                    if m.layer_idx in zero_set:
+                        m.gamma.copy_(gamma_orig[m.layer_idx])
+
+        # 3. Single-layer gamma=0 ablation
+        if not args.skip_per_layer:
+            for m in layers:
+                if m.layer_idx not in gamma_orig:
+                    continue
+                with torch.no_grad():
+                    m.gamma.zero_()
+                ev_l = eval_val_ce(model, val_tokens, num_seqs=abl_n, seq_len=seq_len, batch_size=args.batch_size, device=device)
+                with torch.no_grad():
+                    m.gamma.copy_(gamma_orig[m.layer_idx])
+                gamma0_per_layer.append({
+                    "layer_idx": m.layer_idx,
+                    "val_ce": ev_l["val_ce"],
+                    "delta_val_ce": round(ev_l["val_ce"] - base_abl["val_ce"], 5),
+                    "paired_ci": paired_delta_ci(base_abl["per_seq_ce"], ev_l["per_seq_ce"]),
+                })
+
+        # 4. Zero-retrain Exact-to-Boundary (D -> B) causal swap on D layers
+        d_layers = [m for m in layers if m.arch_mode == "d"]
+        if d_layers and not args.skip_d_to_b:
+            for m_interval in (32, 64, 128):
+                for m in d_layers:
+                    m._override_arch_mode = "b"
+                    m._override_refresh_interval = m_interval
+                ev_db = eval_val_ce(model, val_tokens, num_seqs=abl_n, seq_len=seq_len, batch_size=args.batch_size, device=device)
+                for m in d_layers:
+                    m._override_arch_mode = None
+                    m._override_refresh_interval = None
+                d_to_b_global[f"M{m_interval}"] = {
+                    "val_ce": ev_db["val_ce"],
+                    "delta_val_ce": round(ev_db["val_ce"] - base_abl["val_ce"], 5),
+                    "paired_ci": paired_delta_ci(base_abl["per_seq_ce"], ev_db["per_seq_ce"]),
+                    "aligned_position_buckets": ev_db["aligned_position_buckets"],
+                }
+            if not args.skip_per_layer:
+                for m in d_layers:
+                    m._override_arch_mode = "b"
+                    m._override_refresh_interval = 64
+                    ev_dl = eval_val_ce(model, val_tokens, num_seqs=abl_n, seq_len=seq_len, batch_size=args.batch_size, device=device)
+                    m._override_arch_mode = None
+                    m._override_refresh_interval = None
+                    d_to_b_per_layer.append({
+                        "layer_idx": m.layer_idx,
+                        "val_ce": ev_dl["val_ce"],
+                        "delta_val_ce": round(ev_dl["val_ce"] - base_abl["val_ce"], 5),
+                        "paired_ci": paired_delta_ci(base_abl["per_seq_ce"], ev_dl["per_seq_ce"]),
+                    })
+
+        # 5. State-content permutation interventions (preserving exact dynamic magnitude distribution)
+        dyn_layers = [m for m in layers if m.arch_mode in ("b", "d")]
+        if dyn_layers and not args.skip_content_shuffle:
+            for shuf_mode in ("shuffle_expert", "shuffle_time"):
+                for m in dyn_layers:
+                    m._dynamic_intervention = shuf_mode
+                ev_sh = eval_val_ce(model, val_tokens, num_seqs=abl_n, seq_len=seq_len, batch_size=args.batch_size, device=device)
+                for m in dyn_layers:
+                    m._dynamic_intervention = None
+                content_shuffle[shuf_mode] = {
+                    "val_ce": ev_sh["val_ce"],
+                    "delta_val_ce": round(ev_sh["val_ce"] - base_abl["val_ce"], 5),
+                    "paired_ci": paired_delta_ci(base_abl["per_seq_ce"], ev_sh["per_seq_ce"]),
+                    "aligned_position_buckets": ev_sh["aligned_position_buckets"],
+                }
+
+    def _strip_per_seq(d: dict[str, Any] | None) -> dict[str, Any] | None:
+        if d is None:
+            return None
+        return {k: v for k, v in d.items() if k != "per_seq_ce"}
 
     report = {
         "ckpt": str(args.ckpt),
@@ -274,11 +459,16 @@ def main() -> None:
         "effective_tokens": ckpt.get("effective_tokens"),
         "config": ckpt.get("config"),
         "source_sha256": ckpt.get("source_sha256"),
+        "ablation_seqs": abl_n,
         "base_full": base_full,
-        "base_ablation_subset": base_abl,
-        "gamma0_global_full": gamma0_global_full,
+        "base_ablation_subset": _strip_per_seq(base_abl),
+        "gamma0_global_full": _strip_per_seq(gamma0_global_full),
         "gamma0_blocks": gamma0_blocks,
+        "gamma0_subsets": gamma0_subsets,
         "gamma0_per_layer": gamma0_per_layer,
+        "d_to_b_global": d_to_b_global,
+        "d_to_b_per_layer": d_to_b_per_layer,
+        "content_shuffle": content_shuffle,
         "static_rerank_recall": recall,
         "layer_param_stats": layer_param_stats,
         "route_diagnostics": diag,
@@ -292,6 +482,10 @@ def main() -> None:
         print(f"  gamma0_blocks={gamma0_blocks}")
         top_pos = sorted(gamma0_per_layer, key=lambda r: r["delta_val_ce"], reverse=True)[:8]
         print(f"  top_gamma_layers={[(r['layer_idx'], r['delta_val_ce']) for r in top_pos]}")
+    if d_to_b_global:
+        print(f"  d_to_b_global={ {k: v['delta_val_ce'] for k, v in d_to_b_global.items()} }")
+    if content_shuffle:
+        print(f"  content_shuffle={ {k: v['delta_val_ce'] for k, v in content_shuffle.items()} }")
     if recall:
         print(f"  static_rerank_edge_recall={recall.get('global_edge_recall')}")
         print(f"  static_rerank_both_recall={recall.get('global_both_recall')}")

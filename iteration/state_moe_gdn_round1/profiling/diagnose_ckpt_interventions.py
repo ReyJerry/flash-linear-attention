@@ -262,6 +262,7 @@ def build_model_from_ckpt(
         parallel_gdn_stream=bool(cfg.get("parallel_gdn_stream", False)),
         episodic_dt_scale=float(cfg.get("episodic_dt_scale", 1.0)),
         ep_gate_init=float(cfg.get("ep_gate_init", 0.5)),
+        dense_decay_floor=float(cfg.get("dense_decay_floor", 0.0)),
         deterministic_tape=bool(cfg.get("deterministic_tape", False)),
         layer_schedule=str(cfg.get("layer_schedule", "all")),
         hidden_size=int(cfg.get("hidden_size", 1024)),

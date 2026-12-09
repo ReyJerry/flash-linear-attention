@@ -42,6 +42,7 @@ from fla.ops.state_moe.boundary_tc import fast_boundary_state_moe
 from fla.ops.state_moe.exact_tc import fast_exact_projected_state_routing
 from fla.ops.state_moe.fused_router_gate import (
     fused_concat_heads,
+    fused_dual_stream_gate_add,
     fused_qk_l2norm_and_mean,
     fused_router_decay_beta,
     fused_row_l2norm,
@@ -418,6 +419,7 @@ class UnifiedStateMoELayer(nn.Module):
         parallel_gdn_stream: bool = False,
         episodic_dt_scale: float = 1.0,
         ep_gate_init: float = 0.5,
+        dense_decay_floor: float = 0.0,
         deterministic_tape: bool = False,
         layer_idx: int = 0,
     ) -> None:
@@ -434,6 +436,8 @@ class UnifiedStateMoELayer(nn.Module):
             raise ValueError("parallel_gdn_stream requires num_shared_heads=0 and arch_mode in ('s', 'b', 'd')")
         if not (0.0 < float(ep_gate_init) < 2.0):
             raise ValueError(f"ep_gate_init must be in (0, 2), got {ep_gate_init}")
+        if float(dense_decay_floor) < 0.0:
+            raise ValueError(f"dense_decay_floor must be >= 0, got {dense_decay_floor}")
 
         self.arch_mode = arch_mode
         self.hidden_size = hidden_size
@@ -480,6 +484,7 @@ class UnifiedStateMoELayer(nn.Module):
         self.parallel_gdn_stream = bool(parallel_gdn_stream)
         self.episodic_dt_scale = float(episodic_dt_scale)
         self.ep_gate_init = float(ep_gate_init)
+        self.dense_decay_floor = float(dense_decay_floor)
         self.deterministic_tape = bool(deterministic_tape)
         self.layer_idx = int(layer_idx)
         self._capture_diagnostics = False
@@ -689,15 +694,27 @@ class UnifiedStateMoELayer(nn.Module):
 
         batch, length, _ = hidden_states.shape
         if self.fuse_abg_proj and self.use_gate:
-            abg_w = torch.cat((self.a_proj.weight, self.b_proj.weight, self.g_proj.weight), dim=0)
-            abg = F.linear(hidden_states, abg_w)
-            a_raw, b_raw, g_raw_cached = torch.split(
-                abg, [self.num_heads, self.num_heads, self.value_dim], dim=-1
-            )
+            if self.parallel_gdn_stream:
+                abge_w = torch.cat(
+                    (self.a_proj.weight, self.b_proj.weight, self.g_proj.weight, self.ep_gate_proj.weight),
+                    dim=0,
+                )
+                abge = F.linear(hidden_states, abge_w)
+                a_raw, b_raw, g_raw_cached, ep_raw_cached = torch.split(
+                    abge, [self.num_heads, self.num_heads, self.value_dim, self.num_heads], dim=-1
+                )
+            else:
+                abg_w = torch.cat((self.a_proj.weight, self.b_proj.weight, self.g_proj.weight), dim=0)
+                abg = F.linear(hidden_states, abg_w)
+                a_raw, b_raw, g_raw_cached = torch.split(
+                    abg, [self.num_heads, self.num_heads, self.value_dim], dim=-1
+                )
+                ep_raw_cached = None
         else:
             a_raw = self.a_proj(hidden_states)
             b_raw = self.b_proj(hidden_states)
             g_raw_cached = None
+            ep_raw_cached = None
 
         eff_arch_mode = self._override_arch_mode or self.arch_mode
         eff_refresh_interval = int(self._override_refresh_interval or self.refresh_interval)
@@ -750,6 +767,8 @@ class UnifiedStateMoELayer(nn.Module):
                 o_shared = torch.cat(sh_outs, dim=1).to(v.dtype)
             elif self.parallel_gdn_stream:
                 g_d = -self.A_log.float().exp() * F.softplus(a_raw.float() + self.dt_bias.float())
+                if self.dense_decay_floor > 0.0:
+                    g_d = g_d - self.dense_decay_floor
                 beta_d = torch.sigmoid(b_raw.float())
                 q_dn = F.normalize(q.float(), p=2, dim=-1, eps=1e-6)
                 k_dn = F.normalize(k.float(), p=2, dim=-1, eps=1e-6)
@@ -910,9 +929,10 @@ class UnifiedStateMoELayer(nn.Module):
             if o_dense is not None:
                 if self._override_ep_gate_zero:
                     output = o_dense
+                elif ep_raw_cached is not None:
+                    output = fused_dual_stream_gate_add(o_dense, o_routed, ep_raw_cached, self.ep_gate_proj.bias)
                 else:
-                    ep_gate = (2.0 * torch.sigmoid(self.ep_gate_proj(hidden_states).float())).unsqueeze(-1)
-                    output = o_dense + ep_gate.to(o_dense.dtype) * o_routed
+                    output = fused_dual_stream_gate_add(o_dense, o_routed, self.ep_gate_proj(hidden_states), None)
             elif o_shared is not None:
                 output = torch.cat((o_shared, o_routed), dim=2)
             else:
@@ -1179,24 +1199,46 @@ class UnifiedStateMoELayer(nn.Module):
 
             if self.parallel_gdn_stream:
                 if hidden_states.is_cuda:
-                    o_dense, shared_final_state = chunk_gated_delta_rule(
-                        q=q_n,
-                        k=k_n,
-                        v=v_r,
-                        g=a_raw,
-                        beta=b_raw,
-                        initial_state=init_shared_state,
-                        output_final_state=use_cache,
-                        use_qk_l2norm_in_kernel=False,
-                        use_gate_in_kernel=True,
-                        A_log=self.A_log,
-                        dt_bias=self.dt_bias,
-                        use_beta_sigmoid_in_kernel=True,
-                        state_v_first=not is_cached_mode,
-                        chunk_size=self.chunk_size,
-                    )
+                    if self.dense_decay_floor > 0.0:
+                        g_d = (
+                            -self.A_log.float().exp() * F.softplus(a_raw.float() + self.dt_bias.float())
+                            - self.dense_decay_floor
+                        )
+                        o_dense, shared_final_state = chunk_gated_delta_rule(
+                            q=q_n,
+                            k=k_n,
+                            v=v_r,
+                            g=g_d,
+                            beta=b_raw,
+                            initial_state=init_shared_state,
+                            output_final_state=use_cache,
+                            use_qk_l2norm_in_kernel=False,
+                            use_gate_in_kernel=False,
+                            use_beta_sigmoid_in_kernel=True,
+                            state_v_first=not is_cached_mode,
+                            chunk_size=self.chunk_size,
+                        )
+                    else:
+                        o_dense, shared_final_state = chunk_gated_delta_rule(
+                            q=q_n,
+                            k=k_n,
+                            v=v_r,
+                            g=a_raw,
+                            beta=b_raw,
+                            initial_state=init_shared_state,
+                            output_final_state=use_cache,
+                            use_qk_l2norm_in_kernel=False,
+                            use_gate_in_kernel=True,
+                            A_log=self.A_log,
+                            dt_bias=self.dt_bias,
+                            use_beta_sigmoid_in_kernel=True,
+                            state_v_first=not is_cached_mode,
+                            chunk_size=self.chunk_size,
+                        )
                 else:
                     g_d = -self.A_log.float().exp() * F.softplus(a_raw.float() + self.dt_bias.float())
+                    if self.dense_decay_floor > 0.0:
+                        g_d = g_d - self.dense_decay_floor
                     beta_d = torch.sigmoid(b_raw.float())
                     sh_st = init_shared_state
                     d_outs = []
@@ -1410,9 +1452,10 @@ class UnifiedStateMoELayer(nn.Module):
         if o_dense is not None:
             if self._override_ep_gate_zero:
                 output = o_dense
+            elif ep_raw_cached is not None:
+                output = fused_dual_stream_gate_add(o_dense, o_routed, ep_raw_cached, self.ep_gate_proj.bias)
             else:
-                ep_gate = (2.0 * torch.sigmoid(self.ep_gate_proj(hidden_states).float())).unsqueeze(-1)
-                output = o_dense + ep_gate.to(o_dense.dtype) * o_routed
+                output = fused_dual_stream_gate_add(o_dense, o_routed, self.ep_gate_proj(hidden_states), None)
         elif o_shared is not None:
             output = fused_concat_heads(o_shared, o_routed) if hidden_states.is_cuda else torch.cat((o_shared, o_routed), dim=2)
         else:
@@ -1553,6 +1596,7 @@ def build_unified_model(
     parallel_gdn_stream: bool = False,
     episodic_dt_scale: float = 1.0,
     ep_gate_init: float = 0.5,
+    dense_decay_floor: float = 0.0,
     deterministic_tape: bool = False,
     layer_schedule: str = "all",
     hidden_size: int = 1024,
@@ -1695,6 +1739,7 @@ def build_unified_model(
             parallel_gdn_stream=parallel_gdn_stream,
             episodic_dt_scale=episodic_dt_scale,
             ep_gate_init=ep_gate_init,
+            dense_decay_floor=dense_decay_floor,
             deterministic_tape=deterministic_tape,
             layer_idx=idx,
         )

@@ -111,6 +111,8 @@ def _verify_resume_compatibility(ckpt_cfg: dict[str, Any], cur_cfg: dict[str, An
         "router_bias_max",
         "rms_norm_dynamic",
         "num_shared_heads",
+        "parallel_gdn_stream",
+        "dense_decay_floor",
     )
     mismatches = []
     for k in keys:
@@ -334,6 +336,7 @@ def main() -> None:
     parser.add_argument("--parallel-gdn-stream", action="store_true")
     parser.add_argument("--episodic-dt-scale", type=float, default=1.0)
     parser.add_argument("--ep-gate-init", type=float, default=0.5)
+    parser.add_argument("--dense-decay-floor", type=float, default=0.0)
     parser.add_argument("--deterministic-tape", action="store_true")
     parser.add_argument("--layer-schedule", type=str, default="all")
     parser.add_argument("--hidden-size", type=int, default=1024)
@@ -419,6 +422,7 @@ def main() -> None:
         parallel_gdn_stream=args.parallel_gdn_stream,
         episodic_dt_scale=args.episodic_dt_scale,
         ep_gate_init=args.ep_gate_init,
+        dense_decay_floor=args.dense_decay_floor,
         deterministic_tape=args.deterministic_tape,
         layer_schedule=args.layer_schedule,
         hidden_size=args.hidden_size,
@@ -513,6 +517,7 @@ def main() -> None:
         "parallel_gdn_stream": args.parallel_gdn_stream,
         "episodic_dt_scale": args.episodic_dt_scale,
         "ep_gate_init": args.ep_gate_init,
+        "dense_decay_floor": args.dense_decay_floor,
         "deterministic_tape": args.deterministic_tape,
         "layer_schedule": args.layer_schedule,
         "hidden_size": args.hidden_size,

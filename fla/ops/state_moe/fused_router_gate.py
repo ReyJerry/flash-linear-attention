@@ -2237,6 +2237,161 @@ def fused_per_head_index_proj_bwd(
     return d_q.float(), d_p
 
 
+if triton is not None:
+
+    @triton.jit
+    def _dual_stream_gate_add_fwd_kernel(
+        o_dense_ptr,
+        o_routed_ptr,
+        ep_logits_ptr,
+        ep_bias_ptr,
+        out_ptr,
+        N,
+        H: tl.constexpr,
+        V: tl.constexpr,
+        BLOCK_T: tl.constexpr,
+        BV: tl.constexpr,
+        HAS_BIAS: tl.constexpr,
+    ):
+        i_t = tl.program_id(0).to(tl.int64)
+        i_h = tl.program_id(1).to(tl.int64)
+        o_t = i_t * BLOCK_T + tl.arange(0, BLOCK_T)
+        m_t = o_t < N
+        o_v = tl.arange(0, BV)
+        m_v = o_v < V
+        logit = tl.load(ep_logits_ptr + o_t * H + i_h, mask=m_t, other=0.0).to(tl.float32)
+        if HAS_BIAS:
+            bias_h = tl.load(ep_bias_ptr + i_h).to(tl.float32)
+            logit = logit + bias_h
+        gate = 2.0 * tl.sigmoid(logit)
+        base = (o_t[:, None] * H + i_h) * V + o_v[None, :]
+        mask = m_t[:, None] & m_v[None, :]
+        od = tl.load(o_dense_ptr + base, mask=mask, other=0.0).to(tl.float32)
+        or_ = tl.load(o_routed_ptr + base, mask=mask, other=0.0).to(tl.float32)
+        out = od + gate[:, None] * or_
+        tl.store(out_ptr + base, out, mask=mask)
+
+    @triton.jit
+    def _dual_stream_gate_add_bwd_kernel(
+        d_out_ptr,
+        o_routed_ptr,
+        ep_logits_ptr,
+        ep_bias_ptr,
+        d_routed_ptr,
+        d_logits_ptr,
+        N,
+        H: tl.constexpr,
+        V: tl.constexpr,
+        BLOCK_T: tl.constexpr,
+        BV: tl.constexpr,
+        HAS_BIAS: tl.constexpr,
+    ):
+        i_t = tl.program_id(0).to(tl.int64)
+        i_h = tl.program_id(1).to(tl.int64)
+        o_t = i_t * BLOCK_T + tl.arange(0, BLOCK_T)
+        m_t = o_t < N
+        o_v = tl.arange(0, BV)
+        m_v = o_v < V
+        logit = tl.load(ep_logits_ptr + o_t * H + i_h, mask=m_t, other=0.0).to(tl.float32)
+        if HAS_BIAS:
+            bias_h = tl.load(ep_bias_ptr + i_h).to(tl.float32)
+            logit = logit + bias_h
+        sig = tl.sigmoid(logit)
+        gate = 2.0 * sig
+        base = (o_t[:, None] * H + i_h) * V + o_v[None, :]
+        mask = m_t[:, None] & m_v[None, :]
+        do = tl.load(d_out_ptr + base, mask=mask, other=0.0).to(tl.float32)
+        or_ = tl.load(o_routed_ptr + base, mask=mask, other=0.0).to(tl.float32)
+        d_or = gate[:, None] * do
+        tl.store(d_routed_ptr + base, d_or, mask=mask)
+        dot_v = tl.sum(do * or_, axis=1)
+        d_logit = dot_v * (2.0 * sig * (1.0 - sig))
+        tl.store(d_logits_ptr + o_t * H + i_h, d_logit, mask=m_t)
+
+
+class _FusedDualStreamGateAddFn(torch.autograd.Function):
+    @staticmethod
+    def forward(
+        ctx,
+        o_dense: torch.Tensor,
+        o_routed: torch.Tensor,
+        ep_logits: torch.Tensor,
+        ep_bias: torch.Tensor | None,
+    ) -> torch.Tensor:
+        batch, length, heads, head_v = o_dense.shape
+        od_c = o_dense.contiguous()
+        or_c = o_routed.contiguous()
+        el_c = ep_logits.contiguous()
+        eb_c = None if ep_bias is None else ep_bias.contiguous()
+        out = torch.empty_like(od_c)
+        total = batch * length
+        block_t = 32
+        bv = triton.next_power_of_2(head_v)
+        _dual_stream_gate_add_fwd_kernel[(triton.cdiv(total, block_t), heads)](
+            od_c,
+            or_c,
+            el_c,
+            eb_c if eb_c is not None else el_c,
+            out,
+            total,
+            H=heads,
+            V=head_v,
+            BLOCK_T=block_t,
+            BV=bv,
+            HAS_BIAS=(eb_c is not None),
+            num_warps=4,
+        )
+        ctx.save_for_backward(or_c, el_c, eb_c)
+        ctx.has_bias = eb_c is not None
+        ctx.logits_dtype = ep_logits.dtype
+        ctx.bias_dtype = None if ep_bias is None else ep_bias.dtype
+        return out
+
+    @staticmethod
+    def backward(ctx, d_out: torch.Tensor):
+        or_c, el_c, eb_c = ctx.saved_tensors
+        batch, length, heads, head_v = or_c.shape
+        do_c = d_out.contiguous()
+        d_routed = torch.empty_like(or_c)
+        d_logits_f = torch.empty((batch, length, heads), device=or_c.device, dtype=torch.float32)
+        total = batch * length
+        block_t = 32
+        bv = triton.next_power_of_2(head_v)
+        _dual_stream_gate_add_bwd_kernel[(triton.cdiv(total, block_t), heads)](
+            do_c,
+            or_c,
+            el_c,
+            eb_c if eb_c is not None else el_c,
+            d_routed,
+            d_logits_f,
+            total,
+            H=heads,
+            V=head_v,
+            BLOCK_T=block_t,
+            BV=bv,
+            HAS_BIAS=ctx.has_bias,
+            num_warps=4,
+        )
+        d_logits = d_logits_f.to(ctx.logits_dtype)
+        d_bias = d_logits_f.sum(dim=(0, 1)).to(ctx.bias_dtype) if ctx.has_bias else None
+        # Zero-copy gradient for o_dense: d(o_dense + gate * o_routed)/d(o_dense) == d_out
+        return do_c, d_routed, d_logits, d_bias
+
+
+def fused_dual_stream_gate_add(
+    o_dense: torch.Tensor,
+    o_routed: torch.Tensor,
+    ep_logits: torch.Tensor,
+    ep_bias: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Fused Dual-Stream SSE-D residual gate: o_dense + 2*sigmoid(ep_logits + ep_bias) * o_routed."""
+    if triton is None or (not o_dense.is_cuda) or o_dense.shape[-1] > 256:
+        logits_f = ep_logits.float() if ep_bias is None else (ep_logits.float() + ep_bias.float())
+        gate = (2.0 * torch.sigmoid(logits_f)).unsqueeze(-1)
+        return (o_dense.float() + gate * o_routed.float()).to(o_dense.dtype)
+    return _FusedDualStreamGateAddFn.apply(o_dense, o_routed, ep_logits, ep_bias)
+
+
 __all__ = [
     "fused_router_decay_beta",
     "fused_top2_read_weight",
@@ -2249,4 +2404,5 @@ __all__ = [
     "fused_per_head_index_proj_bwd",
     "fused_split_qkvab_heads",
     "fused_concat_heads",
+    "fused_dual_stream_gate_add",
 ]

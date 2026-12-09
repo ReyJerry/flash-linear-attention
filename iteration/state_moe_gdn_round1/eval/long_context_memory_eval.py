@@ -376,6 +376,7 @@ def main() -> None:
     parser.add_argument("--decode-prefill-len", type=int, default=256)
     parser.add_argument("--decode-steps", type=int, default=48)
     parser.add_argument("--gamma0", action="store_true", help="Zero all dynamic gammas for causal long-context intervention")
+    parser.add_argument("--ep-gate0", action="store_true", help="Zero all Dual-Stream SSE-D episodic gates for causal long-context intervention")
     parser.add_argument("--d-to-b", type=int, default=0, help="If >0, swap D layers to B with refresh_interval=M")
     parser.add_argument("--skip-length-gen", action="store_true")
     parser.add_argument("--skip-probes", action="store_true")
@@ -394,6 +395,10 @@ def main() -> None:
             for m in model.modules():
                 if isinstance(m, UnifiedStateMoELayer) and hasattr(m, "gamma") and m.gamma is not None:
                     m.gamma.zero_()
+    if args.ep_gate0:
+        for m in model.modules():
+            if isinstance(m, UnifiedStateMoELayer) and getattr(m, "parallel_gdn_stream", False):
+                m._override_ep_gate_zero = True
     if args.d_to_b > 0:
         for m in model.modules():
             if isinstance(m, UnifiedStateMoELayer) and m.arch_mode == "d":
@@ -405,7 +410,7 @@ def main() -> None:
         "candidate": args.candidate or ckpt.get("config", {}).get("candidate"),
         "next_step": ckpt.get("next_step"),
         "effective_tokens": ckpt.get("effective_tokens"),
-        "intervention": {"gamma0": args.gamma0, "d_to_b": args.d_to_b},
+        "intervention": {"gamma0": args.gamma0, "ep_gate0": args.ep_gate0, "d_to_b": args.d_to_b},
         "device": torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu",
     }
     if not args.skip_length_gen:

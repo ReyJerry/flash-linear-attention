@@ -1180,3 +1180,114 @@ def test_dual_stream_sse_d_fwd_bwd_and_cache_parity_cuda(episodic_dt_scale: floa
         y_split = torch.cat(dec_outs, dim=1)
     diff = (y_full.float() - y_split.float()).abs().max().item()
     assert diff < 8e-2, f"Dual-Stream SSE-D prefill/decode max diff {diff}"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("with_bias", [False, True])
+def test_fused_dual_stream_gate_add_parity_cuda(dtype: torch.dtype, with_bias: bool):
+    """Verify exact forward and backward parity of fused_dual_stream_gate_add on CUDA."""
+    from fla.ops.state_moe.fused_router_gate import fused_dual_stream_gate_add
+
+    torch.manual_seed(109)
+    device = torch.device("cuda")
+    B, T, H, V = 2, 137, 8, 128
+    od0 = torch.randn(B, T, H, V, device=device, dtype=dtype)
+    or0 = torch.randn(B, T, H, V, device=device, dtype=dtype)
+    el0 = torch.randn(B, T, H, device=device, dtype=dtype)
+    eb0 = torch.randn(H, device=device, dtype=dtype) if with_bias else None
+    dout = torch.randn(B, T, H, V, device=device, dtype=dtype)
+
+    od_f, or_f, el_f = od0.clone().requires_grad_(True), or0.clone().requires_grad_(True), el0.clone().requires_grad_(True)
+    eb_f = eb0.clone().requires_grad_(True) if with_bias else None
+    y_f = fused_dual_stream_gate_add(od_f, or_f, el_f, eb_f)
+    y_f.backward(dout)
+
+    od_r, or_r, el_r = od0.clone().requires_grad_(True), or0.clone().requires_grad_(True), el0.clone().requires_grad_(True)
+    eb_r = eb0.clone().requires_grad_(True) if with_bias else None
+    logits_r = el_r.float() if not with_bias else (el_r.float() + eb_r.float())
+    y_r = (od_r.float() + (2.0 * torch.sigmoid(logits_r)).unsqueeze(-1) * or_r.float()).to(dtype)
+    y_r.backward(dout)
+
+    tol = 1e-5 if dtype == torch.float32 else 2e-2
+    assert (y_f.float() - y_r.float()).abs().max().item() < tol
+    assert (od_f.grad.float() - od_r.grad.float()).abs().max().item() < tol
+    assert (or_f.grad.float() - or_r.grad.float()).abs().max().item() < tol
+    assert (el_f.grad.float() - el_r.grad.float()).abs().max().item() < (5e-5 if dtype == torch.float32 else 5e-2)
+    if with_bias:
+        assert (eb_f.grad.float() - eb_r.grad.float()).abs().max().item() < (5e-4 if dtype == torch.float32 else 5e-1)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_cls_dense_decay_floor_split_parity_fp32_cuda():
+    """Verify horizon-capped CLS working memory (dense_decay_floor > 0) matches prefill+decode split in FP32."""
+    from fla.layers.state_moe_unified import UnifiedStateMoELayer
+    from fla.models.utils import Cache
+
+    torch.manual_seed(2026)
+    layer = UnifiedStateMoELayer(
+        arch_mode="d",
+        hidden_size=64,
+        head_dim=16,
+        num_heads=4,
+        expand_v=1.0,
+        num_experts=8,
+        read_topk=2,
+        index_dim=16,
+        chunk_size=16,
+        use_gate=True,
+        use_short_conv=True,
+        rms_norm_dynamic=True,
+        init_gamma=1.0,
+        mask_unwritten_reads=True,
+        parallel_gdn_stream=True,
+        episodic_dt_scale=1.0,
+        ep_gate_init=1.0,
+        dense_decay_floor=0.05,
+        layer_idx=0,
+    ).cuda().eval()
+    x = torch.randn(1, 24, 64, device="cuda")
+    y_full, _, _ = layer(x, use_cache=False)
+    cache = Cache()
+    y_pre, _, cache = layer(x[:, :16], past_key_values=cache, use_cache=True)
+    outs = [y_pre]
+    for t in range(16, 24):
+        yt, _, cache = layer(x[:, t : t + 1], past_key_values=cache, use_cache=True)
+        outs.append(yt)
+    y_split = torch.cat(outs, dim=1)
+    assert (y_full - y_split).abs().max().item() < 5e-3
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_cls_dense_decay_floor_fwd_bwd_and_decode_cuda():
+    """Verify dense_decay_floor > 0 forward/backward finite grads and prefill/decode parity on CUDA."""
+    from fla.layers.state_moe_unified import UnifiedStateMoELayer
+    from fla.models.utils import Cache
+
+    torch.manual_seed(2027)
+    layer = UnifiedStateMoELayer(
+        arch_mode="d", hidden_size=256, head_dim=64, num_heads=4, expand_v=1.0,
+        num_experts=16, read_topk=2, index_dim=32, chunk_size=64,
+        use_short_conv=True, rms_norm_dynamic=True, init_gamma=1.0,
+        fuse_abg_proj=True, vjp_bv=64, mask_unwritten_reads=True,
+        parallel_gdn_stream=True, episodic_dt_scale=1.0, ep_gate_init=1.0,
+        dense_decay_floor=0.04, layer_idx=0,
+    ).cuda()
+    x = torch.randn(2, 128, 256, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    with torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16):
+        y, _, _ = layer(x, use_cache=False)
+    y.float().square().mean().backward()
+    assert torch.isfinite(y).all() and torch.isfinite(x.grad).all()
+    assert layer.gamma.grad is not None and torch.isfinite(layer.gamma.grad).all()
+    assert layer.ep_gate_proj.bias.grad is not None and torch.isfinite(layer.ep_gate_proj.bias.grad).all()
+    layer.eval()
+    with torch.no_grad(), torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16):
+        yf, _, _ = layer(x[:1, :80].detach(), use_cache=False)
+        cache = Cache()
+        yp, _, cache = layer(x[:1, :64].detach(), past_key_values=cache, use_cache=True)
+        outs = [yp]
+        for t in range(64, 80):
+            yt, _, cache = layer(x[:1, t : t + 1].detach(), past_key_values=cache, use_cache=True)
+            outs.append(yt)
+        ys = torch.cat(outs, dim=1)
+    assert (yf.float() - ys.float()).abs().max().item() < 6e-2

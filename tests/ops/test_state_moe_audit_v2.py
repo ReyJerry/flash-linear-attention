@@ -578,13 +578,13 @@ def test_production_shapes_extreme_routes_and_chunk_invariance_cuda(seq_len: int
             q[:, :sl].detach(), k[:, :sl].detach(), v[:, :sl].detach(), g[:, :sl].detach(), beta[:, :sl].detach(),
             addr.detach(), proj.detach(), gam.detach(),
             normalize_qk=False, normalize_address=False, beta_is_effective=True,
-            chunk_size=64, rms_norm_dynamic=True,
+            write_chunk_size=64, routing_chunk_size=64, rms_norm_dynamic=True,
         )
         o_d32, _ = fast_exact_projected_state_routing(
             q[:, :sl].detach(), k[:, :sl].detach(), v[:, :sl].detach(), g[:, :sl].detach(), beta[:, :sl].detach(),
             addr.detach(), proj.detach(), gam.detach(),
             normalize_qk=False, normalize_address=False, beta_is_effective=True,
-            chunk_size=32, rms_norm_dynamic=True,
+            write_chunk_size=32, routing_chunk_size=64, rms_norm_dynamic=True,
         )
         assert (o_d64.float() - o_d32.float()).abs().max().item() < 1e-2
 

@@ -296,6 +296,81 @@ def test_deadzone_bias_symmetric_rescue_at_max2_cpu():
     assert float(((raw_8v8 + b_dz)[8:].min() - (raw_8v8 + b_dz)[:8].max()).item()) > 1.8  # deadzone decisively crosses
 
 
+def test_causal_written_mask_exact_and_strict_prefix_causality_cpu():
+    """Verify O(B*E) first_write_pos written_mask equals prefix cumsum and is strictly causal at t=97."""
+    torch.manual_seed(314)
+    B, T, E = 3, 140, 16
+    w = torch.randint(0, E, (B, T), dtype=torch.int32)
+    # Force some experts to be unwritten until late or never written
+    w[:, :100] = w[:, :100] % 6
+    wm = RD.compute_causal_written_mask(w, E, has_initial_state=False)
+    ref = F.one_hot(w.long(), num_classes=E).cumsum(dim=1) > 0
+    assert torch.equal(wm, ref)
+
+    # Strict prefix causality: perturb write_idx for t >= 97 -> mask for t < 97 must be bit-identical
+    w_pert = w.clone()
+    w_pert[:, 97:] = (w_pert[:, 97:] + 7) % E
+    wm_pert = RD.compute_causal_written_mask(w_pert, E, has_initial_state=False)
+    assert torch.equal(wm[:, :97], wm_pert[:, :97])
+
+
+@pytest.mark.parametrize("arch_mode", ["b", "d"])
+def test_mask_unwritten_reads_zero_sentinels_and_split_parity_cpu(arch_mode: str):
+    """Verify mask_unwritten_reads eliminates sentinel reads once >=2 experts written and preserves split parity."""
+    torch.manual_seed(2027)
+    B, T, H, E, K, V, R = 2, 110, 4, 16, 16, 24, 4
+    split = 73
+    q = F.normalize(torch.randn(B, T, H, K), p=2, dim=-1)
+    k = F.normalize(torch.randn(B, T, H, K), p=2, dim=-1)
+    v = torch.randn(B, T, H, V)
+    g = -F.softplus(torch.randn(B, T, H) - 1.5)
+    beta_eff = torch.sigmoid(torch.randn(B, T, H)) * 0.5
+    # Only write to 4 of 16 experts so unmasked routing would suffer ~75% sentinel reads!
+    write_idx = torch.randint(0, 4, (B, T), dtype=torch.int32)
+    write_idx[:, 0] = 0
+    write_idx[:, 1] = 1
+    address = F.normalize(torch.randn(E, K), p=2, dim=-1)
+    index_proj = torch.randn(K, R) * (K**-0.5)
+    gamma = torch.ones(H)
+
+    full_o, full_c, full_m = RD.state_moe_recurrent_sequence_ref(
+        q, k, v, g, beta_eff, write_idx,
+        arch_mode=arch_mode, num_experts=E, read_topk=2,
+        address=address, index_proj=index_proj, gamma=gamma,
+        refresh_interval=64, dyn_norm_mode="rms", mask_unwritten_reads=True,
+    )
+    # For every t >= 1 (at least 2 experts written), EVERY read expert MUST have been written (0% sentinels!)
+    wm = RD.compute_causal_written_mask(write_idx, E, has_initial_state=False)
+    r_idx = full_m["read_idx"].long()  # [B, T, 2]
+    r_written = wm.gather(-1, r_idx)
+    assert bool(r_written[:, 1:].all().item()), "mask_unwritten_reads must achieve 0% sentinel reads once >=2 written"
+    # At t == 0 (only expert 0 written), read_weight puts ~1.0 on written expert 0 and ~0.0 on unwritten slot
+    assert float(full_m["read_weight"][:, 0, 0].min().item()) > 0.9999
+
+    # Exact prefill(0..73) + single-step decode(73..110) parity with written_mask carried in cache
+    pre_o, cache, pre_m = RD.state_moe_recurrent_sequence_ref(
+        q[:, :split], k[:, :split], v[:, :split], g[:, :split], beta_eff[:, :split], write_idx[:, :split],
+        arch_mode=arch_mode, num_experts=E, read_topk=2,
+        address=address, index_proj=index_proj, gamma=gamma,
+        refresh_interval=64, dyn_norm_mode="rms", mask_unwritten_reads=True,
+    )
+    dec_outs = [pre_o]
+    dec_ridx = [pre_m["read_idx"]]
+    for t in range(split, T):
+        o_t, cache, m_t = RD.state_moe_single_step(
+            q[:, t : t + 1], k[:, t : t + 1], v[:, t : t + 1], g[:, t : t + 1], beta_eff[:, t : t + 1],
+            write_idx[:, t : t + 1], cache,
+            arch_mode=arch_mode, num_experts=E, read_topk=2,
+            address=address, index_proj=index_proj, gamma=gamma,
+            refresh_interval=64, dyn_norm_mode="rms", mask_unwritten_reads=True, return_metadata=True,
+        )
+        dec_outs.append(o_t)
+        dec_ridx.append(m_t["read_idx"])
+    assert torch.equal(torch.cat(dec_ridx, dim=1), full_m["read_idx"])
+    assert (torch.cat(dec_outs, dim=1) - full_o).abs().max().item() < 1e-6
+    assert torch.equal(cache.written_mask, full_c.written_mask)
+
+
 # ---------------------------------------------------------------------------
 # B. H20 CUDA production kernel, layer, cache, and resume verification tests
 # ---------------------------------------------------------------------------
@@ -329,10 +404,11 @@ def test_cand_sparse_triton_fwd_bwd_parity_cuda(kc: int):
     dyn_tri = torch.empty((B, T, H, kc), device=device, dtype=torch.float32)
     g_cand_tri = torch.empty((B, T, H, kc), device=device, dtype=torch.float32)
     bk = max(16, triton.next_power_of_2(K))
+    br_m = max(4, triton.next_power_of_2(R))
     _cand_sparse_dual_chunk_fwd_kernel[(B * num_tiles, H)](
         q.contiguous(), k.contiguous(), m.contiguous(), ur.contiguous(), g,
-        write_idx.contiguous(), z_pre, cand_idx, dyn_tri, g_cand_tri,
-        T, num_tiles, E, H=H, K=K, R=R, CT=CT, BK=bk, KC=kc, num_warps=4,
+        write_idx.contiguous(), z_pre, cand_idx, cand_idx, dyn_tri, g_cand_tri,
+        T, num_tiles, E, H=H, K=K, R=R, CT=CT, BK=bk, BR_M=br_m, KC=kc, HAS_VALID_MASK=False, num_warps=4,
     )
 
     # PyTorch FP32 reference on the same BF16 inputs
@@ -356,9 +432,9 @@ def test_cand_sparse_triton_fwd_bwd_parity_cuda(kc: int):
     dz_t = torch.zeros((B, num_tiles, H, K, E, R), device=device, dtype=torch.float32)
     _cand_sparse_dual_chunk_bwd_kernel[(B * num_tiles, H)](
         d_dyn, q.contiguous(), k.contiguous(), m.contiguous(), ur.contiguous(), g,
-        write_idx.contiguous(), z_pre, cand_idx, g_cand_tri,
+        write_idx.contiguous(), z_pre, cand_idx, cand_idx, g_cand_tri,
         dq_t, dk_t, dm_t, dur_t, dg_t, dz_t,
-        T, num_tiles, E, H=H, K=K, R=R, CT=CT, BK=bk, KC=kc, num_warps=4,
+        T, num_tiles, E, H=H, K=K, R=R, CT=CT, BK=bk, BR_M=br_m, KC=kc, HAS_VALID_MASK=False, num_warps=4,
     )
     for name, tri_g, ref_g in (
         ("dq", dq_t, q_r.grad),
@@ -415,6 +491,29 @@ def test_exact_tc_margin_prune_and_vjp_tiling_cuda():
     for gr, gp in zip(g_ref, g_pr):
         rel = (gr.float() - gp.float()).abs().max().item() / max(gr.float().abs().max().item(), 1.0)
         assert rel < 2.5e-2
+
+    # Verify mask_unwritten_reads strict prefix causality at t=97 and 0% sentinels on CUDA
+    q_a = q0.clone()
+    k_a = k0.clone()
+    v_a = v0.clone()
+    q_b = q0.clone()
+    k_b = k0.clone()
+    v_b = v0.clone()
+    q_b[:, 97:] = F.normalize(torch.randn_like(q_b[:, 97:]), p=2, dim=-1)
+    k_b[:, 97:] = F.normalize(torch.randn_like(k_b[:, 97:]), p=2, dim=-1)
+    v_b[:, 97:] = torch.randn_like(v_b[:, 97:])
+    oa, _, ma = fast_exact_projected_state_routing(
+        q_a, k_a, v_a, g0, beta0, addr0, proj0, gam0,
+        normalize_qk=False, normalize_address=False, beta_is_effective=True,
+        rms_norm_dynamic=True, mask_unwritten_reads=True, return_metadata=True,
+    )
+    ob, _, mb = fast_exact_projected_state_routing(
+        q_b, k_b, v_b, g0, beta0, addr0, proj0, gam0,
+        normalize_qk=False, normalize_address=False, beta_is_effective=True,
+        rms_norm_dynamic=True, mask_unwritten_reads=True, return_metadata=True,
+    )
+    assert torch.equal(ma["read_idx"][:, :97], mb["read_idx"][:, :97])
+    assert (oa[:, :97].float() - ob[:, :97].float()).abs().max().item() < 1e-5
 
 
 @pytest.mark.skipif(not HAS_CUDA, reason="CUDA H20 test")

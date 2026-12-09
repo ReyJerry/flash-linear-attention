@@ -61,6 +61,7 @@ from fla.ops.state_moe.fused_router_gate import (
 from fla.ops.state_moe.exact_sparse_cand_tc import (
     build_exact_safe_candidates,
 )
+from fla.ops.state_moe.recurrent_decode import compute_causal_written_mask
 if triton is not None:
     from fla.ops.state_moe.exact_sparse_cand_tc import (
         _cand_sparse_dual_chunk_bwd_kernel,
@@ -553,8 +554,8 @@ def _unpack_event_ur(
     eu = event_v_new[0].contiguous() if event_v_new.ndim == 4 else event_v_new.contiguous()
     total_tokens, heads, value_dim = eu.shape
     out = torch.empty((total_tokens, heads, index_dim), device=eu.device, dtype=out_dtype)
-    br = max(16, triton.next_power_of_2(index_dim))
-    block_n = 16
+    br = max(4, triton.next_power_of_2(index_dim))
+    block_n = 128
     _unpack_event_ur_kernel[(triton.cdiv(total_tokens, block_n), heads)](
         eu,
         inverse_write_pos.contiguous(),
@@ -624,6 +625,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
         dyn_tau: float = 0.05,
         vjp_bv: int = 128,
         vjp_num_warps: int = 4,
+        mask_unwritten_reads: bool = False,
     ):
         batch, length, heads, key_dim = q.shape
         value_dim = v.shape[-1]
@@ -705,6 +707,16 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
         q_mean_f = q.mean(dim=2, dtype=torch.float32)
         static_mean = F.linear(q_mean_f, address.float()) * route_scale  # [B, T, E]
         m_io = torch.matmul(q, index_proj.to(io_dtype)).contiguous()  # [B, T, H, R]
+        written_mask = (
+            compute_causal_written_mask(write_idx, num_experts, has_initial_state=has_init)
+            if mask_unwritten_reads
+            else None
+        )
+        static_for_cand = (
+            torch.where(written_mask, static_mean, torch.full_like(static_mean, -1.0e4))
+            if written_mask is not None
+            else static_mean
+        )
 
         cand_valid = None
         if rerank_mode == "exact_margin_prune" and forced_read_idx is None:
@@ -713,7 +725,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             k_cap = int(rerank_topk) if rerank_topk is not None else min(6, num_experts)
             if read_topk <= k_cap < num_experts:
                 cand_idx_safe, cand_valid_safe, prune_stats = build_exact_safe_candidates(
-                    static_mean,
+                    static_for_cand,
                     gamma,
                     read_topk=read_topk,
                     scale=scale,
@@ -745,7 +757,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             use_rerank = True
             e_arange = torch.arange(num_experts, device=q.device, dtype=static_mean.dtype)
             cand_idx = torch.topk(
-                static_mean - tie_break_epsilon * e_arange, k=rerank_topk, dim=-1, sorted=True
+                static_for_cand - tie_break_epsilon * e_arange, k=rerank_topk, dim=-1, sorted=True
             ).indices.to(torch.int32).contiguous()
             static_score_in = static_mean.gather(-1, cand_idx.long()).contiguous()
             score_e = rerank_topk
@@ -768,6 +780,13 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
         if use_cand_sparse:
             g_orig = g.float().contiguous()
             g_tile = torch.empty((batch, length, heads, score_e), device=q.device, dtype=torch.float32)
+            has_valid_mask = cand_valid is not None
+            cand_valid_i8 = (
+                cand_valid.to(torch.int8).contiguous()
+                if has_valid_mask
+                else torch.empty(0, device=q.device, dtype=torch.int8)
+            )
+            br_m = max(4, triton.next_power_of_2(index_dim))
             _cand_sparse_dual_chunk_fwd_kernel[(batch * num_tiles, heads)](
                 q.contiguous(),
                 k.contiguous(),
@@ -777,6 +796,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
                 write_idx.contiguous(),
                 boundary_z.contiguous(),
                 cand_idx,
+                cand_valid_i8 if has_valid_mask else cand_idx,
                 dynamic_raw,
                 g_tile,
                 length,
@@ -787,11 +807,14 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
                 R=index_dim,
                 CT=routing_chunk_size,
                 BK=bk,
+                BR_M=br_m,
                 KC=score_e,
+                HAS_VALID_MASK=has_valid_mask,
                 num_warps=4,
             )
         else:
             g_orig = torch.empty(0, device=q.device, dtype=torch.float32)
+            cand_valid_i8 = torch.empty(0, device=q.device, dtype=torch.int8)
             g_tile = torch.empty((batch, length, heads, num_experts), device=q.device, dtype=torch.float32)
             br = max(16, triton.next_power_of_2(index_dim))
             br_z = max(4, triton.next_power_of_2(index_dim))
@@ -831,6 +854,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             and forced_read_idx is None
             and eff_dyn_mode in ("none", "rms")
             and cand_valid is None
+            and written_mask is None
             and (
                 (gamma.ndim == 1 and gamma.numel() == heads)
                 or (gamma.ndim == 3 and gamma.shape == (batch, length, heads))
@@ -858,6 +882,9 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             gamma_bth = _broadcast_gamma_exact(gamma, batch, length, heads)
             dyn_mean_in = (gamma_bth.unsqueeze(-1) * dynamic_eff).mean(dim=2)
             shared_in = static_score_in + dyn_mean_in
+            if written_mask is not None:
+                wm_in = written_mask.gather(-1, cand_idx.long()) if use_rerank else written_mask
+                shared_in = torch.where(wm_in, shared_in, torch.full_like(shared_in, -1.0e4))
             if forced_read_idx is None:
                 if use_rerank and cand_valid is not None:
                     sel_scores = torch.where(
@@ -963,6 +990,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             read_idx,
             rel_read_idx,
             cand_idx,
+            cand_valid_i8,
             read_weight,
             saved_init,
             saved_cinit,
@@ -985,6 +1013,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
         ctx.use_fused_score = use_fused_score
         ctx.use_rerank = use_rerank
         ctx.use_cand_sparse = use_cand_sparse
+        ctx.has_cand_valid = cand_valid is not None
         ctx.rerank_topk = score_e if use_rerank else 1
         ctx.vjp_bv = int(vjp_bv)
         ctx.vjp_num_warps = int(vjp_num_warps)
@@ -1029,6 +1058,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             read_idx,
             rel_read_idx,
             cand_idx,
+            cand_valid_i8,
             read_weight,
             saved_init,
             saved_cinit,
@@ -1186,6 +1216,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
                 device=q.device,
                 dtype=torch.float32,
             )
+            br_m = max(4, triton.next_power_of_2(index_dim))
             _cand_sparse_dual_chunk_bwd_kernel[(batch * num_tiles, heads)](
                 d_dyn,
                 q.contiguous(),
@@ -1196,6 +1227,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
                 write_idx.contiguous(),
                 boundary_z.contiguous(),
                 cand_idx,
+                cand_valid_i8 if ctx.has_cand_valid else cand_idx,
                 g_tile,
                 d_q_dyn,
                 d_k_local,
@@ -1211,7 +1243,9 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
                 R=index_dim,
                 CT=routing_chunk_size,
                 BK=bk,
+                BR_M=br_m,
                 KC=ctx.rerank_topk,
+                HAS_VALID_MASK=ctx.has_cand_valid,
                 num_warps=4,
             )
         else:
@@ -1377,6 +1411,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             None,
             None,
             None,
+            None,
         )
 
 
@@ -1416,6 +1451,7 @@ def fast_exact_projected_state_routing(
     dyn_tau: float = 0.05,
     vjp_bv: int = 128,
     vjp_num_warps: int = 4,
+    mask_unwritten_reads: bool = False,
 ):
     """Dual-Chunk BF16 Tensor Core Exact Projected State Routing (D)."""
     if index_dim is None:
@@ -1477,6 +1513,7 @@ def fast_exact_projected_state_routing(
             float(dyn_tau),
             int(vjp_bv),
             int(vjp_num_warps),
+            bool(mask_unwritten_reads),
         )
     )
     if not return_metadata:

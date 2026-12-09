@@ -109,6 +109,7 @@ if triton is not None:
         write_idx_ptr,
         z_ptr,
         cand_idx_ptr,
+        cand_valid_ptr,
         out_dyn_ptr,
         out_g_cand_ptr,
         length,
@@ -119,13 +120,15 @@ if triton is not None:
         R: tl.constexpr,
         CT: tl.constexpr,
         BK: tl.constexpr,
+        BR_M: tl.constexpr,
         KC: tl.constexpr,
+        HAS_VALID_MASK: tl.constexpr,
     ):
         """True candidate-major O(KC) Dual-Chunk dynamic score forward (R<=4 register path).
 
         Never materializes ``[CT, E]`` g_tile or ``Q @ Z_all_E``. Loops strictly over
         the ``KC`` candidates per token using direct R-channel FMAs and candidate-only
-        causal masked sums.
+        causal masked sums, skipping HBM Z_pre loads on masked-out candidate slots.
         """
         pid0 = tl.program_id(0).to(tl.int64)
         head = tl.program_id(1).to(tl.int64)
@@ -151,11 +154,17 @@ if triton is not None:
         # Shared intra-tile A = Q @ K^T once across all candidates
         a_mat = tl.dot(q_t, tl.trans(k_t), out_dtype=tl.float32)
 
-        # Direct R-channel B = M @ U_r^T without BR=16 padding
-        b_mat = tl.zeros((CT, CT), dtype=tl.float32)
+        # Direct R-channel B = M @ U_r^T without BR=16 padding; cache M in registers
+        r_off = tl.arange(0, BR_M)
         r_base = (tok_base * H + head) * R
+        m_all = tl.load(
+            m_ptr + r_base[:, None] + r_off[None, :],
+            mask=valid_t[:, None] & (r_off[None, :] < R),
+            other=0.0,
+        ).to(tl.float32)  # [CT, 4]
+        b_mat = tl.zeros((CT, CT), dtype=tl.float32)
         for r_i in tl.static_range(R):
-            m_r = tl.load(m_ptr + r_base + r_i, mask=valid_t, other=0.0).to(tl.float32)
+            m_r = tl.sum(tl.where(r_off[None, :] == r_i, m_all, 0.0), axis=1)
             u_r = tl.load(ur_ptr + r_base + r_i, mask=valid_t, other=0.0).to(tl.float32)
             b_mat += m_r[:, None] * u_r[None, :]
         f_mat = a_mat * b_mat
@@ -169,6 +178,12 @@ if triton is not None:
         for ci in tl.static_range(KC):
             c_e = tl.load(cand_idx_ptr + tok_base * KC + ci, mask=valid_t, other=0).to(tl.int32)
             c_e64 = c_e.to(tl.int64)
+            if HAS_VALID_MASK:
+                v_c = tl.load(cand_valid_ptr + tok_base * KC + ci, mask=valid_t, other=0).to(tl.int1)
+                active_t = valid_t & v_c
+            else:
+                active_t = valid_t
+            tk_active = active_t[:, None] & valid_k[None, :]
             # Candidate-only cumulative log decay G_tile[t, c_e[t]]
             match_c = (w_t[None, :] == c_e[:, None]) & causal
             g_t_c = tl.sum(tl.where(match_c, g_t[None, :], 0.0), axis=1)
@@ -176,9 +191,9 @@ if triton is not None:
             # Boundary score sum_r m[t,r] * sum_k q[t,k] * Z_pre[tile,h,k,c_e[t],r]
             base_raw = tl.zeros((CT,), dtype=tl.float32)
             for r_i in tl.static_range(R):
-                m_r = tl.load(m_ptr + r_base + r_i, mask=valid_t, other=0.0).to(tl.float32)
+                m_r = tl.sum(tl.where(r_off[None, :] == r_i, m_all, 0.0), axis=1)
                 z_addr = z_tile_base + k_off[None, :] * (num_experts * R) + c_e64[:, None] * R + r_i
-                z_kr = tl.load(z_ptr + z_addr, mask=tk_mask, other=0.0).to(tl.float32)
+                z_kr = tl.load(z_ptr + z_addr, mask=tk_active, other=0.0).to(tl.float32)
                 dot_k = tl.sum(q_f32 * z_kr, axis=1)
                 base_raw += m_r * dot_k
 
@@ -186,8 +201,8 @@ if triton is not None:
             diff_g = tl.minimum(tl.where(match_c, g_t_c[:, None] - g_i_self[None, :], 0.0), 0.0)
             local_c = tl.sum(tl.where(match_c, f_mat * tl.exp(diff_g), 0.0), axis=1)
             out_off = (tok_base * H + head) * KC + ci
-            tl.store(out_dyn_ptr + out_off, base_decayed + local_c, mask=valid_t)
-            tl.store(out_g_cand_ptr + out_off, g_t_c, mask=valid_t)
+            tl.store(out_dyn_ptr + out_off, tl.where(active_t, base_decayed + local_c, 0.0), mask=valid_t)
+            tl.store(out_g_cand_ptr + out_off, tl.where(active_t, g_t_c, 0.0), mask=valid_t)
 
     @triton.jit
     def _cand_sparse_dual_chunk_bwd_kernel(
@@ -200,6 +215,7 @@ if triton is not None:
         write_idx_ptr,
         z_ptr,
         cand_idx_ptr,
+        cand_valid_ptr,
         g_cand_ptr,
         d_q_ptr,
         d_k_ptr,
@@ -215,7 +231,9 @@ if triton is not None:
         R: tl.constexpr,
         CT: tl.constexpr,
         BK: tl.constexpr,
+        BR_M: tl.constexpr,
         KC: tl.constexpr,
+        HAS_VALID_MASK: tl.constexpr,
     ):
         """True candidate-major O(KC) analytic VJP for _cand_sparse_dual_chunk_fwd_kernel."""
         pid0 = tl.program_id(0).to(tl.int64)
@@ -242,9 +260,15 @@ if triton is not None:
 
         a_mat = tl.dot(q_t, tl.trans(k_t), out_dtype=tl.float32)
         r_base = (tok_base * H + head) * R
+        r_off = tl.arange(0, BR_M)
+        m_all = tl.load(
+            m_ptr + r_base[:, None] + r_off[None, :],
+            mask=valid_t[:, None] & (r_off[None, :] < R),
+            other=0.0,
+        ).to(tl.float32)
         b_mat = tl.zeros((CT, CT), dtype=tl.float32)
         for r_i in tl.static_range(R):
-            m_r = tl.load(m_ptr + r_base + r_i, mask=valid_t, other=0.0).to(tl.float32)
+            m_r = tl.sum(tl.where(r_off[None, :] == r_i, m_all, 0.0), axis=1)
             u_r = tl.load(ur_ptr + r_base + r_i, mask=valid_t, other=0.0).to(tl.float32)
             b_mat += m_r[:, None] * u_r[None, :]
         f_mat = a_mat * b_mat
@@ -263,24 +287,30 @@ if triton is not None:
         for ci in tl.static_range(KC):
             c_e = tl.load(cand_idx_ptr + tok_base * KC + ci, mask=valid_t, other=0).to(tl.int32)
             c_e64 = c_e.to(tl.int64)
+            if HAS_VALID_MASK:
+                v_c = tl.load(cand_valid_ptr + tok_base * KC + ci, mask=valid_t, other=0).to(tl.int1)
+                active_t = valid_t & v_c
+            else:
+                active_t = valid_t
+            tk_active = active_t[:, None] & valid_k[None, :]
             in_off = (tok_base * H + head) * KC + ci
-            dd_c = tl.load(d_dyn_ptr + in_off, mask=valid_t, other=0.0).to(tl.float32)
-            g_t_c = tl.load(g_cand_ptr + in_off, mask=valid_t, other=0.0).to(tl.float32)
+            dd_c = tl.load(d_dyn_ptr + in_off, mask=active_t, other=0.0).to(tl.float32)
+            g_t_c = tl.load(g_cand_ptr + in_off, mask=active_t, other=0.0).to(tl.float32)
             exp_gtc = tl.exp(g_t_c)
             d_base_c = dd_c * exp_gtc
 
             # Boundary dQ, dZ, and base_raw for d_g_t_c
             base_raw = tl.zeros((CT,), dtype=tl.float32)
             for r_i in tl.static_range(R):
-                m_r = tl.load(m_ptr + r_base + r_i, mask=valid_t, other=0.0).to(tl.float32)
+                m_r = tl.sum(tl.where(r_off[None, :] == r_i, m_all, 0.0), axis=1)
                 z_addr = z_tile_base + k_off[None, :] * (num_experts * R) + c_e64[:, None] * R + r_i
-                z_kr = tl.load(z_ptr + z_addr, mask=tk_mask, other=0.0).to(tl.float32)
+                z_kr = tl.load(z_ptr + z_addr, mask=tk_active, other=0.0).to(tl.float32)
                 dot_k = tl.sum(q_f32 * z_kr, axis=1)
                 base_raw += m_r * dot_k
                 dq_acc += (d_base_c * m_r)[:, None] * z_kr
                 # Atomic accumulate into dZ_pre only for touched candidate experts
                 dz_contrib = (d_base_c * m_r)[:, None] * q_f32
-                tl.atomic_add(d_z_ptr + z_addr, dz_contrib, mask=tk_mask)
+                tl.atomic_add(d_z_ptr + z_addr, dz_contrib, mask=tk_active)
 
             match_c = (w_t[None, :] == c_e[:, None]) & causal
             diff_g = tl.minimum(tl.where(match_c, g_t_c[:, None] - g_i_self[None, :], 0.0), 0.0)
@@ -312,17 +342,23 @@ if triton is not None:
         # Direct R-channel dM and dU_r (combining boundary + local dM)
         d_b = d_f_tot * a_mat  # [CT, CT]
         for r_i in tl.static_range(R):
-            m_r = tl.load(m_ptr + r_base + r_i, mask=valid_t, other=0.0).to(tl.float32)
+            m_r = tl.sum(tl.where(r_off[None, :] == r_i, m_all, 0.0), axis=1)
             u_r = tl.load(ur_ptr + r_base + r_i, mask=valid_t, other=0.0).to(tl.float32)
             dm_r = tl.sum(d_b * u_r[None, :], axis=1)
             du_r = tl.sum(d_b * m_r[:, None], axis=0)
             for ci in tl.static_range(KC):
                 c_e64 = tl.load(cand_idx_ptr + tok_base * KC + ci, mask=valid_t, other=0).to(tl.int64)
+                if HAS_VALID_MASK:
+                    v_c = tl.load(cand_valid_ptr + tok_base * KC + ci, mask=valid_t, other=0).to(tl.int1)
+                    active_t = valid_t & v_c
+                else:
+                    active_t = valid_t
+                tk_active = active_t[:, None] & valid_k[None, :]
                 in_off = (tok_base * H + head) * KC + ci
-                dd_c = tl.load(d_dyn_ptr + in_off, mask=valid_t, other=0.0).to(tl.float32)
-                g_t_c = tl.load(g_cand_ptr + in_off, mask=valid_t, other=0.0).to(tl.float32)
+                dd_c = tl.load(d_dyn_ptr + in_off, mask=active_t, other=0.0).to(tl.float32)
+                g_t_c = tl.load(g_cand_ptr + in_off, mask=active_t, other=0.0).to(tl.float32)
                 z_addr = z_tile_base + k_off[None, :] * (num_experts * R) + c_e64[:, None] * R + r_i
-                z_kr = tl.load(z_ptr + z_addr, mask=tk_mask, other=0.0).to(tl.float32)
+                z_kr = tl.load(z_ptr + z_addr, mask=tk_active, other=0.0).to(tl.float32)
                 dm_r += dd_c * tl.exp(g_t_c) * tl.sum(q_f32 * z_kr, axis=1)
             tl.store(d_m_ptr + r_base + r_i, dm_r.to(d_m_ptr.dtype.element_ty), mask=valid_t)
             tl.store(d_ur_ptr + r_base + r_i, du_r, mask=valid_t)

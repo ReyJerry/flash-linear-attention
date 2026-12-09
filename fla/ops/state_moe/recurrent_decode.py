@@ -27,11 +27,39 @@ class StateMoERecurrentState:
     routed_state: torch.Tensor  # [B, H_routed, E, K, V]
     shared_state: torch.Tensor | None = None  # [B, H_shared, K, V]
     boundary_z: torch.Tensor | None = None  # [B, H_routed, E, K, R] for arch_mode == "b"
+    written_mask: torch.Tensor | None = None  # [B, E] bool tracking whether each expert has been written
     step_pos: int = 0
 
     @property
     def device(self) -> torch.device:
         return self.routed_state.device
+
+
+def compute_causal_written_mask(
+    write_idx: torch.Tensor,
+    num_experts: int,
+    *,
+    has_initial_state: bool = False,
+) -> torch.Tensor:
+    """Compute exact strictly causal post-write availability mask ``[B, T, E]``.
+
+    ``written[b, t, e]`` is True iff ``has_initial_state`` or there exists
+    ``0 <= i <= t`` with ``write_idx[b, i] == e``. Uses the O(B*E) first-write
+    position identity ``t >= first_write_pos[b, e]`` (strictly causal).
+    """
+    batch, length = write_idx.shape
+    if has_initial_state:
+        return torch.ones((batch, length, num_experts), device=write_idx.device, dtype=torch.bool)
+    t_idx = torch.arange(length, device=write_idx.device, dtype=torch.int64)
+    first_pos = torch.full((batch, num_experts), length, device=write_idx.device, dtype=torch.int64)
+    first_pos.scatter_reduce_(
+        1,
+        write_idx.long(),
+        t_idx.unsqueeze(0).expand(batch, length),
+        reduce="amin",
+        include_self=True,
+    )
+    return t_idx.view(1, length, 1) >= first_pos.unsqueeze(1)
 
 
 def compute_dynamic_score_eff(
@@ -126,6 +154,7 @@ def state_moe_single_step(
     dyn_bound: float = 2.0,
     dyn_tau: float = 0.05,
     rerank_topk: int | None = None,
+    mask_unwritten_reads: bool = False,
     tie_break_epsilon: float = 1e-7,
     return_metadata: bool = False,
 ) -> tuple[torch.Tensor, StateMoERecurrentState] | tuple[torch.Tensor, StateMoERecurrentState, dict[str, torch.Tensor]]:
@@ -153,11 +182,16 @@ def state_moe_single_step(
             dtype=torch.float32,
         )
         boundary_z = None
+        written_mask = torch.zeros((batch, num_experts), device=q.device, dtype=torch.bool)
         step_pos = 0
         shared_state = None
     else:
         routed_state = state_cache.routed_state.float()
         boundary_z = state_cache.boundary_z.float() if state_cache.boundary_z is not None else None
+        if state_cache.written_mask is not None:
+            written_mask = state_cache.written_mask.bool().clone()
+        else:
+            written_mask = torch.ones((batch, num_experts), device=q.device, dtype=torch.bool)
         step_pos = int(state_cache.step_pos)
         shared_state = state_cache.shared_state
 
@@ -185,6 +219,8 @@ def state_moe_single_step(
     s_write_new = p + k_f.unsqueeze(-1) * u.unsqueeze(-2)
     routed_state = routed_state.clone()
     routed_state[b_arange, :, w_idx] = s_write_new
+    written_mask = written_mask.clone()
+    written_mask[b_arange, w_idx] = True
 
     # 3. Read routing (static for M1/M2/S, compact r-channel index scan for B/D)
     static_scores = None
@@ -219,8 +255,13 @@ def state_moe_single_step(
         use_rerank = rerank_topk is not None and read_topk <= rerank_topk < num_experts
         if use_rerank:
             e_arange = torch.arange(num_experts, device=q.device, dtype=static_scores.dtype)
+            st_sel = (
+                torch.where(written_mask, static_scores, torch.full_like(static_scores, -1.0e4))
+                if mask_unwritten_reads
+                else static_scores
+            )
             cand_idx = torch.topk(
-                static_scores - tie_break_epsilon * e_arange, k=int(rerank_topk), dim=-1, sorted=True
+                st_sel - tie_break_epsilon * e_arange, k=int(rerank_topk), dim=-1, sorted=True
             ).indices  # [B, KC]
             # True candidate-sparse index gather: only touch KC experts in z_scan
             z_cand = z_scan[b_arange.unsqueeze(-1), :, cand_idx]  # [B, KC, H, K, R]
@@ -236,6 +277,9 @@ def state_moe_single_step(
             dyn_c = (gamma_bh.unsqueeze(-1) * dyn_eff).mean(dim=1)  # [B, KC]
             st_c = static_scores.gather(-1, cand_idx)
             sc_c = st_c + dyn_c
+            if mask_unwritten_reads:
+                wm_c = written_mask.gather(-1, cand_idx)
+                sc_c = torch.where(wm_c, sc_c, torch.full_like(sc_c, -1.0e4))
             c_arange = torch.arange(int(rerank_topk), device=q.device, dtype=sc_c.dtype)
             rel_idx = torch.topk(sc_c - tie_break_epsilon * c_arange, k=read_topk, dim=-1, sorted=True).indices
             r_idx = cand_idx.gather(-1, rel_idx)
@@ -254,6 +298,8 @@ def state_moe_single_step(
             )
             dyn_scores = (gamma_bh.unsqueeze(-1) * dyn_eff).mean(dim=1)  # [B, E]
             shared_scores = static_scores + dyn_scores
+            if mask_unwritten_reads:
+                shared_scores = torch.where(written_mask, shared_scores, torch.full_like(shared_scores, -1.0e4))
             e_arange = torch.arange(num_experts, device=q.device, dtype=shared_scores.dtype)
             r_idx = torch.topk(
                 shared_scores - tie_break_epsilon * e_arange, k=read_topk, dim=-1, sorted=True
@@ -271,6 +317,7 @@ def state_moe_single_step(
         routed_state=routed_state,
         shared_state=shared_state,
         boundary_z=boundary_z,
+        written_mask=written_mask,
         step_pos=step_pos + 1,
     )
     out_t = out.unsqueeze(1).to(v.dtype)
@@ -314,6 +361,7 @@ def state_moe_recurrent_sequence_ref(
     dyn_bound: float = 2.0,
     dyn_tau: float = 0.05,
     rerank_topk: int | None = None,
+    mask_unwritten_reads: bool = False,
     initial_cache: StateMoERecurrentState | None = None,
     tie_break_epsilon: float = 1e-7,
 ) -> tuple[torch.Tensor, StateMoERecurrentState, dict[str, torch.Tensor]]:
@@ -352,6 +400,7 @@ def state_moe_recurrent_sequence_ref(
             dyn_bound=dyn_bound,
             dyn_tau=dyn_tau,
             rerank_topk=rerank_topk,
+            mask_unwritten_reads=mask_unwritten_reads,
             tie_break_epsilon=tie_break_epsilon,
             return_metadata=True,
         )
@@ -380,6 +429,7 @@ def state_moe_recurrent_sequence_ref(
 
 __all__ = [
     "StateMoERecurrentState",
+    "compute_causal_written_mask",
     "compute_dynamic_score_eff",
     "gdn_single_step",
     "state_moe_single_step",

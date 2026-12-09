@@ -52,6 +52,7 @@ from fla.ops.state_moe.fused_router_gate import (
 from fla.ops.state_moe.mom_m1 import chunk_state_moe_m1
 from fla.ops.state_moe.recurrent_decode import (
     StateMoERecurrentState,
+    compute_causal_written_mask,
     gdn_single_step,
     state_moe_recurrent_sequence_ref,
     state_moe_single_step,
@@ -376,6 +377,9 @@ class UnifiedStateMoELayer(nn.Module):
         fuse_abg_proj: bool = False,
         vjp_bv: int = 128,
         vjp_num_warps: int = 4,
+        mask_unwritten_reads: bool = False,
+        routed_dt_scale: float = 1.0,
+        shared_dt_scale: float = 1.0,
         deterministic_tape: bool = False,
         layer_idx: int = 0,
     ) -> None:
@@ -423,6 +427,9 @@ class UnifiedStateMoELayer(nn.Module):
         self.fuse_abg_proj = bool(fuse_abg_proj)
         self.vjp_bv = int(vjp_bv)
         self.vjp_num_warps = int(vjp_num_warps)
+        self.mask_unwritten_reads = bool(mask_unwritten_reads)
+        self.routed_dt_scale = float(routed_dt_scale)
+        self.shared_dt_scale = float(shared_dt_scale)
         self.deterministic_tape = bool(deterministic_tape)
         self.layer_idx = int(layer_idx)
         self._capture_diagnostics = False
@@ -430,6 +437,7 @@ class UnifiedStateMoELayer(nn.Module):
         # Eval-only causal intervention hooks (None in normal training/benchmarking)
         self._override_arch_mode: str | None = None
         self._override_refresh_interval: int | None = None
+        self._override_mask_unwritten_reads: bool | None = None
         self._dynamic_intervention: str | None = None
         self._intervention_seed: int = 1337
 
@@ -506,6 +514,14 @@ class UnifiedStateMoELayer(nn.Module):
                     getattr(self, name).load_state_dict(getattr(gdn_layer, name).state_dict())
             self.A_log.copy_(gdn_layer.A_log.float())
             self.dt_bias.copy_(gdn_layer.dt_bias.float())
+            if self.routed_dt_scale != 1.0 or (self.num_shared_heads > 0 and self.shared_dt_scale != 1.0):
+                dt_cur = F.softplus(self.dt_bias.float())
+                scales = torch.full_like(dt_cur, self.routed_dt_scale)
+                if self.num_shared_heads > 0:
+                    scales[: self.num_shared_heads] = self.shared_dt_scale
+                dt_new = (dt_cur * scales).clamp(min=1e-5)
+                inv_dt = dt_new + torch.log(-torch.expm1(-dt_new))
+                self.dt_bias.copy_(inv_dt)
 
     def _record_write_counts(self, write_idx: torch.Tensor) -> None:
         if self.router_bias_enabled and self.training:
@@ -595,6 +611,11 @@ class UnifiedStateMoELayer(nn.Module):
 
         eff_arch_mode = self._override_arch_mode or self.arch_mode
         eff_refresh_interval = int(self._override_refresh_interval or self.refresh_interval)
+        eff_mask_unwritten = (
+            self.mask_unwritten_reads
+            if self._override_mask_unwritten_reads is None
+            else bool(self._override_mask_unwritten_reads)
+        )
         scale = self.head_dim**-0.5
         route_scale = scale if self.router_logit_scale is None else self.router_logit_scale
 
@@ -683,6 +704,24 @@ class UnifiedStateMoELayer(nn.Module):
                 if eff_arch_mode == "s":
                     c_r = c_w if self.shared_address else F.normalize(self.read_route_keys.float(), p=2, dim=-1)
                     r_logits = F.linear(q_rn.mean(dim=2), c_r) * route_scale
+                    if eff_mask_unwritten:
+                        wm_cur = (
+                            prev_rec.written_mask.bool().clone()
+                            if (prev_rec is not None and prev_rec.written_mask is not None)
+                            else (
+                                torch.ones((batch, self.num_experts), device=q.device, dtype=torch.bool)
+                                if prev_rec is not None
+                                else torch.zeros((batch, self.num_experts), device=q.device, dtype=torch.bool)
+                            )
+                        )
+                        if length == 1:
+                            wm_cur[torch.arange(batch, device=q.device), write_idx[:, 0].long()] = True
+                            r_logits = torch.where(wm_cur.unsqueeze(1), r_logits, torch.full_like(r_logits, -1.0e4))
+                        else:
+                            wm_seq = compute_causal_written_mask(
+                                write_idx, self.num_experts, has_initial_state=(prev_rec is not None and prev_rec.written_mask is None)
+                            ) | wm_cur.unsqueeze(1)
+                            r_logits = torch.where(wm_seq, r_logits, torch.full_like(r_logits, -1.0e4))
                     read_idx = torch.topk(r_logits, self.read_topk, dim=-1, sorted=True).indices.to(torch.int32)
                     read_weight = torch.softmax(r_logits.gather(-1, read_idx.long()), dim=-1)
                     addr_use = None
@@ -717,6 +756,7 @@ class UnifiedStateMoELayer(nn.Module):
                     dyn_bound=self.dyn_bound,
                     dyn_tau=self.dyn_tau,
                     rerank_topk=self.rerank_topk,
+                    mask_unwritten_reads=eff_mask_unwritten,
                     return_metadata=False,
                 )
             else:
@@ -738,6 +778,7 @@ class UnifiedStateMoELayer(nn.Module):
                     dyn_bound=self.dyn_bound,
                     dyn_tau=self.dyn_tau,
                     rerank_topk=self.rerank_topk,
+                    mask_unwritten_reads=eff_mask_unwritten,
                     initial_cache=prev_rec,
                 )
             new_rec.shared_state = sh_state
@@ -940,7 +981,7 @@ class UnifiedStateMoELayer(nn.Module):
                     }
         else:
             # S, B, D share fused Triton L2-normalized Q/K and shared address matrix C
-            if use_fused and (eff_arch_mode != "s" or self.read_topk == 2):
+            if use_fused and (eff_arch_mode != "s" or (self.read_topk == 2 and not eff_mask_unwritten)):
                 q_n, k_n, c_w, write_idx, write_gate, g_r, beta_eff_r, read_idx, read_weight = fused_static_route_prep(
                     q_r,
                     k_r,
@@ -983,6 +1024,11 @@ class UnifiedStateMoELayer(nn.Module):
                 if read_idx is None:
                     c_r = c_w if self.shared_address else F.normalize(self.read_route_keys.float(), p=2, dim=-1)
                     read_logits = F.linear(q_mean, c_r) * route_scale
+                    if eff_mask_unwritten:
+                        wm_s = compute_causal_written_mask(
+                            write_idx, self.num_experts, has_initial_state=(init_routed_state is not None)
+                        )
+                        read_logits = torch.where(wm_s, read_logits, torch.full_like(read_logits, -1.0e4))
                     read_idx = torch.topk(read_logits.detach(), self.read_topk, dim=-1, sorted=True).indices.to(torch.int32)
                     read_weight = torch.softmax(read_logits.gather(-1, read_idx.long()), dim=-1)
                 o_routed, routed_final_state = fast_write_only_sparse_readout(
@@ -994,6 +1040,7 @@ class UnifiedStateMoELayer(nn.Module):
                     deterministic_tape=self.deterministic_tape,
                     vjp_bv=self.vjp_bv,
                     vjp_num_warps=self.vjp_num_warps,
+                    mask_unwritten_reads=eff_mask_unwritten,
                 )
                 if self._capture_diagnostics:
                     with torch.no_grad():
@@ -1091,6 +1138,7 @@ class UnifiedStateMoELayer(nn.Module):
                     dyn_tau=self.dyn_tau,
                     vjp_bv=self.vjp_bv,
                     vjp_num_warps=self.vjp_num_warps,
+                    mask_unwritten_reads=eff_mask_unwritten,
                     return_metadata=need_d_meta,
                 )
                 if need_d_meta:
@@ -1138,10 +1186,16 @@ class UnifiedStateMoELayer(nn.Module):
 
         if use_cache and past_key_values is not None and routed_final_state is not None:
             prev_pos = 0 if prev_rec is None else prev_rec.step_pos
+            wm_chunk = compute_causal_written_mask(
+                write_idx, self.num_experts, has_initial_state=(prev_rec is not None and prev_rec.written_mask is None)
+            )[:, -1, :]
+            if prev_rec is not None and prev_rec.written_mask is not None:
+                wm_chunk = wm_chunk | prev_rec.written_mask.bool()
             new_rec = StateMoERecurrentState(
                 routed_state=routed_final_state.float(),
                 shared_state=None if shared_final_state is None else shared_final_state.float(),
                 boundary_z=last_boundary_z if eff_arch_mode == "b" else None,
+                written_mask=wm_chunk,
                 step_pos=prev_pos + length,
             )
             update_layer_cache(
@@ -1269,6 +1323,9 @@ def build_unified_model(
     opt_gdn_layers: bool = False,
     vjp_bv: int = 128,
     vjp_num_warps: int = 4,
+    mask_unwritten_reads: bool = False,
+    routed_dt_scale: float = 1.0,
+    shared_dt_scale: float = 1.0,
     deterministic_tape: bool = False,
     layer_schedule: str = "all",
     hidden_size: int = 1024,
@@ -1402,6 +1459,9 @@ def build_unified_model(
             fuse_abg_proj=fuse_abg_proj,
             vjp_bv=vjp_bv,
             vjp_num_warps=vjp_num_warps,
+            mask_unwritten_reads=mask_unwritten_reads,
+            routed_dt_scale=routed_dt_scale,
+            shared_dt_scale=shared_dt_scale,
             deterministic_tape=deterministic_tape,
             layer_idx=idx,
         )

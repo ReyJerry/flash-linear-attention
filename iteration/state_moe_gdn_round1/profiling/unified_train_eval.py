@@ -304,6 +304,7 @@ def main() -> None:
     parser.add_argument("--init-gamma", type=float, default=None)
     parser.add_argument("--rerank-topk", type=int, default=None)
     parser.add_argument("--rerank-mode", choices=("mask", "cand_sparse", "exact_margin_prune"), default="mask")
+    parser.add_argument("--rerank-start-step", type=int, default=0, help="Curriculum warm-start: activate rerank_topk at this step")
     parser.add_argument("--rms-norm-dynamic", action="store_true")
     parser.add_argument("--dyn-norm-mode", choices=("none", "rms", "tanh_cal"), default=None)
     parser.add_argument("--dyn-bound", type=float, default=2.0)
@@ -314,6 +315,9 @@ def main() -> None:
     parser.add_argument("--opt-gdn-layers", action="store_true")
     parser.add_argument("--vjp-bv", type=int, default=128)
     parser.add_argument("--vjp-num-warps", type=int, default=4)
+    parser.add_argument("--mask-unwritten-reads", action="store_true")
+    parser.add_argument("--routed-dt-scale", type=float, default=1.0)
+    parser.add_argument("--shared-dt-scale", type=float, default=1.0)
     parser.add_argument("--deterministic-tape", action="store_true")
     parser.add_argument("--layer-schedule", type=str, default="all")
     parser.add_argument("--hidden-size", type=int, default=1024)
@@ -378,7 +382,7 @@ def main() -> None:
         router_logit_scale=args.router_logit_scale,
         b_scalar_gamma=args.b_scalar_gamma,
         init_gamma=args.init_gamma,
-        rerank_topk=args.rerank_topk,
+        rerank_topk=None if args.rerank_start_step > 0 else args.rerank_topk,
         rerank_mode=args.rerank_mode,
         rms_norm_dynamic=args.rms_norm_dynamic,
         dyn_norm_mode=args.dyn_norm_mode,
@@ -390,6 +394,9 @@ def main() -> None:
         opt_gdn_layers=args.opt_gdn_layers,
         vjp_bv=args.vjp_bv,
         vjp_num_warps=args.vjp_num_warps,
+        mask_unwritten_reads=args.mask_unwritten_reads,
+        routed_dt_scale=args.routed_dt_scale,
+        shared_dt_scale=args.shared_dt_scale,
         deterministic_tape=args.deterministic_tape,
         layer_schedule=args.layer_schedule,
         hidden_size=args.hidden_size,
@@ -459,6 +466,7 @@ def main() -> None:
         "init_gamma": args.init_gamma,
         "rerank_topk": args.rerank_topk,
         "rerank_mode": args.rerank_mode,
+        "rerank_start_step": args.rerank_start_step,
         "rms_norm_dynamic": args.rms_norm_dynamic,
         "dyn_norm_mode": args.dyn_norm_mode or ("rms" if args.rms_norm_dynamic else "none"),
         "dyn_bound": args.dyn_bound,
@@ -469,6 +477,9 @@ def main() -> None:
         "opt_gdn_layers": args.opt_gdn_layers,
         "vjp_bv": args.vjp_bv,
         "vjp_num_warps": args.vjp_num_warps,
+        "mask_unwritten_reads": args.mask_unwritten_reads,
+        "routed_dt_scale": args.routed_dt_scale,
+        "shared_dt_scale": args.shared_dt_scale,
         "deterministic_tape": args.deterministic_tape,
         "layer_schedule": args.layer_schedule,
         "hidden_size": args.hidden_size,
@@ -556,6 +567,18 @@ def main() -> None:
     last_lr = args.lr
 
     for step in range(start_step, total_steps):
+        if args.rerank_topk is not None and args.rerank_start_step > 0:
+            raw_m = model.module if hasattr(model, "module") else model
+            want_k = args.rerank_topk if step >= args.rerank_start_step else None
+            for mod in raw_m.modules():
+                if hasattr(mod, "rerank_topk") and getattr(mod, "rerank_topk") != want_k:
+                    mod.rerank_topk = want_k
+            if rank == 0 and step == args.rerank_start_step:
+                print(
+                    f"[{args.candidate}] Curriculum step={step}: activating rerank_topk={args.rerank_topk} "
+                    f"(mode={args.rerank_mode})",
+                    flush=True,
+                )
         cur_lr = lr_for_step(
             step, base_lr=args.lr, warmup_steps=args.lr_warmup_steps, horizon_steps=args.lr_horizon_steps
         )

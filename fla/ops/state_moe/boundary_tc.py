@@ -64,6 +64,7 @@ from fla.ops.state_moe.fused_router_gate import (
     fused_dyn_score_top2_bwd,
     fused_dyn_score_top2_fwd,
 )
+from fla.ops.state_moe.recurrent_decode import compute_causal_written_mask
 
 
 if triton is not None:
@@ -1308,6 +1309,7 @@ class _FastBoundaryStateMoEFn(torch.autograd.Function):
         dyn_tau: float = 0.05,
         vjp_bv: int = 128,
         vjp_num_warps: int = 4,
+        mask_unwritten_reads: bool = False,
     ):
         batch, length, heads, key_dim = q.shape
         value_dim = v.shape[-1]
@@ -1387,11 +1389,17 @@ class _FastBoundaryStateMoEFn(torch.autograd.Function):
         base_mean = F.linear(q_mean_f, route_keys.float()) * route_scale  # [B, T, E]
         index_query = torch.matmul(q, index_proj.to(q.dtype))  # [B, T, H, R]
         dynamic_raw = window_proj_dyn_fwd(q, index_query, boundary_z, refresh_interval)  # [B, T, H, E]
+        written_mask = (
+            compute_causal_written_mask(write_idx, num_experts, has_initial_state=has_init)
+            if mask_unwritten_reads
+            else None
+        )
         use_fused_score = (
             q.is_cuda
             and triton is not None
             and read_topk == 2
             and eff_dyn_mode in ("none", "rms")
+            and written_mask is None
             and (
                 (gamma.ndim == 1 and gamma.numel() == heads)
                 or (gamma.ndim == 3 and gamma.shape == (batch, length, heads))
@@ -1418,6 +1426,8 @@ class _FastBoundaryStateMoEFn(torch.autograd.Function):
                 dynamic_eff = dynamic_raw
             gamma_bth = _broadcast_gamma_bth(gamma, batch, length, heads)
             read_logits = base_mean + (gamma_bth.unsqueeze(-1) * dynamic_eff).mean(dim=2)  # [B, T, E]
+            if written_mask is not None:
+                read_logits = torch.where(written_mask, read_logits, torch.full_like(read_logits, -1.0e4))
             read_idx = _stable_topk_gpu(read_logits, read_topk)
             sel_logits = read_logits.gather(-1, read_idx.long())
             read_weight = torch.softmax(sel_logits, dim=-1)
@@ -1793,6 +1803,7 @@ class _FastBoundaryStateMoEFn(torch.autograd.Function):
             None,
             None,
             None,
+            None,
         )
 
 
@@ -1823,6 +1834,7 @@ def fast_boundary_state_moe(
     dyn_tau: float = 0.05,
     vjp_bv: int = 128,
     vjp_num_warps: int = 4,
+    mask_unwritten_reads: bool = False,
 ):
     """Write-first BF16 Tensor Core Boundary-index State MoE (B)."""
     if scale is None:
@@ -1858,6 +1870,7 @@ def fast_boundary_state_moe(
         float(dyn_tau),
         int(vjp_bv),
         int(vjp_num_warps),
+        bool(mask_unwritten_reads),
     )
     if not return_metadata:
         return output, final_state

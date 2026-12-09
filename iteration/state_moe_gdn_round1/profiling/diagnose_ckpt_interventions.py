@@ -245,6 +245,7 @@ def build_model_from_ckpt(ckpt: dict[str, Any], candidate_override: str | None =
         shared_address=bool(cfg.get("shared_address", True)),
         fuse_abg_proj=bool(cfg.get("fuse_abg_proj", False)),
         opt_gdn_layers=bool(cfg.get("opt_gdn_layers", False)),
+        mask_unwritten_reads=bool(cfg.get("mask_unwritten_reads", False)),
         deterministic_tape=bool(cfg.get("deterministic_tape", False)),
         layer_schedule=str(cfg.get("layer_schedule", "all")),
         hidden_size=int(cfg.get("hidden_size", 1024)),
@@ -323,6 +324,33 @@ def main() -> None:
     d_to_b_global: dict[str, Any] = {}
     d_to_b_per_layer: list[dict[str, Any]] = []
     content_shuffle: dict[str, Any] = {}
+    unwritten_mask_ablation: dict[str, Any] = {}
+    if layers:
+        # 0. Zero-retrain causal history-aware unwritten-expert masking (eliminates sentinel reads)
+        for m in layers:
+            m._override_mask_unwritten_reads = True
+        ev_um = eval_val_ce(model, val_tokens, num_seqs=abl_n, seq_len=seq_len, batch_size=args.batch_size, device=device)
+        for m in layers:
+            m._override_mask_unwritten_reads = None
+        unwritten_mask_ablation["global_mask_unwritten"] = {
+            "val_ce": ev_um["val_ce"],
+            "delta_val_ce": round(ev_um["val_ce"] - base_abl["val_ce"], 5),
+            "paired_ci": paired_delta_ci(base_abl["per_seq_ce"], ev_um["per_seq_ce"]),
+            "aligned_position_buckets": ev_um["aligned_position_buckets"],
+        }
+        l23_layers = [m for m in layers if m.layer_idx == 23]
+        if l23_layers:
+            for m in l23_layers:
+                m._override_mask_unwritten_reads = True
+            ev_um23 = eval_val_ce(model, val_tokens, num_seqs=abl_n, seq_len=seq_len, batch_size=args.batch_size, device=device)
+            for m in l23_layers:
+                m._override_mask_unwritten_reads = None
+            unwritten_mask_ablation["L23_mask_unwritten"] = {
+                "val_ce": ev_um23["val_ce"],
+                "delta_val_ce": round(ev_um23["val_ce"] - base_abl["val_ce"], 5),
+                "paired_ci": paired_delta_ci(base_abl["per_seq_ce"], ev_um23["per_seq_ce"]),
+                "aligned_position_buckets": ev_um23["aligned_position_buckets"],
+            }
     if gamma_orig:
         # 1. Global gamma=0 ablation on FULL validation set
         with torch.no_grad():
@@ -469,6 +497,7 @@ def main() -> None:
         "d_to_b_global": d_to_b_global,
         "d_to_b_per_layer": d_to_b_per_layer,
         "content_shuffle": content_shuffle,
+        "unwritten_mask_ablation": unwritten_mask_ablation,
         "static_rerank_recall": recall,
         "layer_param_stats": layer_param_stats,
         "route_diagnostics": diag,

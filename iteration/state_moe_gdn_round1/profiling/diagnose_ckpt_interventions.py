@@ -213,9 +213,19 @@ def measure_static_rerank_recall(
     return summary
 
 
-def build_model_from_ckpt(ckpt: dict[str, Any], candidate_override: str | None = None) -> torch.nn.Module:
+def build_model_from_ckpt(
+    ckpt: dict[str, Any],
+    candidate_override: str | None = None,
+    ckpt_path: Path | None = None,
+) -> torch.nn.Module:
     cfg = ckpt.get("config", {})
     cand = candidate_override or ckpt.get("candidate") or cfg.get("candidate")
+    if cand is None and ckpt_path is not None:
+        stem = ckpt_path.stem.lower()
+        for prefix, name in (("g64_opt", "g64_opt"), ("g64", "g64"), ("g128", "g128"), ("m1", "m1"), ("m2", "m2"), ("d_", "d"), ("b_", "b"), ("s_", "s")):
+            if stem.startswith(prefix):
+                cand = name
+                break
     if cand is None:
         raise ValueError("Checkpoint missing config.candidate; pass --candidate")
     model = build_unified_model(
@@ -277,7 +287,7 @@ def main() -> None:
     val_tokens = np.memmap(manifest["val"]["path"], dtype=np.uint16, mode="r")
 
     ckpt = torch.load(args.ckpt, map_location="cpu", weights_only=False)
-    model = build_model_from_ckpt(ckpt, candidate_override=args.candidate).to(device=device)
+    model = build_model_from_ckpt(ckpt, candidate_override=args.candidate, ckpt_path=args.ckpt).to(device=device)
     layers = [m for m in model.modules() if isinstance(m, UnifiedStateMoELayer)]
 
     full_n = min(args.full_val_seqs, val_seqs_max)

@@ -119,7 +119,7 @@ class G64OptimizedLayer(nn.Module):
         conv_size: int = 4,
         conv_bias: bool = False,
         layer_idx: int | None = None,
-        norm_eps: float = 1e-6,
+        norm_eps: float = 1e-5,
         fuse_abg_proj: bool = False,
     ) -> None:
         super().__init__()
@@ -228,7 +228,7 @@ class G64OptimizedLayer(nn.Module):
                     self.v_conv1d.weight.squeeze(1),
                 ),
                 dim=0,
-            ).to(qkv_raw.dtype)
+            )
             qkv, _ = causal_conv1d(
                 x=qkv_raw,
                 weight=qkv_weight,
@@ -567,7 +567,7 @@ class UnifiedStateMoELayer(nn.Module):
                     self.v_conv1d.weight.squeeze(1),
                 ),
                 dim=0,
-            ).to(qkv.dtype)
+            )
             qkv, _ = causal_conv1d(
                 x=qkv,
                 weight=qkv_weight,
@@ -1040,7 +1040,6 @@ class UnifiedStateMoELayer(nn.Module):
                     deterministic_tape=self.deterministic_tape,
                     vjp_bv=self.vjp_bv,
                     vjp_num_warps=self.vjp_num_warps,
-                    mask_unwritten_reads=eff_mask_unwritten,
                 )
                 if self._capture_diagnostics:
                     with torch.no_grad():

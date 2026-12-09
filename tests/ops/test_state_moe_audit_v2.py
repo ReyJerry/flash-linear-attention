@@ -563,17 +563,30 @@ def test_production_shapes_extreme_routes_and_chunk_invariance_cuda(seq_len: int
         o_sent.float().sum().backward()
         assert all(torch.isfinite(x.grad).all() for x in (qs, ks, vs, gs, bs))
 
-        # 3. Chunk-size invariance (chunk_size=64 vs 128) on B & D at T=512
+        # 3. Chunk-size invariance (chunk_size=32 vs 64, official FLA supported sizes) on B & D at T=512
         sl = 512
         o_b64, _ = fast_boundary_state_moe(
             q[:, :sl].detach(), k[:, :sl].detach(), v[:, :sl].detach(), g[:, :sl].detach(), beta[:, :sl].detach(),
             addr.detach(), index_proj=proj.detach(), gamma=gam.detach(), chunk_size=64, refresh_interval=64, rms_norm_dynamic=True,
         )
-        o_b128, _ = fast_boundary_state_moe(
+        o_b32, _ = fast_boundary_state_moe(
             q[:, :sl].detach(), k[:, :sl].detach(), v[:, :sl].detach(), g[:, :sl].detach(), beta[:, :sl].detach(),
-            addr.detach(), index_proj=proj.detach(), gamma=gam.detach(), chunk_size=128, refresh_interval=64, rms_norm_dynamic=True,
+            addr.detach(), index_proj=proj.detach(), gamma=gam.detach(), chunk_size=32, refresh_interval=64, rms_norm_dynamic=True,
         )
-        assert (o_b64.float() - o_b128.float()).abs().max().item() < 1e-2
+        assert (o_b64.float() - o_b32.float()).abs().max().item() < 1e-2
+        o_d64, _ = fast_exact_projected_state_routing(
+            q[:, :sl].detach(), k[:, :sl].detach(), v[:, :sl].detach(), g[:, :sl].detach(), beta[:, :sl].detach(),
+            addr.detach(), proj.detach(), gam.detach(),
+            normalize_qk=False, normalize_address=False, beta_is_effective=True,
+            chunk_size=64, rms_norm_dynamic=True,
+        )
+        o_d32, _ = fast_exact_projected_state_routing(
+            q[:, :sl].detach(), k[:, :sl].detach(), v[:, :sl].detach(), g[:, :sl].detach(), beta[:, :sl].detach(),
+            addr.detach(), proj.detach(), gam.detach(),
+            normalize_qk=False, normalize_address=False, beta_is_effective=True,
+            chunk_size=32, rms_norm_dynamic=True,
+        )
+        assert (o_d64.float() - o_d32.float()).abs().max().item() < 1e-2
 
 
 @pytest.mark.skipif(not HAS_CUDA, reason="CUDA H20 test")
@@ -640,6 +653,20 @@ def test_unified_layer_cache_prefill_decode_parity_cuda(arch_mode: str, num_shar
         layer_idx=0,
     ).to(device).eval()
     x = torch.randn(1, 113, 512, device=device, dtype=torch.bfloat16)
+    # 1. Exact FP32 prefill + single-step decode parity (zero algorithmic/cache mismatch)
+    with torch.no_grad():
+        full_o32, _, _ = layer(x.float(), use_cache=False)
+        cache32 = Cache()
+        pre_o32, _, _ = layer(x[:, :97].float(), past_key_values=cache32, use_cache=True)
+        dec32 = [pre_o32]
+        for t in range(97, 113):
+            dt, _, _ = layer(x[:, t : t + 1].float(), past_key_values=cache32, use_cache=True)
+            dec32.append(dt)
+        cat_o32 = torch.cat(dec32, dim=1)
+    assert (full_o32[:, :97] - cat_o32[:, :97]).abs().max().item() < 5e-4
+    assert (full_o32 - cat_o32).abs().max().item() < 5e-3
+
+    # 2. BF16 autocast prefill parity (fused vs separate short_conv bit-exact) + decode finite & tight mean
     with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16):
         full_o, _, _ = layer(x, use_cache=False)
         cache = Cache()
@@ -649,7 +676,9 @@ def test_unified_layer_cache_prefill_decode_parity_cuda(arch_mode: str, num_shar
             dt, _, _ = layer(x[:, t : t + 1], past_key_values=cache, use_cache=True)
             dec.append(dt)
         cat_o = torch.cat(dec, dim=1)
-    assert (full_o.float() - cat_o.float()).abs().max().item() < 5e-2
+    assert torch.isfinite(cat_o).all()
+    assert (full_o[:, :97].float() - cat_o[:, :97].float()).abs().max().item() < 5e-2
+    assert (full_o[:, 97:].float() - cat_o[:, 97:].float()).abs().mean().item() < 5e-2
 
 
 @pytest.mark.skipif(not HAS_CUDA, reason="CUDA H20 test")

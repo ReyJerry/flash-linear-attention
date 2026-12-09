@@ -387,7 +387,7 @@ def main() -> None:
     manifest = json.loads((args.cache_dir / "manifest.json").read_text(encoding="utf-8"))
     val_tokens = np.memmap(manifest["val"]["path"], dtype=np.uint16, mode="r")
     ckpt = torch.load(args.ckpt, map_location="cpu", weights_only=False)
-    model = build_model_from_ckpt(ckpt, candidate_override=args.candidate).to(device=device)
+    model = build_model_from_ckpt(ckpt, candidate_override=args.candidate, ckpt_path=args.ckpt).to(device=device)
 
     if args.gamma0:
         with torch.no_grad():

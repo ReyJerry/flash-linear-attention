@@ -86,6 +86,8 @@ from fla.utils import IS_TF32_SUPPORTED
 
 DOT_PRECISION = tl.constexpr("tf32x3" if IS_TF32_SUPPORTED else "ieee") if tl is not None else None
 DOT_ONEHOT_PRECISION = tl.constexpr("tf32" if IS_TF32_SUPPORTED else "ieee") if tl is not None else None
+_EXACT_BWD_NUM_WARPS: int = 4
+_EXACT_BWD_NUM_STAGES: int = 3
 
 
 if triton is not None:
@@ -1338,7 +1340,8 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
                 BER=be * br_z,
                 HAS_CAND=use_rerank,
                 KC=ctx.rerank_topk if use_rerank else 1,
-                num_warps=8,
+                num_warps=int(_EXACT_BWD_NUM_WARPS),
+                num_stages=int(_EXACT_BWD_NUM_STAGES),
             )
 
         # 4. Projection gradients for index_proj and merged d_q

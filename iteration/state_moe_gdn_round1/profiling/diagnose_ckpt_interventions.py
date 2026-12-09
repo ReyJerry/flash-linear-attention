@@ -258,6 +258,10 @@ def build_model_from_ckpt(
         fuse_abg_proj=bool(cfg.get("fuse_abg_proj", False)),
         opt_gdn_layers=bool(cfg.get("opt_gdn_layers", False)),
         mask_unwritten_reads=bool(cfg.get("mask_unwritten_reads", False)),
+        route_keys_init=str(cfg.get("route_keys_init", "normal")),
+        parallel_gdn_stream=bool(cfg.get("parallel_gdn_stream", False)),
+        episodic_dt_scale=float(cfg.get("episodic_dt_scale", 1.0)),
+        ep_gate_init=float(cfg.get("ep_gate_init", 0.5)),
         deterministic_tape=bool(cfg.get("deterministic_tape", False)),
         layer_schedule=str(cfg.get("layer_schedule", "all")),
         hidden_size=int(cfg.get("hidden_size", 1024)),
@@ -327,6 +331,24 @@ def main() -> None:
             st["gamma_abs_mean"] = round(float(m.gamma.abs().mean().item()), 5)
             st["gamma_max"] = round(float(m.gamma.max().item()), 5)
             st["gamma_min"] = round(float(m.gamma.min().item()), 5)
+        if hasattr(m, "route_keys") and m.route_keys is not None:
+            cn = torch.nn.functional.normalize(m.route_keys.detach().float(), dim=-1)
+            gram = torch.matmul(cn, cn.transpose(-1, -2))
+            e_n = gram.shape[-1]
+            off_mask = ~torch.eye(e_n, device=gram.device, dtype=torch.bool)
+            off_vals = gram[..., off_mask]
+            pos_dot = cn.sum(dim=-1) / (cn.shape[-1] ** 0.5)
+            st["centroid_cos_off_mean"] = round(float(off_vals.mean().item()), 4)
+            st["centroid_cos_off_max"] = round(float(off_vals.max().item()), 4)
+            st["centroid_pos_dot_std"] = round(float(pos_dot.std().item()), 4)
+        if getattr(m, "parallel_gdn_stream", False):
+            ep_b = m.ep_gate_proj.bias.detach().float()
+            st["ep_gate_bias_eff_mean"] = round(float((2.0 * torch.sigmoid(ep_b)).mean().item()), 4)
+            st["ep_gate_w_norm"] = round(float(m.ep_gate_proj.weight.detach().float().norm().item()), 4)
+            dt_d = torch.nn.functional.softplus(m.dt_bias.detach().float()).mean().item()
+            dt_e = torch.nn.functional.softplus(m.episodic_dt_bias.detach().float()).mean().item()
+            st["dense_dt_mean"] = round(dt_d, 5)
+            st["episodic_dt_mean"] = round(dt_e, 5)
         layer_param_stats.append(st)
 
     gamma0_global_full = None
@@ -337,6 +359,28 @@ def main() -> None:
     d_to_b_per_layer: list[dict[str, Any]] = []
     content_shuffle: dict[str, Any] = {}
     unwritten_mask_ablation: dict[str, Any] = {}
+    ep_gate_zero_ablation: dict[str, Any] = {}
+    dual_layers = [m for m in layers if getattr(m, "parallel_gdn_stream", False)]
+    if dual_layers:
+        for m in dual_layers:
+            m._override_ep_gate_zero = True
+        ev_ep0 = eval_val_ce(model, val_tokens, num_seqs=full_n, seq_len=seq_len, batch_size=args.batch_size, device=device)
+        for m in dual_layers:
+            m._override_ep_gate_zero = False
+        ep_gate_zero_ablation["global_ep_gate_zero_full"] = {
+            "val_ce": ev_ep0["val_ce"],
+            "delta_val_ce": round(ev_ep0["val_ce"] - base_full["val_ce"], 5),
+            "paired_ci": paired_delta_ci(base_full["per_seq_ce"], ev_ep0["per_seq_ce"]),
+            "aligned_position_buckets": ev_ep0["aligned_position_buckets"],
+        }
+        if not args.skip_per_layer:
+            per_ep = []
+            for m in dual_layers:
+                m._override_ep_gate_zero = True
+                ev_l = eval_val_ce(model, val_tokens, num_seqs=abl_n, seq_len=seq_len, batch_size=args.batch_size, device=device)
+                m._override_ep_gate_zero = False
+                per_ep.append({"layer_idx": m.layer_idx, "delta_val_ce": round(ev_l["val_ce"] - base_abl["val_ce"], 5)})
+            ep_gate_zero_ablation["per_layer"] = per_ep
     if layers:
         # 0. Zero-retrain causal history-aware unwritten-expert masking (eliminates sentinel reads)
         for m in layers:
@@ -510,6 +554,7 @@ def main() -> None:
         "d_to_b_per_layer": d_to_b_per_layer,
         "content_shuffle": content_shuffle,
         "unwritten_mask_ablation": unwritten_mask_ablation,
+        "ep_gate_zero_ablation": ep_gate_zero_ablation,
         "static_rerank_recall": recall,
         "layer_param_stats": layer_param_stats,
         "route_diagnostics": diag,

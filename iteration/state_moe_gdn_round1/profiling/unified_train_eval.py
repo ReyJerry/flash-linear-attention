@@ -36,6 +36,7 @@ from torch.optim import AdamW
 from fla.layers.state_moe_unified import (
     build_unified_model,
     collect_route_diagnostics,
+    compute_centroid_sep_loss,
     step_router_bias,
 )
 
@@ -168,19 +169,25 @@ def lr_for_step(step: int, *, base_lr: float, warmup_steps: int, horizon_steps: 
     return base_lr * (min_lr_ratio + (1.0 - min_lr_ratio) * cosine)
 
 
-def build_optimizer(model: torch.nn.Module, *, lr: float, weight_decay: float) -> AdamW:
-    decay_params, no_decay_params = [], []
+def build_optimizer(
+    model: torch.nn.Module, *, lr: float, weight_decay: float, gamma_lr_mult: float = 1.0
+) -> AdamW:
+    decay_params, no_decay_params, gamma_params = [], [], []
     for name, p in model.named_parameters():
         if not p.requires_grad:
             continue
-        if p.ndim < 2 or getattr(p, "_no_weight_decay", False) or "norm" in name or name.endswith(".bias"):
+        if gamma_lr_mult != 1.0 and name.endswith(".gamma"):
+            gamma_params.append(p)
+        elif p.ndim < 2 or getattr(p, "_no_weight_decay", False) or "norm" in name or name.endswith(".bias"):
             no_decay_params.append(p)
         else:
             decay_params.append(p)
-    groups = [
+    groups: list[dict[str, Any]] = [
         {"params": decay_params, "weight_decay": weight_decay},
         {"params": no_decay_params, "weight_decay": 0.0},
     ]
+    if gamma_params:
+        groups.append({"params": gamma_params, "weight_decay": 0.0, "lr_mult": float(gamma_lr_mult)})
     return AdamW(groups, lr=lr, betas=(0.9, 0.95), eps=1e-8, fused=True)
 
 
@@ -320,6 +327,13 @@ def main() -> None:
     parser.add_argument("--mask-unwritten-reads", action="store_true")
     parser.add_argument("--routed-dt-scale", type=float, default=1.0)
     parser.add_argument("--shared-dt-scale", type=float, default=1.0)
+    parser.add_argument("--route-keys-init", choices=("normal", "simplex"), default="normal")
+    parser.add_argument("--centroid-sep-weight", type=float, default=0.0)
+    parser.add_argument("--centroid-sep-margin", type=float, default=0.0)
+    parser.add_argument("--gamma-lr-mult", type=float, default=1.0)
+    parser.add_argument("--parallel-gdn-stream", action="store_true")
+    parser.add_argument("--episodic-dt-scale", type=float, default=1.0)
+    parser.add_argument("--ep-gate-init", type=float, default=0.5)
     parser.add_argument("--deterministic-tape", action="store_true")
     parser.add_argument("--layer-schedule", type=str, default="all")
     parser.add_argument("--hidden-size", type=int, default=1024)
@@ -401,6 +415,10 @@ def main() -> None:
         mask_unwritten_reads=args.mask_unwritten_reads,
         routed_dt_scale=args.routed_dt_scale,
         shared_dt_scale=args.shared_dt_scale,
+        route_keys_init=args.route_keys_init,
+        parallel_gdn_stream=args.parallel_gdn_stream,
+        episodic_dt_scale=args.episodic_dt_scale,
+        ep_gate_init=args.ep_gate_init,
         deterministic_tape=args.deterministic_tape,
         layer_schedule=args.layer_schedule,
         hidden_size=args.hidden_size,
@@ -415,7 +433,9 @@ def main() -> None:
         model = DistributedDataParallel(
             model, device_ids=[local_rank], output_device=local_rank, find_unused_parameters=False
         )
-    optimizer = build_optimizer(model, lr=args.lr, weight_decay=args.weight_decay)
+    optimizer = build_optimizer(
+        model, lr=args.lr, weight_decay=args.weight_decay, gamma_lr_mult=args.gamma_lr_mult
+    )
 
     max_train_seqs = len(train_tokens) // args.seq_len
     diag_batches = [
@@ -486,6 +506,13 @@ def main() -> None:
         "mask_unwritten_reads": args.mask_unwritten_reads,
         "routed_dt_scale": args.routed_dt_scale,
         "shared_dt_scale": args.shared_dt_scale,
+        "route_keys_init": args.route_keys_init,
+        "centroid_sep_weight": args.centroid_sep_weight,
+        "centroid_sep_margin": args.centroid_sep_margin,
+        "gamma_lr_mult": args.gamma_lr_mult,
+        "parallel_gdn_stream": args.parallel_gdn_stream,
+        "episodic_dt_scale": args.episodic_dt_scale,
+        "ep_gate_init": args.ep_gate_init,
         "deterministic_tape": args.deterministic_tape,
         "layer_schedule": args.layer_schedule,
         "hidden_size": args.hidden_size,
@@ -590,7 +617,7 @@ def main() -> None:
         )
         last_lr = cur_lr
         for pg in optimizer.param_groups:
-            pg["lr"] = cur_lr
+            pg["lr"] = cur_lr * float(pg.get("lr_mult", 1.0))
 
         t0 = time.perf_counter()
         optimizer.zero_grad(set_to_none=True)
@@ -603,9 +630,15 @@ def main() -> None:
             with sync_ctx:
                 with torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16):
                     out = model(input_ids=inp, labels=inp, use_cache=False)
-                loss = out.loss / float(args.grad_accum)
-                loss.backward()
-                loss_accum += loss.detach().float()
+                ce_micro = out.loss / float(args.grad_accum)
+                loss_bwd = ce_micro
+                if args.centroid_sep_weight > 0.0 and micro + 1 == args.grad_accum:
+                    sep_loss = compute_centroid_sep_loss(
+                        model, margin=args.centroid_sep_margin
+                    )
+                    loss_bwd = loss_bwd + float(args.centroid_sep_weight) * sep_loss
+                loss_bwd.backward()
+                loss_accum += ce_micro.detach().float()
         if args.grad_clip > 0:
             torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)
         optimizer.step()

@@ -1046,3 +1046,137 @@ def test_fused_per_head_index_proj_parity_cuda(index_dim: int, dtype: torch.dtyp
     assert (m_tr.float() - m_ref).abs().max().item() / max(m_ref.abs().max().item(), 1.0) < rtol
     assert (dq_tr.float() - dq_ref).abs().max().item() / max(dq_ref.abs().max().item(), 1.0) < rtol
     assert (dp_tr.float() - dp_ref).abs().max().item() / max(dp_ref.abs().max().item(), 1.0) < (5e-3 if dtype == torch.bfloat16 else 1e-5)
+
+
+@pytest.mark.parametrize("num_experts", [16, 32])
+@pytest.mark.parametrize("per_head", [False, True])
+def test_simplex_centroid_init_exact_geometry_and_positive_orthant_orthogonality_cpu(
+    num_experts: int, per_head: bool
+):
+    """Verify simplex route_keys init gives exact -1/(E-1) pairwise cosine and zero SiLU positive-diagonal dot."""
+    from fla.layers.state_moe_unified import UnifiedStateMoELayer
+
+    torch.manual_seed(707 + num_experts + int(per_head))
+    layer = UnifiedStateMoELayer(
+        arch_mode="d",
+        hidden_size=256,
+        head_dim=64,
+        num_heads=4,
+        num_experts=num_experts,
+        index_dim=8,
+        per_head_address=per_head,
+        per_head_index_proj=per_head,
+        route_keys_init="simplex",
+    )
+    cn = F.normalize(layer.route_keys.detach().float(), dim=-1)
+    norms = layer.route_keys.detach().float().norm(dim=-1)
+    assert (norms - 1.0).abs().max().item() < 1e-5
+    pos_dot = cn.sum(dim=-1) / (64.0 ** 0.5)
+    assert pos_dot.abs().max().item() < 1e-5
+    gram = torch.matmul(cn, cn.transpose(-1, -2))
+    off_mask = ~torch.eye(num_experts, dtype=torch.bool)
+    off_vals = gram[..., off_mask]
+    expected = -1.0 / float(num_experts - 1)
+    assert (off_vals - expected).abs().max().item() < 1e-5
+    # Verify index_proj orthonormal columns
+    ip = layer.index_proj.detach().float()
+    ip_gram = torch.matmul(ip.transpose(-1, -2), ip)
+    assert (ip_gram - torch.eye(8)).abs().max().item() < 1e-5
+
+
+def test_centroid_sep_loss_zero_on_simplex_and_repulsive_on_collapse_cpu():
+    """Verify one-sided Gram hinge is zero on simplex centroids and strictly repels collapsed pairs."""
+    from fla.layers.state_moe_unified import UnifiedStateMoELayer, compute_centroid_sep_loss
+
+    torch.manual_seed(808)
+    layer = UnifiedStateMoELayer(
+        arch_mode="d", hidden_size=256, head_dim=64, num_heads=4, num_experts=16, route_keys_init="simplex"
+    )
+    assert compute_centroid_sep_loss(layer, margin=0.0).item() == 0.0
+    # Force two centroids into strong positive correlation (cos ~ 0.78)
+    with torch.no_grad():
+        layer.route_keys[1].copy_(layer.route_keys[0] + 0.8 * layer.route_keys[2])
+    c_before = F.normalize(layer.route_keys.detach(), dim=-1)
+    cos_before = float((c_before[0] * c_before[1]).sum().item())
+    for _ in range(15):
+        layer.zero_grad(set_to_none=True)
+        loss = compute_centroid_sep_loss(layer, margin=0.0)
+        assert loss.item() > 0.0
+        loss.backward()
+        assert layer.route_keys.grad is not None
+        with torch.no_grad():
+            layer.route_keys -= 10.0 * layer.route_keys.grad
+    c_after = F.normalize(layer.route_keys.detach(), dim=-1)
+    cos_after = float((c_after[0] * c_after[1]).sum().item())
+    assert cos_after < cos_before - 0.1
+
+
+@pytest.mark.skipif(not HAS_CUDA, reason="CUDA H20 test")
+@pytest.mark.parametrize("episodic_dt_scale", [1.0, 0.35])
+def test_dual_stream_sse_d_fwd_bwd_and_cache_parity_cuda(episodic_dt_scale: float):
+    """Verify Dual-Stream SSE-D BF16 fwd/bwd gradients, ep_gate=0 GDN equivalence, and prefill/decode cache parity."""
+    from fla.layers.state_moe_unified import G64OptimizedLayer, UnifiedStateMoELayer
+    from fla.models.cache_utils import Cache
+
+    device = torch.device("cuda")
+    torch.manual_seed(909 + int(episodic_dt_scale * 100))
+    B, T, D = 2, 192, 256
+    layer = UnifiedStateMoELayer(
+        arch_mode="d",
+        hidden_size=D,
+        head_dim=64,
+        num_heads=4,
+        num_experts=16,
+        read_topk=2,
+        index_dim=4,
+        write_gate_mode="softmax_calibrated",
+        router_bias_mode="deadzone",
+        rms_norm_dynamic=True,
+        init_gamma=1.0,
+        mask_unwritten_reads=True,
+        fuse_abg_proj=True,
+        route_keys_init="simplex",
+        parallel_gdn_stream=True,
+        episodic_dt_scale=episodic_dt_scale,
+        ep_gate_init=0.5,
+        layer_idx=0,
+    ).to(device)
+    x = torch.randn(B, T, D, device=device, dtype=torch.bfloat16, requires_grad=True)
+    with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+        y, _, _ = layer(x)
+    y.float().square().mean().backward()
+    assert torch.isfinite(y).all()
+    assert x.grad is not None and torch.isfinite(x.grad).all()
+    for name, p in layer.named_parameters():
+        assert p.grad is not None, f"Missing grad for {name}"
+        assert torch.isfinite(p.grad).all(), f"Non-finite grad for {name}"
+    assert layer.episodic_dt_bias.grad.abs().max().item() > 0.0
+    assert layer.ep_gate_proj.weight.grad.abs().max().item() > 0.0
+
+    # Verify _override_ep_gate_zero matches G64OptimizedLayer
+    layer.eval()
+    gdn = G64OptimizedLayer(
+        hidden_size=D, head_dim=64, num_heads=4, num_v_heads=4, expand_v=2.0,
+        use_gate=True, use_short_conv=True, conv_size=4, fuse_abg_proj=True, norm_eps=1e-6, layer_idx=0,
+    ).to(device).eval()
+    gdn.load_state_dict(layer.state_dict(), strict=False)
+    with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16):
+        layer._override_ep_gate_zero = True
+        y_zero, _, _ = layer(x.detach())
+        layer._override_ep_gate_zero = False
+        y_gdn, _, _ = gdn(x.detach())
+    assert (y_zero.float() - y_gdn.float()).abs().max().item() < 5e-2
+
+    # Verify full prefill vs split prefill + O(1) single-step decode parity
+    x_dec = torch.randn(1, 140, D, device=device, dtype=torch.bfloat16)
+    with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16):
+        y_full, _, _ = layer(x_dec, use_cache=False)
+        cache = Cache()
+        y_pre, _, cache = layer(x_dec[:, :128], past_key_values=cache, use_cache=True)
+        dec_outs = [y_pre]
+        for t in range(128, 140):
+            yt, _, cache = layer(x_dec[:, t : t + 1], past_key_values=cache, use_cache=True)
+            dec_outs.append(yt)
+        y_split = torch.cat(dec_outs, dim=1)
+    diff = (y_full.float() - y_split.float()).abs().max().item()
+    assert diff < 8e-2, f"Dual-Stream SSE-D prefill/decode max diff {diff}"

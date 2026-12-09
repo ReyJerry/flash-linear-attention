@@ -44,6 +44,8 @@ from fla.ops.state_moe.write_only_bwd import (
     chunk_bwd_dhu_write_only,
     chunk_bwd_wy_write_only_unpack,
 )
+
+_SPLIT_P1_HOIST_HU: bool = True
 from fla.ops.utils import chunk_local_cumsum
 from fla.ops.utils.constant import RCP_LN2
 
@@ -1121,6 +1123,7 @@ if triton is not None:
         BK: tl.constexpr,
         BV_INNER: tl.constexpr,
         NV_INNER: tl.constexpr,
+        HOIST_HU: tl.constexpr = False,
     ):
         """Split zero-spill VJP Pass 1: exact (dq_edge, dw_edge, devent_k, devent_g) across all V with zero V-tile atomics."""
         task_id = tl.program_id(0).to(tl.int64)
@@ -1160,6 +1163,39 @@ if triton is not None:
 
         row_lane = tl.arange(0, QB)
         v_lane = tl.arange(0, BV_INNER)
+        if HOIST_HU and NV_INNER == 2:
+            v0_off = v_lane
+            v1_off = BV_INNER + v_lane
+            m_v0 = v0_off < V
+            m_v1 = v1_off < V
+            h0_t = tl.trans(
+                tl.load(
+                    chunk_state_ptr + owner * stride_cs_n + head * stride_cs_h + k_off[:, None] * stride_cs_k + v0_off[None, :],
+                    mask=valid_k[:, None] & m_v0[None, :],
+                    other=0.0,
+                ).to(q_dtype)
+            )
+            u0_t = tl.trans(
+                tl.load(
+                    event_u_ptr + (chunk_start + c_off[:, None]) * stride_eu_n + head * stride_eu_h + v0_off[None, :],
+                    mask=valid_c[:, None] & m_v0[None, :],
+                    other=0.0,
+                ).to(q_dtype)
+            )
+            h1_t = tl.trans(
+                tl.load(
+                    chunk_state_ptr + owner * stride_cs_n + head * stride_cs_h + k_off[:, None] * stride_cs_k + v1_off[None, :],
+                    mask=valid_k[:, None] & m_v1[None, :],
+                    other=0.0,
+                ).to(q_dtype)
+            )
+            u1_t = tl.trans(
+                tl.load(
+                    event_u_ptr + (chunk_start + c_off[:, None]) * stride_eu_n + head * stride_eu_h + v1_off[None, :],
+                    mask=valid_c[:, None] & m_v1[None, :],
+                    other=0.0,
+                ).to(q_dtype)
+            )
         for row_base in range(edge_start, edge_end, QB):
             m = row_base + row_lane
             valid_row = m < edge_end
@@ -1183,26 +1219,42 @@ if triton is not None:
 
             tilde_dq_base = tl.zeros((QB, BK), dtype=tl.float32)
             tilde_dp = tl.zeros((QB, CHUNK), dtype=tl.float32)
-            for vt in tl.static_range(NV_INNER):
-                v_off = vt * BV_INNER + v_lane
-                valid_v = v_off < V
-                dy_v = tl.load(
-                    grad_output_ptr + q_id[:, None] * stride_do_n + head * stride_do_h + v_off[None, :],
-                    mask=valid_row[:, None] & valid_v[None, :],
+            if HOIST_HU and NV_INNER == 2:
+                dy0 = tl.load(
+                    grad_output_ptr + q_id[:, None] * stride_do_n + head * stride_do_h + v0_off[None, :],
+                    mask=valid_row[:, None] & m_v0[None, :],
                     other=0.0,
                 ).to(q_dtype)
-                h_v = tl.load(
-                    chunk_state_ptr + owner * stride_cs_n + head * stride_cs_h + k_off[:, None] * stride_cs_k + v_off[None, :],
-                    mask=valid_k[:, None] & valid_v[None, :],
+                tilde_dq_base = tl.dot(dy0, h0_t, acc=tilde_dq_base)
+                tilde_dp = tl.dot(dy0, u0_t, acc=tilde_dp)
+                dy1 = tl.load(
+                    grad_output_ptr + q_id[:, None] * stride_do_n + head * stride_do_h + v1_off[None, :],
+                    mask=valid_row[:, None] & m_v1[None, :],
                     other=0.0,
                 ).to(q_dtype)
-                u_v = tl.load(
-                    event_u_ptr + (chunk_start + c_off[:, None]) * stride_eu_n + head * stride_eu_h + v_off[None, :],
-                    mask=valid_c[:, None] & valid_v[None, :],
-                    other=0.0,
-                ).to(q_dtype)
-                tilde_dq_base = tl.dot(dy_v, tl.trans(h_v), acc=tilde_dq_base)
-                tilde_dp = tl.dot(dy_v, tl.trans(u_v), acc=tilde_dp)
+                tilde_dq_base = tl.dot(dy1, h1_t, acc=tilde_dq_base)
+                tilde_dp = tl.dot(dy1, u1_t, acc=tilde_dp)
+            else:
+                for vt in tl.static_range(NV_INNER):
+                    v_off = vt * BV_INNER + v_lane
+                    valid_v = v_off < V
+                    dy_v = tl.load(
+                        grad_output_ptr + q_id[:, None] * stride_do_n + head * stride_do_h + v_off[None, :],
+                        mask=valid_row[:, None] & valid_v[None, :],
+                        other=0.0,
+                    ).to(q_dtype)
+                    h_v = tl.load(
+                        chunk_state_ptr + owner * stride_cs_n + head * stride_cs_h + k_off[:, None] * stride_cs_k + v_off[None, :],
+                        mask=valid_k[:, None] & valid_v[None, :],
+                        other=0.0,
+                    ).to(q_dtype)
+                    u_v = tl.load(
+                        event_u_ptr + (chunk_start + c_off[:, None]) * stride_eu_n + head * stride_eu_h + v_off[None, :],
+                        mask=valid_c[:, None] & valid_v[None, :],
+                        other=0.0,
+                    ).to(q_dtype)
+                    tilde_dq_base = tl.dot(dy_v, tl.trans(h_v), acc=tilde_dq_base)
+                    tilde_dp = tl.dot(dy_v, tl.trans(u_v), acc=tilde_dp)
 
             tilde_dq_base = tilde_dq_base * decay_end[:, None]
             base_dot = tl.sum(q.to(tl.float32) * tilde_dq_base, axis=1)
@@ -2928,6 +2980,7 @@ def compact_owner_readout_vjp_tc(
                     BK=bk,
                     BV_INNER=bv_inner,
                     NV_INNER=nv_inner,
+                    HOIST_HU=bool(_SPLIT_P1_HOIST_HU and nv_inner == 2),
                     num_warps=int(split_p1_warps),
                     num_stages=2,
                 )

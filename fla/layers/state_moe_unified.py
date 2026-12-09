@@ -63,6 +63,38 @@ from fla.ops.state_moe.sparse_readout_tc import (
 )
 
 
+@torch.no_grad()
+def _init_simplex_centroids(param: torch.Tensor) -> None:
+    """Initialize [E, K] or [H, E, K] centroids as an exact simplex orthogonal to the SiLU positive diagonal."""
+    orig_dtype = param.dtype
+    device = param.device
+    if param.ndim == 3:
+        for h in range(param.shape[0]):
+            _init_simplex_centroids(param[h])
+        return
+    e_cnt, k_dim = int(param.shape[0]), int(param.shape[1])
+    if e_cnt <= k_dim - 1:
+        v_pos = torch.full((k_dim, 1), 1.0 / math.sqrt(k_dim), dtype=torch.float64, device=device)
+        rand_cols = torch.randn((k_dim, k_dim - 1), dtype=torch.float64, device=device)
+        q_mat, _ = torch.linalg.qr(torch.cat((v_pos, rand_cols), dim=1))
+        u_mat = q_mat[:, 1 : e_cnt + 1].T
+        u_mat = u_mat - u_mat.mean(dim=0, keepdim=True)
+        u_mat = F.normalize(u_mat, dim=-1)
+    elif e_cnt == k_dim:
+        q_mat, _ = torch.linalg.qr(torch.randn((k_dim, k_dim), dtype=torch.float64, device=device))
+        u_mat = q_mat.T
+    else:
+        blocks = []
+        rem = e_cnt
+        while rem > 0:
+            q_mat, _ = torch.linalg.qr(torch.randn((k_dim, k_dim), dtype=torch.float64, device=device))
+            take = min(rem, k_dim)
+            blocks.append(q_mat[:, :take].T)
+            rem -= take
+        u_mat = F.normalize(torch.cat(blocks, dim=0), dim=-1)
+    param.copy_(u_mat.to(dtype=orig_dtype))
+
+
 def _compute_write_gate(
     raw_logits: torch.Tensor,
     write_idx: torch.Tensor,
@@ -382,6 +414,10 @@ class UnifiedStateMoELayer(nn.Module):
         mask_unwritten_reads: bool = False,
         routed_dt_scale: float = 1.0,
         shared_dt_scale: float = 1.0,
+        route_keys_init: str = "normal",
+        parallel_gdn_stream: bool = False,
+        episodic_dt_scale: float = 1.0,
+        ep_gate_init: float = 0.5,
         deterministic_tape: bool = False,
         layer_idx: int = 0,
     ) -> None:
@@ -392,6 +428,12 @@ class UnifiedStateMoELayer(nn.Module):
             raise ValueError(f"num_shared_heads must be in [0, {num_heads}), got {num_shared_heads}")
         if router_bias_mode not in ("ema_legacy", "integral", "sign_integral", "deadzone"):
             raise ValueError(f"Unsupported router_bias_mode: {router_bias_mode}")
+        if route_keys_init not in ("normal", "simplex"):
+            raise ValueError(f"Unsupported route_keys_init: {route_keys_init}")
+        if parallel_gdn_stream and (num_shared_heads != 0 or arch_mode in ("m1", "m2")):
+            raise ValueError("parallel_gdn_stream requires num_shared_heads=0 and arch_mode in ('s', 'b', 'd')")
+        if not (0.0 < float(ep_gate_init) < 2.0):
+            raise ValueError(f"ep_gate_init must be in (0, 2), got {ep_gate_init}")
 
         self.arch_mode = arch_mode
         self.hidden_size = hidden_size
@@ -434,6 +476,10 @@ class UnifiedStateMoELayer(nn.Module):
         self.mask_unwritten_reads = bool(mask_unwritten_reads)
         self.routed_dt_scale = float(routed_dt_scale)
         self.shared_dt_scale = float(shared_dt_scale)
+        self.route_keys_init = str(route_keys_init)
+        self.parallel_gdn_stream = bool(parallel_gdn_stream)
+        self.episodic_dt_scale = float(episodic_dt_scale)
+        self.ep_gate_init = float(ep_gate_init)
         self.deterministic_tape = bool(deterministic_tape)
         self.layer_idx = int(layer_idx)
         self._capture_diagnostics = False
@@ -442,6 +488,7 @@ class UnifiedStateMoELayer(nn.Module):
         self._override_arch_mode: str | None = None
         self._override_refresh_interval: int | None = None
         self._override_mask_unwritten_reads: bool | None = None
+        self._override_ep_gate_zero: bool = False
         self._dynamic_intervention: str | None = None
         self._intervention_seed: int = 1337
 
@@ -462,6 +509,21 @@ class UnifiedStateMoELayer(nn.Module):
         self.dt_bias = nn.Parameter(inv_dt)
         self.dt_bias._no_weight_decay = True
 
+        if self.parallel_gdn_stream:
+            self.episodic_A_log = nn.Parameter(self.A_log.detach().clone())
+            self.episodic_A_log._no_weight_decay = True
+            ep_dt = (F.softplus(self.dt_bias.detach().float()) * self.episodic_dt_scale).clamp(min=1e-5)
+            ep_inv_dt = ep_dt + torch.log(-torch.expm1(-ep_dt))
+            self.episodic_dt_bias = nn.Parameter(ep_inv_dt)
+            self.episodic_dt_bias._no_weight_decay = True
+            self.ep_gate_proj = nn.Linear(hidden_size, num_heads, bias=True)
+            nn.init.zeros_(self.ep_gate_proj.weight)
+            p_init = self.ep_gate_init / 2.0
+            nn.init.constant_(self.ep_gate_proj.bias, math.log(p_init / (1.0 - p_init)))
+        else:
+            self.register_parameter("episodic_A_log", None)
+            self.register_parameter("episodic_dt_bias", None)
+
         if use_short_conv:
             self.q_conv1d = ShortConvolution(self.key_dim, conv_size, bias=False, activation="silu")
             self.k_conv1d = ShortConvolution(self.key_dim, conv_size, bias=False, activation="silu")
@@ -480,14 +542,27 @@ class UnifiedStateMoELayer(nn.Module):
         else:
             rk_shape = (self.num_routed_heads, num_experts, head_dim) if self.per_head_address else (num_experts, head_dim)
             self.route_keys = nn.Parameter(torch.empty(*rk_shape))
-            nn.init.normal_(self.route_keys, mean=0.0, std=head_dim**-0.5)
+            if self.route_keys_init == "simplex":
+                _init_simplex_centroids(self.route_keys)
+            else:
+                nn.init.normal_(self.route_keys, mean=0.0, std=head_dim**-0.5)
             if arch_mode == "s" and not shared_address:
                 self.read_route_keys = nn.Parameter(torch.empty(*rk_shape))
-                nn.init.normal_(self.read_route_keys, mean=0.0, std=head_dim**-0.5)
+                if self.route_keys_init == "simplex":
+                    _init_simplex_centroids(self.read_route_keys)
+                else:
+                    nn.init.normal_(self.read_route_keys, mean=0.0, std=head_dim**-0.5)
             if arch_mode in ("b", "d"):
                 ip_shape = (self.num_routed_heads, head_dim, index_dim) if self.per_head_index_proj else (head_dim, index_dim)
                 self.index_proj = nn.Parameter(torch.empty(*ip_shape))
-                nn.init.normal_(self.index_proj, mean=0.0, std=head_dim**-0.5)
+                if self.route_keys_init == "simplex":
+                    if self.index_proj.ndim == 3:
+                        for h in range(self.index_proj.shape[0]):
+                            nn.init.orthogonal_(self.index_proj[h])
+                    else:
+                        nn.init.orthogonal_(self.index_proj)
+                else:
+                    nn.init.normal_(self.index_proj, mean=0.0, std=head_dim**-0.5)
                 gamma_0 = float(init_gamma) if init_gamma is not None else (0.5 if rms_norm_dynamic else 0.25)
                 if arch_mode == "b" and not self.b_scalar_gamma:
                     self.gamma_proj = nn.Linear(hidden_size, self.num_routed_heads, bias=True)
@@ -507,6 +582,9 @@ class UnifiedStateMoELayer(nn.Module):
         self.router_bias_pending_counts.data = self.router_bias_pending_counts.data.float()
         self.A_log.data = self.A_log.data.float()
         self.dt_bias.data = self.dt_bias.data.float()
+        if self.parallel_gdn_stream:
+            self.episodic_A_log.data = self.episodic_A_log.data.float()
+            self.episodic_dt_bias.data = self.episodic_dt_bias.data.float()
         return self
 
     def copy_backbone_from_gdn(self, gdn_layer: nn.Module) -> None:
@@ -528,6 +606,12 @@ class UnifiedStateMoELayer(nn.Module):
                 dt_new = (dt_cur * scales).clamp(min=1e-5)
                 inv_dt = dt_new + torch.log(-torch.expm1(-dt_new))
                 self.dt_bias.copy_(inv_dt)
+            if self.parallel_gdn_stream:
+                self.episodic_A_log.copy_(gdn_layer.A_log.float())
+                ep_dt_cur = F.softplus(gdn_layer.dt_bias.float())
+                ep_dt_new = (ep_dt_cur * self.episodic_dt_scale).clamp(min=1e-5)
+                ep_inv_dt = ep_dt_new + torch.log(-torch.expm1(-ep_dt_new))
+                self.episodic_dt_bias.copy_(ep_inv_dt)
 
     def _record_write_counts(self, write_idx: torch.Tensor) -> None:
         if self.router_bias_enabled and self.training:
@@ -639,6 +723,7 @@ class UnifiedStateMoELayer(nn.Module):
             q = q.reshape(batch, length, self.num_heads, self.head_dim)
             k = k.reshape(batch, length, self.num_heads, self.head_dim)
             v = v.reshape(batch, length, self.num_heads, self.head_v_dim)
+            o_dense = None
             if self.num_shared_heads > 0:
                 hs = self.num_shared_heads
                 q_s, k_s, v_s, a_s, b_s = q[:, :, :hs], k[:, :, :hs], v[:, :, :hs], a_raw[:, :, :hs], b_raw[:, :, :hs]
@@ -663,6 +748,27 @@ class UnifiedStateMoELayer(nn.Module):
                     )
                     sh_outs.append(o_st)
                 o_shared = torch.cat(sh_outs, dim=1).to(v.dtype)
+            elif self.parallel_gdn_stream:
+                g_d = -self.A_log.float().exp() * F.softplus(a_raw.float() + self.dt_bias.float())
+                beta_d = torch.sigmoid(b_raw.float())
+                q_dn = F.normalize(q.float(), p=2, dim=-1, eps=1e-6)
+                k_dn = F.normalize(k.float(), p=2, dim=-1, eps=1e-6)
+                sh_state = None if prev_rec is None else prev_rec.shared_state
+                d_outs = []
+                for t_i in range(length):
+                    o_dt, sh_state = gdn_single_step(
+                        q_dn[:, t_i : t_i + 1],
+                        k_dn[:, t_i : t_i + 1],
+                        v[:, t_i : t_i + 1],
+                        g_d[:, t_i : t_i + 1],
+                        beta_d[:, t_i : t_i + 1],
+                        sh_state,
+                        scale=scale,
+                    )
+                    d_outs.append(o_dt)
+                o_dense = torch.cat(d_outs, dim=1).to(v.dtype)
+                o_shared = None
+                q_r, k_r, v_r, a_r, b_r, A_r, dt_r = q, k, v, a_raw, b_raw, self.episodic_A_log, self.episodic_dt_bias
             else:
                 o_shared = None
                 sh_state = None
@@ -801,7 +907,16 @@ class UnifiedStateMoELayer(nn.Module):
                 conv_state=(conv_state_q, conv_state_k, conv_state_v) if self.use_short_conv else None,
                 offset=length,
             )
-            output = torch.cat((o_shared, o_routed), dim=2) if o_shared is not None else o_routed
+            if o_dense is not None:
+                if self._override_ep_gate_zero:
+                    output = o_dense
+                else:
+                    ep_gate = (2.0 * torch.sigmoid(self.ep_gate_proj(hidden_states).float())).unsqueeze(-1)
+                    output = o_dense + ep_gate.to(o_dense.dtype) * o_routed
+            elif o_shared is not None:
+                output = torch.cat((o_shared, o_routed), dim=2)
+            else:
+                output = o_routed
             if self.use_gate:
                 g_out = (self.g_proj(hidden_states) if g_raw_cached is None else g_raw_cached).reshape(
                     batch, length, self.num_heads, self.head_v_dim
@@ -820,6 +935,7 @@ class UnifiedStateMoELayer(nn.Module):
                 None if prev_rec.shared_state is None else prev_rec.shared_state.to(hidden_states.dtype)
             )
 
+        o_dense: torch.Tensor | None = None
         # Optional Hybrid Shared+Routed head split (default num_shared_heads=0 for strict M/S/B/D)
         if self.num_shared_heads > 0:
             hs = self.num_shared_heads
@@ -874,7 +990,10 @@ class UnifiedStateMoELayer(nn.Module):
             v = v.reshape(batch, length, self.num_heads, self.head_v_dim)
             o_shared = None
             shared_final_state = None
-            q_r, k_r, v_r, a_r, b_r, A_r, dt_r = q, k, v, a_raw, b_raw, self.A_log, self.dt_bias
+            if self.parallel_gdn_stream:
+                q_r, k_r, v_r, a_r, b_r, A_r, dt_r = q, k, v, a_raw, b_raw, self.episodic_A_log, self.episodic_dt_bias
+            else:
+                q_r, k_r, v_r, a_r, b_r, A_r, dt_r = q, k, v, a_raw, b_raw, self.A_log, self.dt_bias
 
         use_fused = hidden_states.is_cuda and self.write_gate_mode in (
             "softmax_top1",
@@ -1057,6 +1176,38 @@ class UnifiedStateMoELayer(nn.Module):
                     beta_eff_r = beta_pre_r * write_gate.unsqueeze(-1)
                 read_idx = None
                 read_weight = None
+
+            if self.parallel_gdn_stream:
+                if hidden_states.is_cuda:
+                    o_dense, shared_final_state = chunk_gated_delta_rule(
+                        q=q_n,
+                        k=k_n,
+                        v=v_r,
+                        g=a_raw,
+                        beta=b_raw,
+                        initial_state=init_shared_state,
+                        output_final_state=use_cache,
+                        use_qk_l2norm_in_kernel=False,
+                        use_gate_in_kernel=True,
+                        A_log=self.A_log,
+                        dt_bias=self.dt_bias,
+                        use_beta_sigmoid_in_kernel=True,
+                        state_v_first=not is_cached_mode,
+                        chunk_size=self.chunk_size,
+                    )
+                else:
+                    g_d = -self.A_log.float().exp() * F.softplus(a_raw.float() + self.dt_bias.float())
+                    beta_d = torch.sigmoid(b_raw.float())
+                    sh_st = init_shared_state
+                    d_outs = []
+                    for t_i in range(length):
+                        o_dt, sh_st = gdn_single_step(
+                            q_n[:, t_i : t_i + 1], k_n[:, t_i : t_i + 1], v_r[:, t_i : t_i + 1],
+                            g_d[:, t_i : t_i + 1], beta_d[:, t_i : t_i + 1], sh_st, scale=scale,
+                        )
+                        d_outs.append(o_dt)
+                    o_dense = torch.cat(d_outs, dim=1).to(v_r.dtype)
+                    shared_final_state = sh_st if use_cache else None
 
             if eff_arch_mode == "s":
                 if read_idx is None:
@@ -1256,7 +1407,13 @@ class UnifiedStateMoELayer(nn.Module):
         if self._capture_diagnostics and diag_meta is not None:
             self.last_diagnostics = diag_meta
 
-        if o_shared is not None:
+        if o_dense is not None:
+            if self._override_ep_gate_zero:
+                output = o_dense
+            else:
+                ep_gate = (2.0 * torch.sigmoid(self.ep_gate_proj(hidden_states).float())).unsqueeze(-1)
+                output = o_dense + ep_gate.to(o_dense.dtype) * o_routed
+        elif o_shared is not None:
             output = fused_concat_heads(o_shared, o_routed) if hidden_states.is_cuda else torch.cat((o_shared, o_routed), dim=2)
         else:
             output = o_routed
@@ -1392,6 +1549,10 @@ def build_unified_model(
     mask_unwritten_reads: bool = False,
     routed_dt_scale: float = 1.0,
     shared_dt_scale: float = 1.0,
+    route_keys_init: str = "normal",
+    parallel_gdn_stream: bool = False,
+    episodic_dt_scale: float = 1.0,
+    ep_gate_init: float = 0.5,
     deterministic_tape: bool = False,
     layer_schedule: str = "all",
     hidden_size: int = 1024,
@@ -1530,6 +1691,10 @@ def build_unified_model(
             mask_unwritten_reads=mask_unwritten_reads,
             routed_dt_scale=routed_dt_scale,
             shared_dt_scale=shared_dt_scale,
+            route_keys_init=route_keys_init,
+            parallel_gdn_stream=parallel_gdn_stream,
+            episodic_dt_scale=episodic_dt_scale,
+            ep_gate_init=ep_gate_init,
             deterministic_tape=deterministic_tape,
             layer_idx=idx,
         )
@@ -1614,6 +1779,30 @@ def step_router_bias(model: nn.Module, distributed: bool = False) -> None:
                 cand = (cand - cand.mean()).clamp(-layer.router_bias_max, layer.router_bias_max)
             b.copy_(torch.where(active[idx], cand, b))
     torch._foreach_zero_(pending_list)
+
+
+def compute_centroid_sep_loss(model: nn.Module, *, margin: float = 0.0) -> torch.Tensor:
+    """One-sided repulsive Gram hinge on route_keys centroids (zero penalty on orthogonal/simplex geometry)."""
+    raw_model = model.module if hasattr(model, "module") else model
+    losses: list[torch.Tensor] = []
+    for m in raw_model.modules():
+        if isinstance(m, UnifiedStateMoELayer) and hasattr(m, "route_keys"):
+            c = F.normalize(m.route_keys.float(), dim=-1)
+            gram = torch.matmul(c, c.transpose(-1, -2))
+            e_cnt = gram.shape[-1]
+            if e_cnt <= 1:
+                continue
+            eye = torch.eye(e_cnt, device=gram.device, dtype=torch.bool)
+            off_vals = F.relu(gram - float(margin)).masked_fill(eye, 0.0)
+            denom = float(e_cnt * (e_cnt - 1)) * (float(gram.shape[0]) if gram.ndim == 3 else 1.0)
+            losses.append(off_vals.square().sum() / denom)
+    if not losses:
+        try:
+            dev = next(raw_model.parameters()).device
+        except StopIteration:
+            dev = torch.device("cpu")
+        return torch.zeros((), device=dev, dtype=torch.float32)
+    return torch.stack(losses).mean()
 
 
 @torch.no_grad()
@@ -1717,7 +1906,7 @@ def collect_route_diagnostics(model: nn.Module, batch_input_ids: list[torch.Tens
         p_max_list.append(p_max)
         seq_med_list.append(seq_med)
         seq_p10_list.append(seq_p10)
-        per_layer.append({
+        layer_rec: dict[str, Any] = {
             "layer": layers[li].layer_idx,
             "write_e_eff_entropy": round(e_eff_ent, 3),
             "write_e_eff_simpson": round(e_eff_simp, 3),
@@ -1732,7 +1921,16 @@ def collect_route_diagnostics(model: nn.Module, batch_input_ids: list[torch.Tens
             "decay_exp_mean": round(sum(decay_samples[li]) / max(len(decay_samples[li]), 1), 4),
             "dyn_to_static_std": round(dyn_ratio_sum[li] / max(n_batches, 1), 4),
             "gamma0_topk_flip_rate": round(gamma0_flip_sum[li] / max(n_batches, 1), 4),
-        })
+        }
+        if hasattr(layers[li], "route_keys"):
+            cn = F.normalize(layers[li].route_keys.detach().float(), dim=-1)
+            gram = torch.matmul(cn, cn.transpose(-1, -2))
+            e_n = gram.shape[-1]
+            off_mask = ~torch.eye(e_n, device=gram.device, dtype=torch.bool)
+            off_vals = gram[..., off_mask]
+            layer_rec["centroid_cos_off_mean"] = round(float(off_vals.mean().item()), 4)
+            layer_rec["centroid_cos_off_max"] = round(float(off_vals.max().item()), 4)
+        per_layer.append(layer_rec)
 
     e_sorted = sorted(e_eff_entropies)
     return {
@@ -1762,5 +1960,6 @@ __all__ = [
     "UnifiedStateMoELayer",
     "build_unified_model",
     "step_router_bias",
+    "compute_centroid_sep_loss",
     "collect_route_diagnostics",
 ]

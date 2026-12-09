@@ -744,6 +744,7 @@ def _fused_dyn_score_top2_fwd_kernel(
     base_mean_ptr,
     dyn_raw_ptr,
     gamma_ptr,
+    written_mask_ptr,
     out_inv_rms_ptr,
     out_dyn_mean_ptr,
     out_scores_ptr,
@@ -759,6 +760,7 @@ def _fused_dyn_score_top2_fwd_kernel(
     RMS_NORM: tl.constexpr,
     GAMMA_IS_3D: tl.constexpr,
     COMPUTE_TOP2: tl.constexpr,
+    HAS_WRITTEN_MASK: tl.constexpr,
 ):
     """Fused (base_mean, dynamic_raw, gamma, optional RMSNorm) -> (dyn_mean, scores, read_idx, read_weight)."""
     t_start = tl.program_id(0).to(tl.int64) * BLOCK_T
@@ -790,6 +792,9 @@ def _fused_dyn_score_top2_fwd_kernel(
 
             dyn_mean = tl.sum(tl.where(he_mask, gm[:, None] * dyn_eff, 0.0), axis=0) / H
             scores = bm + dyn_mean
+            if HAS_WRITTEN_MASK:
+                wm = tl.load(written_mask_ptr + pid * E + e_off, mask=valid_e, other=0)
+                scores = tl.where(wm != 0, scores, -1.0e4)
             tl.store(out_dyn_mean_ptr + pid * E + e_off, dyn_mean, mask=valid_e)
             tl.store(out_scores_ptr + pid * E + e_off, scores, mask=valid_e)
 
@@ -816,6 +821,7 @@ def _fused_dyn_score_top2_bwd_kernel(
     dyn_raw_ptr,
     inv_rms_ptr,
     gamma_ptr,
+    written_mask_ptr,
     d_base_mean_ptr,
     d_dyn_raw_ptr,
     d_gamma_ptr,
@@ -832,6 +838,7 @@ def _fused_dyn_score_top2_bwd_kernel(
     HAS_DSCORES: tl.constexpr,
     HAS_DSTATIC: tl.constexpr,
     HAS_DDYN_MEAN: tl.constexpr,
+    HAS_WRITTEN_MASK: tl.constexpr,
 ):
     """Fused backward for _fused_dyn_score_top2_fwd_kernel -> (d_base_mean, d_dyn_raw, d_gamma)."""
     t_start = tl.program_id(0).to(tl.int64) * BLOCK_T
@@ -864,6 +871,9 @@ def _fused_dyn_score_top2_bwd_kernel(
 
             if HAS_DSCORES:
                 d_shared = d_shared + tl.load(d_scores_ext_ptr + pid * E + e_off, mask=valid_e, other=0.0).to(tl.float32)
+            if HAS_WRITTEN_MASK:
+                wm = tl.load(written_mask_ptr + pid * E + e_off, mask=valid_e, other=0)
+                d_shared = tl.where(wm != 0, d_shared, 0.0)
 
             d_bm = d_shared
             if HAS_DSTATIC:
@@ -1727,6 +1737,7 @@ def fused_dyn_score_top2_fwd(
     scale: float,
     rms_norm_dynamic: bool,
     compute_top2: bool = True,
+    written_mask: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
     """Fused (base_mean, dynamic_raw, gamma) -> (dyn_inv_rms, dyn_mean, scores, read_idx, read_weight)."""
     batch, length, heads, num_experts = dynamic_raw.shape
@@ -1742,10 +1753,17 @@ def fused_dyn_score_top2_fwd(
     bh = max(2, triton.next_power_of_2(heads))
     be = max(16, triton.next_power_of_2(num_experts))
     block_t = 32
+    has_wm = written_mask is not None
+    wm_arg = (
+        (written_mask.contiguous().view(torch.int8) if written_mask.dtype == torch.bool else written_mask.to(torch.int8).contiguous())
+        if has_wm
+        else dyn_mean
+    )
     _fused_dyn_score_top2_fwd_kernel[(triton.cdiv(total, block_t),)](
         base_mean.float().contiguous(),
         dynamic_raw.float().contiguous(),
         gamma_c,
+        wm_arg,
         inv_rms if rms_norm_dynamic else dyn_mean,
         dyn_mean,
         scores,
@@ -1757,6 +1775,7 @@ def fused_dyn_score_top2_fwd(
         RMS_NORM=rms_norm_dynamic,
         GAMMA_IS_3D=gamma_is_3d,
         COMPUTE_TOP2=compute_top2,
+        HAS_WRITTEN_MASK=has_wm,
         num_warps=4,
     )
     return inv_rms, dyn_mean, scores, read_idx, read_weight
@@ -1775,6 +1794,7 @@ def fused_dyn_score_top2_bwd(
     *,
     scale: float,
     rms_norm_dynamic: bool,
+    written_mask: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Fused backward for fused_dyn_score_top2_fwd -> (d_base_mean, d_dyn_raw, d_gamma)."""
     batch, length, heads, num_experts = dynamic_raw.shape
@@ -1792,6 +1812,12 @@ def fused_dyn_score_top2_bwd(
     bh = max(2, triton.next_power_of_2(heads))
     be = max(16, triton.next_power_of_2(num_experts))
     block_t = 32
+    has_wm = written_mask is not None
+    wm_arg = (
+        (written_mask.contiguous().view(torch.int8) if written_mask.dtype == torch.bool else written_mask.to(torch.int8).contiguous())
+        if has_wm
+        else d_base_mean
+    )
     _fused_dyn_score_top2_bwd_kernel[(triton.cdiv(total, block_t),)](
         d_rw.float().contiguous() if has_drw else read_weight,
         read_idx.contiguous(),
@@ -1802,6 +1828,7 @@ def fused_dyn_score_top2_bwd(
         dynamic_raw.float().contiguous(),
         dyn_inv_rms.contiguous() if rms_norm_dynamic else gamma_c,
         gamma_c,
+        wm_arg,
         d_base_mean,
         d_dyn_raw,
         d_gamma,
@@ -1814,6 +1841,7 @@ def fused_dyn_score_top2_bwd(
         HAS_DSCORES=has_dscores,
         HAS_DSTATIC=has_dstatic,
         HAS_DDYN_MEAN=has_ddyn_m,
+        HAS_WRITTEN_MASK=has_wm,
         num_warps=4,
     )
     return d_base_mean, d_dyn_raw, d_gamma.to(gamma.dtype)
@@ -2027,6 +2055,188 @@ def fused_concat_heads(o_shared: torch.Tensor, o_routed: torch.Tensor) -> torch.
     return _FusedConcatHeadsFn.apply(o_shared, o_routed)
 
 
+if triton is not None:
+
+    @triton.jit
+    def _per_head_index_proj_fwd_kernel(
+        q_ptr,
+        p_ptr,
+        m_ptr,
+        N,
+        H: tl.constexpr,
+        K: tl.constexpr,
+        R: tl.constexpr,
+        BLOCK_T: tl.constexpr,
+        BK: tl.constexpr,
+        BR: tl.constexpr,
+        IS_BF16: tl.constexpr,
+    ):
+        i_t = tl.program_id(0).to(tl.int64)
+        i_h = tl.program_id(1).to(tl.int64)
+        o_t = i_t * BLOCK_T + tl.arange(0, BLOCK_T)
+        m_t = o_t < N
+        o_r = tl.arange(0, BR)
+        m_r = o_r < R
+        acc = tl.zeros([BLOCK_T, BR], dtype=tl.float32)
+        for k0 in range(0, K, BK):
+            o_k = k0 + tl.arange(0, BK)
+            m_k = o_k < K
+            q_blk = tl.load(q_ptr + (o_t[:, None] * H + i_h) * K + o_k[None, :], mask=m_t[:, None] & m_k[None, :], other=0.0)
+            p_blk = tl.load(p_ptr + i_h * (K * R) + o_k[:, None] * R + o_r[None, :], mask=m_k[:, None] & m_r[None, :], other=0.0)
+            if IS_BF16:
+                acc = tl.dot(q_blk.to(tl.bfloat16), p_blk.to(tl.bfloat16), acc=acc)
+            else:
+                acc = tl.dot(q_blk.to(tl.float32), p_blk.to(tl.float32), acc=acc, input_precision="ieee")
+        tl.store(
+            m_ptr + (o_t[:, None] * H + i_h) * R + o_r[None, :],
+            acc.to(m_ptr.dtype.element_ty),
+            mask=m_t[:, None] & m_r[None, :],
+        )
+
+    @triton.jit
+    def _per_head_index_proj_bwd_dq_kernel(
+        dm_ptr,
+        p_ptr,
+        dq_ptr,
+        N,
+        H: tl.constexpr,
+        K: tl.constexpr,
+        R: tl.constexpr,
+        BLOCK_T: tl.constexpr,
+        BK: tl.constexpr,
+        BR: tl.constexpr,
+        IS_BF16: tl.constexpr,
+    ):
+        i_t = tl.program_id(0).to(tl.int64)
+        i_h = tl.program_id(1).to(tl.int64)
+        o_t = i_t * BLOCK_T + tl.arange(0, BLOCK_T)
+        m_t = o_t < N
+        o_r = tl.arange(0, BR)
+        m_r = o_r < R
+        dm_blk = tl.load(dm_ptr + (o_t[:, None] * H + i_h) * R + o_r[None, :], mask=m_t[:, None] & m_r[None, :], other=0.0)
+        if IS_BF16:
+            dm_blk = dm_blk.to(tl.bfloat16)
+        else:
+            dm_blk = dm_blk.to(tl.float32)
+        for k0 in range(0, K, BK):
+            o_k = k0 + tl.arange(0, BK)
+            m_k = o_k < K
+            p_t_blk = tl.load(p_ptr + i_h * (K * R) + o_k[None, :] * R + o_r[:, None], mask=m_r[:, None] & m_k[None, :], other=0.0)
+            if IS_BF16:
+                dq_blk = tl.dot(dm_blk, p_t_blk.to(tl.bfloat16))
+            else:
+                dq_blk = tl.dot(dm_blk, p_t_blk.to(tl.float32), input_precision="ieee")
+            tl.store(
+                dq_ptr + (o_t[:, None] * H + i_h) * K + o_k[None, :],
+                dq_blk.to(dq_ptr.dtype.element_ty),
+                mask=m_t[:, None] & m_k[None, :],
+            )
+
+    @triton.jit
+    def _per_head_index_proj_bwd_dp_kernel(
+        q_ptr,
+        dm_ptr,
+        dp_partial_ptr,
+        N,
+        t_per_split,
+        H: tl.constexpr,
+        K: tl.constexpr,
+        R: tl.constexpr,
+        BLOCK_T: tl.constexpr,
+        BK: tl.constexpr,
+        BR: tl.constexpr,
+        IS_BF16: tl.constexpr,
+    ):
+        i_s = tl.program_id(0).to(tl.int64)
+        i_h = tl.program_id(1).to(tl.int64)
+        i_k = tl.program_id(2).to(tl.int64)
+        o_k = i_k * BK + tl.arange(0, BK)
+        m_k = o_k < K
+        o_r = tl.arange(0, BR)
+        m_r = o_r < R
+        t_start = i_s * t_per_split
+        t_end = tl.minimum(N, t_start + t_per_split)
+        acc = tl.zeros([BK, BR], dtype=tl.float32)
+        t0 = t_start
+        while t0 < t_end:
+            o_t = t0 + tl.arange(0, BLOCK_T)
+            m_t = o_t < t_end
+            q_t_blk = tl.load(q_ptr + (o_t[None, :] * H + i_h) * K + o_k[:, None], mask=m_k[:, None] & m_t[None, :], other=0.0)
+            dm_blk = tl.load(dm_ptr + (o_t[:, None] * H + i_h) * R + o_r[None, :], mask=m_t[:, None] & m_r[None, :], other=0.0)
+            if IS_BF16:
+                acc = tl.dot(q_t_blk.to(tl.bfloat16), dm_blk.to(tl.bfloat16), acc=acc)
+            else:
+                acc = tl.dot(q_t_blk.to(tl.float32), dm_blk.to(tl.float32), acc=acc, input_precision="ieee")
+            t0 += BLOCK_T
+        tl.store(
+            dp_partial_ptr + ((i_s * H + i_h) * K + o_k[:, None]) * R + o_r[None, :],
+            acc,
+            mask=m_k[:, None] & m_r[None, :],
+        )
+
+
+def fused_per_head_index_proj_fwd(q: torch.Tensor, index_proj: torch.Tensor) -> torch.Tensor:
+    """Zero-transpose per-head projection [B, T, H, K] x [H, K, R] -> [B, T, H, R]."""
+    batch, length, heads, key_dim = q.shape
+    index_dim = index_proj.shape[-1]
+    if triton is None or (not q.is_cuda) or index_dim > 16:
+        return torch.einsum("bthk,hkr->bthr", q, index_proj.to(q.dtype)).contiguous()
+    q_c = q.contiguous()
+    p_c = index_proj.to(q_c.dtype).contiguous()
+    out = torch.empty((batch, length, heads, index_dim), device=q.device, dtype=q_c.dtype)
+    total = batch * length
+    block_t = 64
+    bk = 64
+    br = 16
+    _per_head_index_proj_fwd_kernel[(triton.cdiv(total, block_t), heads)](
+        q_c, p_c, out, total,
+        H=heads, K=key_dim, R=index_dim, BLOCK_T=block_t, BK=bk, BR=br,
+        IS_BF16=(q_c.dtype == torch.bfloat16),
+        num_warps=4,
+    )
+    return out
+
+
+def fused_per_head_index_proj_bwd(
+    q: torch.Tensor,
+    d_m: torch.Tensor,
+    index_proj: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Zero-transpose backward for fused_per_head_index_proj_fwd -> (d_q_m [FP32], d_index_proj)."""
+    batch, length, heads, key_dim = q.shape
+    index_dim = index_proj.shape[-1]
+    if triton is None or (not q.is_cuda) or index_dim > 16:
+        d_p = torch.einsum("bthk,bthr->hkr", q, d_m.to(q.dtype)).to(index_proj.dtype)
+        d_q = torch.einsum("bthr,hkr->bthk", d_m.to(q.dtype), index_proj.to(q.dtype)).float()
+        return d_q, d_p
+    q_c = q.contiguous()
+    dm_c = d_m.to(q_c.dtype).contiguous()
+    p_c = index_proj.to(q_c.dtype).contiguous()
+    total = batch * length
+    block_t = 64
+    bk = 64
+    br = 16
+    is_bf16 = q_c.dtype == torch.bfloat16
+    d_q = torch.empty((batch, length, heads, key_dim), device=q.device, dtype=q_c.dtype)
+    _per_head_index_proj_bwd_dq_kernel[(triton.cdiv(total, block_t), heads)](
+        dm_c, p_c, d_q, total,
+        H=heads, K=key_dim, R=index_dim, BLOCK_T=block_t, BK=bk, BR=br,
+        IS_BF16=is_bf16,
+        num_warps=4,
+    )
+    num_splits = min(32, max(1, triton.cdiv(total, 256)))
+    t_per_split = triton.cdiv(triton.cdiv(total, num_splits), block_t) * block_t
+    dp_partial = torch.empty((num_splits, heads, key_dim, index_dim), device=q.device, dtype=torch.float32)
+    _per_head_index_proj_bwd_dp_kernel[(num_splits, heads, triton.cdiv(key_dim, bk))](
+        q_c, dm_c, dp_partial, total, t_per_split,
+        H=heads, K=key_dim, R=index_dim, BLOCK_T=block_t, BK=bk, BR=br,
+        IS_BF16=is_bf16,
+        num_warps=4,
+    )
+    d_p = dp_partial.sum(dim=0).to(index_proj.dtype)
+    return d_q.float(), d_p
+
+
 __all__ = [
     "fused_router_decay_beta",
     "fused_top2_read_weight",
@@ -2035,6 +2245,8 @@ __all__ = [
     "fused_static_route_prep",
     "fused_dyn_score_top2_fwd",
     "fused_dyn_score_top2_bwd",
+    "fused_per_head_index_proj_fwd",
+    "fused_per_head_index_proj_bwd",
     "fused_split_qkvab_heads",
     "fused_concat_heads",
 ]

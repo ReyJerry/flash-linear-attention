@@ -239,9 +239,15 @@ def state_moe_single_step(
             raise ValueError(f"address, index_proj, and gamma are required for arch_mode=='{arch_mode}'.")
         index_dim = index_proj.shape[-1]
         z_scan = boundary_z if arch_mode == "b" else routed_state[..., :index_dim]  # [B, H, E, K, R]
-        q_mean = q_f.mean(dim=1)  # [B, K]
-        static_scores = F.linear(q_mean, address.float()) * float(route_scale)  # [B, E]
-        m_vec = torch.matmul(q_f, index_proj.float())  # [B, H, R]
+        if address.ndim == 3:
+            static_scores = torch.einsum("bhk,hek->be", q_f, address.float()) * (float(route_scale) / float(heads))
+        else:
+            q_mean = q_f.mean(dim=1)  # [B, K]
+            static_scores = F.linear(q_mean, address.float()) * float(route_scale)  # [B, E]
+        if index_proj.ndim == 3:
+            m_vec = torch.einsum("bhk,hkr->bhr", q_f, index_proj.float())  # [B, H, R]
+        else:
+            m_vec = torch.matmul(q_f, index_proj.float())  # [B, H, R]
         gamma_f = gamma.float()
         if gamma_f.ndim == 0 or gamma_f.numel() == 1:
             gamma_bh = gamma_f.reshape(1, 1).expand(batch, heads)

@@ -311,6 +311,8 @@ def main() -> None:
     parser.add_argument("--dyn-tau", type=float, default=0.05)
     parser.add_argument("--num-shared-heads", type=int, default=0)
     parser.add_argument("--separate-address", action="store_true")
+    parser.add_argument("--per-head-address", action="store_true")
+    parser.add_argument("--per-head-index-proj", action="store_true")
     parser.add_argument("--fuse-abg-proj", action="store_true")
     parser.add_argument("--opt-gdn-layers", action="store_true")
     parser.add_argument("--vjp-bv", type=int, default=128)
@@ -390,6 +392,8 @@ def main() -> None:
         dyn_tau=args.dyn_tau,
         num_shared_heads=args.num_shared_heads,
         shared_address=not args.separate_address,
+        per_head_address=args.per_head_address,
+        per_head_index_proj=args.per_head_index_proj,
         fuse_abg_proj=args.fuse_abg_proj,
         opt_gdn_layers=args.opt_gdn_layers,
         vjp_bv=args.vjp_bv,
@@ -473,6 +477,8 @@ def main() -> None:
         "dyn_tau": args.dyn_tau,
         "num_shared_heads": args.num_shared_heads,
         "shared_address": not args.separate_address,
+        "per_head_address": args.per_head_address,
+        "per_head_index_proj": args.per_head_index_proj,
         "fuse_abg_proj": args.fuse_abg_proj,
         "opt_gdn_layers": args.opt_gdn_layers,
         "vjp_bv": args.vjp_bv,

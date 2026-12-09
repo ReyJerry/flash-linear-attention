@@ -359,6 +359,8 @@ class UnifiedStateMoELayer(nn.Module):
         write_gate_scale: float = 1.0,
         include_write_in_read: bool = True,
         shared_address: bool = True,
+        per_head_address: bool = False,
+        per_head_index_proj: bool = False,
         rms_norm_dynamic: bool = False,
         num_shared_heads: int = 0,
         router_bias_enabled: bool = True,
@@ -409,6 +411,8 @@ class UnifiedStateMoELayer(nn.Module):
         self.write_gate_scale = float(write_gate_scale)
         self.include_write_in_read = bool(include_write_in_read)
         self.shared_address = bool(shared_address)
+        self.per_head_address = bool(per_head_address)
+        self.per_head_index_proj = bool(per_head_index_proj)
         self.rms_norm_dynamic = bool(rms_norm_dynamic)
         self.num_shared_heads = int(num_shared_heads)
         self.num_routed_heads = num_heads - self.num_shared_heads
@@ -474,13 +478,15 @@ class UnifiedStateMoELayer(nn.Module):
             self.router = nn.Linear(hidden_size, num_experts, bias=False)
             nn.init.normal_(self.router.weight, mean=0.0, std=0.02)
         else:
-            self.route_keys = nn.Parameter(torch.empty(num_experts, head_dim))
+            rk_shape = (self.num_routed_heads, num_experts, head_dim) if self.per_head_address else (num_experts, head_dim)
+            self.route_keys = nn.Parameter(torch.empty(*rk_shape))
             nn.init.normal_(self.route_keys, mean=0.0, std=head_dim**-0.5)
             if arch_mode == "s" and not shared_address:
-                self.read_route_keys = nn.Parameter(torch.empty(num_experts, head_dim))
+                self.read_route_keys = nn.Parameter(torch.empty(*rk_shape))
                 nn.init.normal_(self.read_route_keys, mean=0.0, std=head_dim**-0.5)
             if arch_mode in ("b", "d"):
-                self.index_proj = nn.Parameter(torch.empty(head_dim, index_dim))
+                ip_shape = (self.num_routed_heads, head_dim, index_dim) if self.per_head_index_proj else (head_dim, index_dim)
+                self.index_proj = nn.Parameter(torch.empty(*ip_shape))
                 nn.init.normal_(self.index_proj, mean=0.0, std=head_dim**-0.5)
                 gamma_0 = float(init_gamma) if init_gamma is not None else (0.5 if rms_norm_dynamic else 0.25)
                 if arch_mode == "b" and not self.b_scalar_gamma:
@@ -693,7 +699,10 @@ class UnifiedStateMoELayer(nn.Module):
                 gamma_use = None
             else:
                 c_w = F.normalize(self.route_keys.float(), p=2, dim=-1)
-                write_logits = F.linear(k_rn.mean(dim=2), c_w) * route_scale
+                if self.per_head_address:
+                    write_logits = torch.einsum("bthk,hek->bte", k_rn.float(), c_w) * (route_scale / float(self.num_routed_heads))
+                else:
+                    write_logits = F.linear(k_rn.mean(dim=2), c_w) * route_scale
                 sel_w = self._biased_selection_logits(write_logits)
                 write_idx = sel_w.argmax(dim=-1).to(torch.int32)
                 write_gate = _compute_write_gate(
@@ -703,7 +712,10 @@ class UnifiedStateMoELayer(nn.Module):
                 beta_eff_r = beta_pre_r * write_gate.unsqueeze(-1)
                 if eff_arch_mode == "s":
                     c_r = c_w if self.shared_address else F.normalize(self.read_route_keys.float(), p=2, dim=-1)
-                    r_logits = F.linear(q_rn.mean(dim=2), c_r) * route_scale
+                    if self.per_head_address:
+                        r_logits = torch.einsum("bthk,hek->bte", q_rn.float(), c_r) * (route_scale / float(self.num_routed_heads))
+                    else:
+                        r_logits = F.linear(q_rn.mean(dim=2), c_r) * route_scale
                     if eff_mask_unwritten:
                         wm_cur = (
                             prev_rec.written_mask.bool().clone()
@@ -981,7 +993,7 @@ class UnifiedStateMoELayer(nn.Module):
                     }
         else:
             # S, B, D share fused Triton L2-normalized Q/K and shared address matrix C
-            if use_fused and (eff_arch_mode != "s" or (self.read_topk == 2 and not eff_mask_unwritten)):
+            if use_fused and (not self.per_head_address) and (eff_arch_mode != "s" or (self.read_topk == 2 and not eff_mask_unwritten)):
                 q_n, k_n, c_w, write_idx, write_gate, g_r, beta_eff_r, read_idx, read_weight = fused_static_route_prep(
                     q_r,
                     k_r,
@@ -1001,29 +1013,58 @@ class UnifiedStateMoELayer(nn.Module):
                     compute_read_top2=(eff_arch_mode == "s"),
                 )
             else:
-                q_n = l2norm(q_r)
-                k_n = l2norm(k_r)
-                q_mean = q_n.float().mean(dim=2)
-                k_mean = k_n.float().mean(dim=2)
+                if q_r.is_cuda:
+                    q_n, k_n, _, _ = fused_qk_l2norm_and_mean(q_r, k_r, compute_mean=False)
+                else:
+                    q_n = l2norm(q_r)
+                    k_n = l2norm(k_r)
                 c_w = F.normalize(self.route_keys.float(), p=2, dim=-1)
-                write_logits = F.linear(k_mean, c_w) * route_scale
-                g_r = -A_r.float().exp() * F.softplus(a_r.float() + dt_r.float())
-                beta_pre_r = torch.sigmoid(b_r.float())
-                w_sel = self._biased_selection_logits(write_logits)
-                write_idx = w_sel.argmax(dim=-1).to(torch.int32)
-                self._record_write_counts(write_idx)
-                write_gate = _compute_write_gate(
-                    write_logits, write_idx.long(),
-                    mode=self.write_gate_mode, num_experts=self.num_experts, scale=self.write_gate_scale,
-                )
-                beta_eff_r = beta_pre_r * write_gate.unsqueeze(-1)
+                if self.per_head_address:
+                    cw_flat = c_w.permute(1, 0, 2).reshape(self.num_experts, self.num_routed_heads * self.head_dim).to(k_n.dtype)
+                    write_logits = (
+                        F.linear(k_n.contiguous().reshape(batch * length, self.num_routed_heads * self.head_dim), cw_flat)
+                        .float()
+                        .reshape(batch, length, self.num_experts)
+                        * (route_scale / float(self.num_routed_heads))
+                    )
+                else:
+                    k_mean = k_n.float().mean(dim=2)
+                    write_logits = F.linear(k_mean, c_w) * route_scale
+                if use_fused:
+                    write_idx, write_gate, g_r, beta_eff_r = fused_router_decay_beta(
+                        write_logits,
+                        a_r,
+                        b_r,
+                        A_r,
+                        dt_r,
+                        self.router_bias,
+                        self.router_bias_pending_counts,
+                        write_gate_mode=self.write_gate_mode,
+                        write_gate_scale=self.write_gate_scale,
+                        use_bias=self.router_bias_enabled,
+                        record_counts=rec_counts,
+                    )
+                else:
+                    g_r = -A_r.float().exp() * F.softplus(a_r.float() + dt_r.float())
+                    beta_pre_r = torch.sigmoid(b_r.float())
+                    w_sel = self._biased_selection_logits(write_logits)
+                    write_idx = w_sel.argmax(dim=-1).to(torch.int32)
+                    self._record_write_counts(write_idx)
+                    write_gate = _compute_write_gate(
+                        write_logits, write_idx.long(),
+                        mode=self.write_gate_mode, num_experts=self.num_experts, scale=self.write_gate_scale,
+                    )
+                    beta_eff_r = beta_pre_r * write_gate.unsqueeze(-1)
                 read_idx = None
                 read_weight = None
 
             if eff_arch_mode == "s":
                 if read_idx is None:
                     c_r = c_w if self.shared_address else F.normalize(self.read_route_keys.float(), p=2, dim=-1)
-                    read_logits = F.linear(q_mean, c_r) * route_scale
+                    if self.per_head_address:
+                        read_logits = torch.einsum("bthk,hek->bte", q_n.float(), c_r) * (route_scale / float(self.num_routed_heads))
+                    else:
+                        read_logits = F.linear(q_n.float().mean(dim=2), c_r) * route_scale
                     if eff_mask_unwritten:
                         wm_s = compute_causal_written_mask(
                             write_idx, self.num_experts, has_initial_state=(init_routed_state is not None)
@@ -1069,6 +1110,7 @@ class UnifiedStateMoELayer(nn.Module):
                     dyn_norm_mode=self.dyn_norm_mode,
                     dyn_bound=self.dyn_bound,
                     dyn_tau=self.dyn_tau,
+                    mask_unwritten_reads=eff_mask_unwritten,
                     vjp_bv=self.vjp_bv,
                     vjp_num_warps=self.vjp_num_warps,
                 )
@@ -1077,7 +1119,10 @@ class UnifiedStateMoELayer(nn.Module):
                     last_boundary_z = bmeta.get("last_boundary_z")
                     if self._dynamic_intervention in ("shuffle_expert", "shuffle_time"):
                         with torch.no_grad():
-                            static_s = F.linear(q_n.float().mean(dim=2), c_w) * route_scale
+                            if self.per_head_address:
+                                static_s = torch.einsum("bthk,hek->bte", q_n.float(), c_w) * (route_scale / float(self.num_routed_heads))
+                            else:
+                                static_s = F.linear(q_n.float().mean(dim=2), c_w) * route_scale
                             dyn_s = bmeta["read_logits"].float() - static_s
                             gen = torch.Generator(device=dyn_s.device)
                             gen.manual_seed(self._intervention_seed + int(self.layer_idx or 0))
@@ -1100,7 +1145,10 @@ class UnifiedStateMoELayer(nn.Module):
                     if self._capture_diagnostics:
                         with torch.no_grad():
                             bp_diag = torch.sigmoid(b_r.float())
-                            static_s = F.linear(q_n.float().mean(dim=2), c_w) * route_scale
+                            if self.per_head_address:
+                                static_s = torch.einsum("bthk,hek->bte", q_n.float(), c_w) * (route_scale / float(self.num_routed_heads))
+                            else:
+                                static_s = F.linear(q_n.float().mean(dim=2), c_w) * route_scale
                             dyn_s = bmeta["read_logits"] - static_s
                         diag_meta = {
                             "write_idx": write_idx.detach(),
@@ -1266,6 +1314,23 @@ def _parse_layer_modes(default_arch_mode: str, layer_schedule: str, num_layers: 
         if preset == "gsbd_tiered":
             raw = {1: "s", 3: "s", 5: "s", 7: "b", 9: "b", 11: "d", 13: "d", 15: "d", 17: "d", 19: "b", 21: "b"}
             return {i: m for i, m in raw.items() if 0 <= i < num_layers}
+        if preset == "d_mid10_no1_no23":
+            return {i: "d" for i in range(3, num_layers - 1, 2)}
+        if preset == "d_core6":
+            raw = {7: "d", 9: "d", 11: "d", 13: "d", 15: "d", 17: "d"}
+            return {i: m for i, m in raw.items() if 0 <= i < num_layers}
+        if preset == "gbd_mid10":
+            raw = {3: "b", 5: "b", 7: "b", 9: "b", 11: "d", 13: "d", 15: "d", 17: "d", 19: "b", 21: "b"}
+            return {i: m for i, m in raw.items() if 0 <= i < num_layers}
+        if preset == "d_late7":
+            raw = {9: "d", 11: "d", 13: "d", 15: "d", 17: "d", 19: "d", 21: "d"}
+            return {i: m for i, m in raw.items() if 0 <= i < num_layers}
+        if preset == "d_late6":
+            raw = {11: "d", 13: "d", 15: "d", 17: "d", 19: "d", 21: "d"}
+            return {i: m for i, m in raw.items() if 0 <= i < num_layers}
+        if preset == "gbd_late7":
+            raw = {9: "b", 11: "b", 13: "d", 15: "d", 17: "d", 19: "b", 21: "b"}
+            return {i: m for i, m in raw.items() if 0 <= i < num_layers}
         raise ValueError(f"Unsupported layer preset: {preset}")
     if layer_schedule.startswith("hetero:"):
         mode_map: dict[int, str] = {}
@@ -1318,6 +1383,8 @@ def build_unified_model(
     dyn_tau: float = 0.05,
     num_shared_heads: int = 0,
     shared_address: bool = True,
+    per_head_address: bool = False,
+    per_head_index_proj: bool = False,
     fuse_abg_proj: bool = False,
     opt_gdn_layers: bool = False,
     vjp_bv: int = 128,
@@ -1440,6 +1507,8 @@ def build_unified_model(
             write_gate_mode=write_gate_mode,
             write_gate_scale=write_gate_scale,
             shared_address=shared_address,
+            per_head_address=per_head_address,
+            per_head_index_proj=per_head_index_proj,
             rms_norm_dynamic=rms_norm_dynamic,
             dyn_norm_mode=dyn_norm_mode,
             dyn_bound=dyn_bound,

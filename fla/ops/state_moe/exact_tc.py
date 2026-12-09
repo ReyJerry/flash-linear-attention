@@ -57,6 +57,8 @@ from fla.ops.state_moe.boundary_tc import (
 from fla.ops.state_moe.fused_router_gate import (
     fused_dyn_score_top2_bwd,
     fused_dyn_score_top2_fwd,
+    fused_per_head_index_proj_bwd,
+    fused_per_head_index_proj_fwd,
 )
 from fla.ops.state_moe.exact_sparse_cand_tc import (
     build_exact_safe_candidates,
@@ -83,6 +85,7 @@ from fla.ops.utils.constant import RCP_LN2
 from fla.utils import IS_TF32_SUPPORTED
 
 DOT_PRECISION = tl.constexpr("tf32x3" if IS_TF32_SUPPORTED else "ieee") if tl is not None else None
+DOT_ONEHOT_PRECISION = tl.constexpr("tf32" if IS_TF32_SUPPORTED else "ieee") if tl is not None else None
 
 
 if triton is not None:
@@ -380,13 +383,13 @@ if triton is not None:
         b_mat = tl.dot(m_t, tl.trans(u_t), out_dtype=tl.float32)
         f_mat = a_mat * b_mat
 
-        g_t_at_wi = tl.dot(g_tile, tl.trans(e_oh_f), input_precision=DOT_PRECISION)
+        g_t_at_wi = tl.dot(g_tile, tl.trans(e_oh_f), input_precision=DOT_ONEHOT_PRECISION)
         g_i_at_wi = tl.sum(tl.where(e_oh, g_tile, 0.0), axis=1)
         causal = (t_off[:, None] >= t_off[None, :]) & valid_t[:, None] & valid_t[None, :]
         diff_g = tl.minimum(tl.where(causal, g_t_at_wi - g_i_at_wi[None, :], 0.0), 0.0)
         w_decay = tl.where(causal, tl.exp(diff_g), 0.0)
         h_mat = f_mat * w_decay
-        local_dyn = tl.dot(h_mat, e_oh_f, input_precision=DOT_PRECISION)
+        local_dyn = tl.dot(h_mat, e_oh_f, input_precision=DOT_ONEHOT_PRECISION)
 
         te_addr = (tok_base[:, None] * H + head) * num_experts + e_off[None, :]
         te_mask = valid_t[:, None] & valid_e[None, :]
@@ -507,13 +510,13 @@ if triton is not None:
         u_t = tl.load(ur_ptr + r_addr, mask=tr_mask, other=0.0)
         b_mat = tl.dot(m_t, tl.trans(u_t), out_dtype=tl.float32)
 
-        g_t_at_wi = tl.dot(g_tile, tl.trans(e_oh_f), input_precision=DOT_PRECISION)
+        g_t_at_wi = tl.dot(g_tile, tl.trans(e_oh_f), input_precision=DOT_ONEHOT_PRECISION)
         g_i_at_wi = tl.sum(tl.where(e_oh, g_tile, 0.0), axis=1)
         causal = (t_off[:, None] >= t_off[None, :]) & valid_t[:, None] & valid_t[None, :]
         diff_g = tl.minimum(tl.where(causal, g_t_at_wi - g_i_at_wi[None, :], 0.0), 0.0)
         w_decay = tl.where(causal, tl.exp(diff_g), 0.0)
 
-        d_dyn_at_wi = tl.dot(d_dyn, tl.trans(e_oh_f), input_precision=DOT_PRECISION)
+        d_dyn_at_wi = tl.dot(d_dyn, tl.trans(e_oh_f), input_precision=DOT_ONEHOT_PRECISION)
         d_h = tl.where(causal, d_dyn_at_wi, 0.0)
         d_f = d_h * w_decay
         d_a_f = d_f * b_mat
@@ -525,17 +528,31 @@ if triton is not None:
         dm_loc = tl.dot(d_b_c, u_t, out_dtype=tl.float32)
         du_loc = tl.dot(tl.trans(d_b_c), m_t, out_dtype=tl.float32)
 
-        r_match = rz_off[:, None] == r_off[None, :]
-        dm_win_pad = tl.sum(tl.where(r_match[None, :, :], dm_win[:, :, None], 0.0), axis=1)
-        dm_tot = dm_loc + dm_win_pad
+        if BR == BR_Z:
+            dm_tot_z = dm_loc + dm_win
+        else:
+            ratio: tl.constexpr = BR // BR_Z
+            dm_loc_z = tl.sum(
+                tl.where(
+                    tl.arange(0, ratio)[None, :, None] == 0,
+                    tl.reshape(dm_loc, (CT, ratio, BR_Z)),
+                    0.0,
+                ),
+                axis=1,
+            )
+            dm_tot_z = dm_loc_z + dm_win
 
         tl.store(d_q_ptr + q_addr, dq_tot, mask=tk_mask)
         tl.store(d_k_ptr + q_addr, dk_loc, mask=tk_mask)
-        tl.store(d_m_ptr + r_addr, dm_tot.to(d_m_ptr.dtype.element_ty), mask=tr_mask)
+        tl.store(
+            d_m_ptr + mz_addr,
+            dm_tot_z.to(d_m_ptr.dtype.element_ty),
+            mask=valid_t[:, None] & valid_rz[None, :],
+        )
         tl.store(d_ur_ptr + r_addr, du_loc, mask=tr_mask)
 
         d_diff_g = d_a_f * a_mat
-        d_g_tile += tl.dot(d_diff_g, e_oh_f, input_precision=DOT_PRECISION)
+        d_g_tile += tl.dot(d_diff_g, e_oh_f, input_precision=DOT_ONEHOT_PRECISION)
         neg_i = tl.sum(d_diff_g, axis=0)
         d_g_tile -= tl.where(e_oh, neg_i[:, None], 0.0)
         rev_d_g_tile = tl.cumsum(d_g_tile, axis=0, reverse=True)
@@ -629,7 +646,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
     ):
         batch, length, heads, key_dim = q.shape
         value_dim = v.shape[-1]
-        num_experts = address.shape[0]
+        num_experts = address.shape[-2]
         index_dim = index_proj.shape[-1]
         has_init = initial_state is not None
         io_dtype = q.dtype
@@ -704,9 +721,21 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
         )
 
         # 3. Dual-Chunk exact projected dynamic score
-        q_mean_f = q.mean(dim=2, dtype=torch.float32)
-        static_mean = F.linear(q_mean_f, address.float()) * route_scale  # [B, T, E]
-        m_io = torch.matmul(q, index_proj.to(io_dtype)).contiguous()  # [B, T, H, R]
+        if address.ndim == 3:
+            addr_flat = address.permute(1, 0, 2).reshape(num_experts, heads * key_dim).to(io_dtype)
+            static_mean = (
+                F.linear(q.contiguous().reshape(batch * length, heads * key_dim), addr_flat)
+                .float()
+                .reshape(batch, length, num_experts)
+                * (route_scale / float(heads))
+            )
+        else:
+            q_mean_f = q.mean(dim=2, dtype=torch.float32)
+            static_mean = F.linear(q_mean_f, address.float()) * route_scale  # [B, T, E]
+        if index_proj.ndim == 3:
+            m_io = fused_per_head_index_proj_fwd(q, index_proj.to(io_dtype))
+        else:
+            m_io = torch.matmul(q, index_proj.to(io_dtype)).contiguous()  # [B, T, H, R]
         written_mask = (
             compute_causal_written_mask(write_idx, num_experts, has_initial_state=has_init)
             if mask_unwritten_reads
@@ -847,6 +876,11 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
                 num_warps=4,
             )
 
+        wm_in = (
+            (written_mask.gather(-1, cand_idx.long()) if use_rerank else written_mask)
+            if written_mask is not None
+            else None
+        )
         use_fused_score = (
             q.is_cuda
             and triton is not None
@@ -854,7 +888,6 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             and forced_read_idx is None
             and eff_dyn_mode in ("none", "rms")
             and cand_valid is None
-            and written_mask is None
             and (
                 (gamma.ndim == 1 and gamma.numel() == heads)
                 or (gamma.ndim == 3 and gamma.shape == (batch, length, heads))
@@ -868,6 +901,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
                 scale=scale,
                 rms_norm_dynamic=(eff_dyn_mode == "rms"),
                 compute_top2=True,
+                written_mask=wm_in,
             )
         else:
             if eff_dyn_mode == "rms":
@@ -882,8 +916,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             gamma_bth = _broadcast_gamma_exact(gamma, batch, length, heads)
             dyn_mean_in = (gamma_bth.unsqueeze(-1) * dynamic_eff).mean(dim=2)
             shared_in = static_score_in + dyn_mean_in
-            if written_mask is not None:
-                wm_in = written_mask.gather(-1, cand_idx.long()) if use_rerank else written_mask
+            if wm_in is not None:
                 shared_in = torch.where(wm_in, shared_in, torch.full_like(shared_in, -1.0e4))
             if forced_read_idx is None:
                 if use_rerank and cand_valid is not None:
@@ -964,6 +997,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
 
         saved_init = initial_state if has_init else torch.empty(0, device=q.device, dtype=io_dtype)
         saved_cinit = compact_initial if has_init else torch.empty(0, device=q.device, dtype=io_dtype)
+        saved_wm = wm_in.to(torch.int8).contiguous() if wm_in is not None else torch.empty(0, device=q.device, dtype=torch.int8)
         ctx.save_for_backward(
             q,
             k,
@@ -994,6 +1028,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             read_weight,
             saved_init,
             saved_cinit,
+            saved_wm,
         )
         ctx.wcomp = wcomp
         ctx.plans = plans
@@ -1011,6 +1046,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
         ctx.dyn_bound = float(dyn_bound)
         ctx.dyn_tau = max(float(dyn_tau), 1e-6)
         ctx.use_fused_score = use_fused_score
+        ctx.has_wm = wm_in is not None
         ctx.use_rerank = use_rerank
         ctx.use_cand_sparse = use_cand_sparse
         ctx.has_cand_valid = cand_valid is not None
@@ -1062,6 +1098,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             read_weight,
             saved_init,
             saved_cinit,
+            saved_wm,
         ) = ctx.saved_tensors
         wcomp = ctx.wcomp
         plans = ctx.plans
@@ -1148,6 +1185,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
                 gamma,
                 scale=scale,
                 rms_norm_dynamic=(ctx.eff_dyn_mode == "rms"),
+                written_mask=saved_wm if ctx.has_wm else None,
             )
         else:
             dot_rw = (read_weight * d_rw_total).sum(dim=-1, keepdim=True)
@@ -1194,12 +1232,25 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             d_static_mean = d_static_in
 
         d_static_s = d_static_mean * (route_scale / float(heads))  # [B, T, E]
-        q_sum_h = q.sum(dim=2, dtype=torch.float32)  # [B, T, K]
-        d_address = torch.matmul(
-            d_static_s.reshape(-1, num_experts).t(),
-            q_sum_h.reshape(-1, key_dim),
-        ).to(address.dtype)
-        d_q_static = torch.matmul(d_static_s, address.float()).unsqueeze(2)  # [B, T, 1, K]
+        if address.ndim == 3:
+            ds_flat_q = d_static_s.reshape(-1, num_experts).to(q.dtype)
+            q_flat_q = q.contiguous().reshape(-1, heads * key_dim)
+            d_address = (
+                torch.matmul(ds_flat_q.t(), q_flat_q)
+                .reshape(num_experts, heads, key_dim)
+                .permute(1, 0, 2)
+                .contiguous()
+                .to(address.dtype)
+            )
+            addr_flat_q = address.permute(1, 0, 2).reshape(num_experts, heads * key_dim).to(q.dtype)
+            d_q_static = torch.matmul(ds_flat_q, addr_flat_q).reshape(batch, length, heads, key_dim).float()
+        else:
+            q_sum_h = q.sum(dim=2, dtype=torch.float32)  # [B, T, K]
+            d_address = torch.matmul(
+                d_static_s.reshape(-1, num_experts).t(),
+                q_sum_h.reshape(-1, key_dim),
+            ).to(address.dtype)
+            d_q_static = torch.matmul(d_static_s, address.float()).unsqueeze(2)  # [B, T, 1, K]
 
         # 3. Dual-Chunk analytic Triton VJP
         num_tiles = ceil(length / routing_chunk_size)
@@ -1287,15 +1338,18 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
                 BER=be * br_z,
                 HAS_CAND=use_rerank,
                 KC=ctx.rerank_topk if use_rerank else 1,
-                num_warps=4,
+                num_warps=8,
             )
 
         # 4. Projection gradients for index_proj and merged d_q
-        d_index_proj = torch.matmul(
-            q.reshape(-1, key_dim).t(),
-            d_m_io.reshape(-1, index_dim),
-        ).to(index_proj.dtype)
-        d_q_m = torch.matmul(d_m_io, index_proj.to(q.dtype).t()).float()
+        if index_proj.ndim == 3:
+            d_q_m, d_index_proj = fused_per_head_index_proj_bwd(q, d_m_io, index_proj)
+        else:
+            d_index_proj = torch.matmul(
+                q.reshape(-1, key_dim).t(),
+                d_m_io.reshape(-1, index_dim),
+            ).to(index_proj.dtype)
+            d_q_m = torch.matmul(d_m_io, index_proj.to(q.dtype).t()).float()
         d_q = (d_q_read.float() + d_q_static + d_q_m + d_q_dyn).to(q.dtype)
 
         # 5. Owner-parallel rank-coalesced dZ_pre VJP
@@ -1317,6 +1371,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             has_init=has_init,
             chunk_size=write_chunk_size,
             chunk_indices=wcomp["chunk_indices"],
+            boundary_z=boundary_z,
         )
 
         # 6. ONE specialized write-only transition backward with full epilogue & orig-time fusion
@@ -1456,7 +1511,7 @@ def fast_exact_projected_state_routing(
     """Dual-Chunk BF16 Tensor Core Exact Projected State Routing (D)."""
     if index_dim is None:
         index_dim = index_proj.shape[-1]
-    index_proj_use = index_proj[:, :index_dim]
+    index_proj_use = index_proj[..., :index_dim]
     if scale is None:
         scale = q.shape[-1] ** -0.5
     if route_scale is None:
@@ -1475,9 +1530,12 @@ def fast_exact_projected_state_routing(
         addr_n = address.float()
 
     if write_idx is None or (not beta_is_effective and write_gate is None):
-        write_scores = F.linear(k_n.float().mean(dim=2), addr_n) * route_scale
+        if addr_n.ndim == 3:
+            write_scores = torch.einsum("bthk,hek->bte", k_n.float(), addr_n) * (route_scale / float(q.shape[2]))
+        else:
+            write_scores = F.linear(k_n.float().mean(dim=2), addr_n) * route_scale
         if write_idx is None:
-            e_arange = torch.arange(addr_n.shape[0], device=q.device, dtype=write_scores.dtype)
+            e_arange = torch.arange(addr_n.shape[-2], device=q.device, dtype=write_scores.dtype)
             write_idx = (write_scores - tie_break_epsilon * e_arange).argmax(dim=-1)
         if not beta_is_effective and write_gate is None:
             write_gate = torch.sigmoid(write_scores.gather(-1, write_idx.unsqueeze(-1)).squeeze(-1))

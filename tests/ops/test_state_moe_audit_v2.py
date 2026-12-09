@@ -740,3 +740,309 @@ def test_checkpoint_save_resume_equivalence_cuda(tmp_path: Path):
         losses_res.append(float(loss.item()))
 
     assert abs(losses_res[-1] - losses_ref[-1]) < 1e-4
+
+
+@pytest.mark.skipif(not HAS_CUDA, reason="CUDA H20 test")
+@pytest.mark.parametrize("index_dim", [4, 8])
+@pytest.mark.parametrize("has_init", [False, True])
+def test_boundary_index_smallr_and_rev_vjp_parity_cuda(index_dim: int, has_init: bool):
+    """Verify zero-spill small-R fwd and reverse-suffix bwd match legacy owner kernels."""
+    from fla.ops.common.chunk_delta_h import chunk_gated_delta_rule_fwd_h
+    from fla.ops.gated_delta_rule.chunk_fwd_intra import chunk_gated_delta_rule_fwd_intra
+    from fla.ops.state_moe.boundary_tc import (
+        build_write_plan_components,
+        extract_boundary_index_bwd,
+        extract_boundary_index_fwd,
+    )
+    from fla.ops.state_moe.sparse_readout_tc import gather_compact_kvgb
+    from fla.ops.utils import chunk_local_cumsum
+    from fla.ops.utils.constant import RCP_LN2
+
+    device = torch.device("cuda")
+    torch.manual_seed(101 + index_dim + int(has_init) * 10)
+    B, T, H, K, V, E = 2, 256, 4, 64, 128, 8
+    q = torch.randn(B, T, H, K, device=device, dtype=torch.bfloat16)
+    k = F.normalize(torch.randn(B, T, H, K, device=device, dtype=torch.float32), dim=-1).to(torch.bfloat16)
+    v = torch.randn(B, T, H, V, device=device, dtype=torch.bfloat16)
+    g = -F.softplus(torch.randn(B, T, H, device=device, dtype=torch.float32)) * 0.25
+    beta = torch.sigmoid(torch.randn(B, T, H, device=device, dtype=torch.float32)) * 0.5
+    write_idx = torch.randint(0, E, (B, T), device=device, dtype=torch.int32)
+    init_s = torch.randn(B, H, E, K, V, device=device, dtype=torch.bfloat16) * 0.1 if has_init else None
+
+    wcomp = build_write_plan_components(write_idx, E, chunk_size=64)
+    ek, ev, eg, eb = gather_compact_kvgb(k, v, g, beta, wcomp["sorted_token_ids"])
+    eg_cs = chunk_local_cumsum(
+        g=eg, chunk_size=64, scale=RCP_LN2,
+        cu_seqlens=wcomp["cu_seqlens_pad"], chunk_indices=wcomp["chunk_indices"],
+        output_dtype=torch.float32, use_gate=False,
+    )
+    w_wy, u_wy, _ = chunk_gated_delta_rule_fwd_intra(
+        k=ek, v=ev, g=eg_cs, beta=eb,
+        cu_seqlens=wcomp["cu_seqlens_pad"], chunk_indices=wcomp["chunk_indices"], chunk_size=64,
+    )
+    c_init = init_s.permute(0, 2, 1, 3, 4).reshape(B * E, H, K, V).contiguous() if has_init else None
+    cs, eu, _ = chunk_gated_delta_rule_fwd_h(
+        k=ek, w=w_wy, u=u_wy, g=eg_cs, initial_state=c_init, output_final_state=False,
+        chunk_size=64, cu_seqlens=wcomp["cu_seqlens"], chunk_indices=wcomp["chunk_indices"],
+        chunk_offsets=wcomp["chunk_prefix"].to(torch.long),
+    )
+    z_fast = extract_boundary_index_fwd(
+        cs, ek, eu, eg_cs, init_s, wcomp["rank_table"], wcomp["chunk_prefix"], wcomp["chunk_offsets"],
+        refresh_interval=64, num_experts=E, index_dim=index_dim, chunk_size=64, out_dtype=torch.bfloat16,
+        chunk_indices=wcomp["chunk_indices"], chunk_lengths=wcomp["chunk_lengths"], use_fast_smallr=True,
+    )
+    z_leg = extract_boundary_index_fwd(
+        cs, ek, eu, eg_cs, init_s, wcomp["rank_table"], wcomp["chunk_prefix"], wcomp["chunk_offsets"],
+        refresh_interval=64, num_experts=E, index_dim=index_dim, chunk_size=64, out_dtype=torch.bfloat16,
+        chunk_indices=wcomp["chunk_indices"], chunk_lengths=wcomp["chunk_lengths"], use_fast_smallr=False,
+    )
+    assert torch.isfinite(z_fast).all()
+    assert (z_fast.float() - z_leg.float()).abs().max().item() < 2e-2
+
+    grad_z = torch.randn_like(z_fast, dtype=torch.float32)
+    bwd_fast = extract_boundary_index_bwd(
+        grad_z, cs, ek, eu, eg_cs, wcomp["rank_table"], wcomp["chunk_prefix"], wcomp["chunk_offsets"],
+        wcomp["chunk_lengths"],
+        refresh_interval=64, num_experts=E, index_dim=index_dim,
+        num_chunks=int(wcomp["num_chunks"]), num_events=int(wcomp["num_events"]),
+        has_init=has_init, chunk_size=64, chunk_indices=wcomp["chunk_indices"],
+        boundary_z=z_fast, use_fast_smallr=True,
+    )
+    bwd_leg = extract_boundary_index_bwd(
+        grad_z, cs, ek, eu, eg_cs, wcomp["rank_table"], wcomp["chunk_prefix"], wcomp["chunk_offsets"],
+        wcomp["chunk_lengths"],
+        refresh_interval=64, num_experts=E, index_dim=index_dim,
+        num_chunks=int(wcomp["num_chunks"]), num_events=int(wcomp["num_events"]),
+        has_init=has_init, chunk_size=64, chunk_indices=wcomp["chunk_indices"],
+        boundary_z=None, use_fast_smallr=False,
+    )
+    for idx, (gf, gl) in enumerate(zip(bwd_fast, bwd_leg)):
+        if gf is None and gl is None:
+            continue
+        assert torch.isfinite(gf).all(), f"Non-finite grad {idx}"
+        diff = (gf.float() - gl.float()).abs().max().item()
+        scale = max(gl.float().abs().max().item(), 1.0)
+        assert diff / scale < 2.5e-2, f"Grad {idx} mismatch: diff={diff} scale={scale}"
+
+
+@pytest.mark.skipif(not HAS_CUDA, reason="CUDA H20 test")
+@pytest.mark.parametrize("has_init", [False, True])
+@pytest.mark.parametrize("rows_per_task", [256, 32])
+def test_split_readout_vjp_parity_cuda(has_init: bool, rows_per_task: int):
+    """Verify split zero-spill readout VJP matches monolithic VJP across single/multi-split and init states."""
+    from fla.ops.common.chunk_delta_h import chunk_gated_delta_rule_fwd_h
+    from fla.ops.gated_delta_rule.chunk_fwd_intra import chunk_gated_delta_rule_fwd_intra
+    from fla.ops.state_moe.boundary_tc import (
+        build_read_plan_from_write_components,
+        build_write_plan_components,
+    )
+    from fla.ops.state_moe.sparse_readout_tc import (
+        compact_owner_readout_vjp_tc,
+        gather_compact_kvgb,
+    )
+    from fla.ops.utils import chunk_local_cumsum
+    from fla.ops.utils.constant import RCP_LN2
+
+    device = torch.device("cuda")
+    torch.manual_seed(202 + int(has_init) * 7 + rows_per_task)
+    B, T, H, K, V, E = 2, 256, 4, 64, 128, 8
+    q = F.normalize(torch.randn(B, T, H, K, device=device, dtype=torch.float32), dim=-1).to(torch.bfloat16)
+    k = F.normalize(torch.randn(B, T, H, K, device=device, dtype=torch.float32), dim=-1).to(torch.bfloat16)
+    v = torch.randn(B, T, H, V, device=device, dtype=torch.bfloat16)
+    g = -F.softplus(torch.randn(B, T, H, device=device, dtype=torch.float32)) * 0.2
+    beta = torch.sigmoid(torch.randn(B, T, H, device=device, dtype=torch.float32)) * 0.5
+    write_idx = torch.randint(0, E, (B, T), device=device, dtype=torch.int32)
+    read_idx = torch.topk(torch.randn(B, T, E, device=device), k=2, dim=-1).indices.to(torch.int32)
+    read_weight = torch.softmax(torch.randn(B, T, 2, device=device), dim=-1)
+    grad_out = torch.randn(B, T, H, V, device=device, dtype=torch.bfloat16)
+    init_s = torch.randn(B, H, E, K, V, device=device, dtype=torch.bfloat16) * 0.1 if has_init else None
+
+    wcomp = build_write_plan_components(write_idx, E, chunk_size=64)
+    ek, ev, eg, eb = gather_compact_kvgb(k, v, g, beta, wcomp["sorted_token_ids"])
+    eg_cs = chunk_local_cumsum(
+        g=eg, chunk_size=64, scale=RCP_LN2,
+        cu_seqlens=wcomp["cu_seqlens_pad"], chunk_indices=wcomp["chunk_indices"],
+        output_dtype=torch.float32, use_gate=False,
+    )
+    w_wy, u_wy, _ = chunk_gated_delta_rule_fwd_intra(
+        k=ek, v=ev, g=eg_cs, beta=eb,
+        cu_seqlens=wcomp["cu_seqlens_pad"], chunk_indices=wcomp["chunk_indices"], chunk_size=64,
+    )
+    c_init = init_s.permute(0, 2, 1, 3, 4).reshape(B * E, H, K, V).contiguous() if has_init else None
+    cs, eu, _ = chunk_gated_delta_rule_fwd_h(
+        k=ek, w=w_wy, u=u_wy, g=eg_cs, initial_state=c_init, output_final_state=False,
+        chunk_size=64, cu_seqlens=wcomp["cu_seqlens"], chunk_indices=wcomp["chunk_indices"],
+        chunk_offsets=wcomp["chunk_prefix"].to(torch.long),
+    )
+    plans = build_read_plan_from_write_components(wcomp, read_idx, E, chunk_size=64, has_initial_state=has_init)
+    common = dict(
+        grad_output=grad_out, q=q, event_k=ek, event_v_new=eu, event_g_cumsum=eg_cs,
+        chunk_states=cs, initial_state=init_s, read_weight=read_weight,
+        chunk_offsets=plans.chunk_offsets, chunk_lengths=plans.chunk_lengths,
+        owner_offsets=plans.owner_offsets, task_edge_ids=plans.task_edge_ids,
+        task_owner_local_rank=plans.task_owner_local_rank,
+        num_chunks=plans.num_chunks, num_edges=plans.num_edges, chunk_size=64,
+        scale=K**-0.5, init_offsets=plans.init_offsets, num_streams=B * E,
+        query_tile=64, rows_per_task=rows_per_task, bv=64, keep_fp32_grads=True,
+    )
+    out_split = compact_owner_readout_vjp_tc(**common, use_split_vjp=True)
+    out_mono = compact_owner_readout_vjp_tc(**common, use_split_vjp=False)
+    for idx, (gs, gm) in enumerate(zip(out_split, out_mono)):
+        if gs is None and gm is None:
+            continue
+        assert torch.isfinite(gs).all(), f"Non-finite split grad {idx}"
+        diff = (gs.float() - gm.float()).abs().max().item()
+        scale = max(gm.float().abs().max().item(), 1.0)
+        assert diff / scale < 5e-3, f"Split VJP grad {idx} mismatch: diff={diff} scale={scale}"
+
+
+@pytest.mark.skipif(not HAS_CUDA, reason="CUDA H20 test")
+@pytest.mark.parametrize("arch_mode", ["d", "b"])
+def test_per_head_address_and_index_proj_parity_and_causality_cuda(arch_mode: str):
+    """Verify per_head_address + per_head_index_proj fwd/bwd, causality, and prefill/decode split parity."""
+    from fla.layers.state_moe_unified import UnifiedStateMoELayer
+    from fla.models.utils import Cache
+
+    device = torch.device("cuda")
+    torch.manual_seed(303 if arch_mode == "d" else 404)
+    layer = UnifiedStateMoELayer(
+        hidden_size=256,
+        num_heads=4,
+        head_dim=64,
+        expand_v=2.0,
+        num_experts=8,
+        arch_mode=arch_mode,
+        read_topk=2,
+        index_dim=4,
+        rms_norm_dynamic=True,
+        write_gate_mode="softmax_calibrated",
+        router_bias_mode="deadzone",
+        per_head_address=True,
+        per_head_index_proj=True,
+        mask_unwritten_reads=True,
+        layer_idx=0,
+    ).to(device=device, dtype=torch.bfloat16)
+    assert tuple(layer.route_keys.shape) == (4, 8, 64)
+    assert tuple(layer.index_proj.shape) == (4, 64, 4)
+
+    # 1. Forward + backward finite non-zero gradients
+    x = torch.randn(2, 128, 256, device=device, dtype=torch.bfloat16, requires_grad=True)
+    y, _, _ = layer(x, use_cache=False)
+    loss = y.float().square().mean()
+    loss.backward()
+    assert torch.isfinite(x.grad).all()
+    assert layer.route_keys.grad is not None and torch.isfinite(layer.route_keys.grad).all()
+    assert layer.route_keys.grad.abs().max().item() > 0.0
+    assert layer.index_proj.grad is not None and torch.isfinite(layer.index_proj.grad).all()
+    assert layer.index_proj.grad.abs().max().item() > 0.0
+
+    # 2. Strict prefix causality
+    layer.eval()
+    with torch.no_grad():
+        x1 = torch.randn(1, 128, 256, device=device, dtype=torch.bfloat16)
+        x2 = x1.clone()
+        x2[:, 64:, :] = torch.randn_like(x2[:, 64:, :])
+        y1, _, _ = layer(x1, use_cache=False)
+        y2, _, _ = layer(x2, use_cache=False)
+        assert (y1[:, :64] - y2[:, :64]).abs().max().item() < 1e-5
+
+        # 3. Prefill + step-by-step decode split parity
+        cache = Cache()
+        y_pre, _, cache = layer(x1[:, :64], past_key_values=cache, use_cache=True)
+        dec_outs = [y_pre]
+        for t in range(64, 80):
+            yt, _, cache = layer(x1[:, t : t + 1], past_key_values=cache, use_cache=True)
+            dec_outs.append(yt)
+        y_split = torch.cat(dec_outs, dim=1)
+        diff_pre = (y_split[:, :64].float() - y1[:, :64].float()).abs().max().item()
+        diff_dec = (y_split[:, 64:80].float() - y1[:, 64:80].float()).abs().max().item()
+        assert diff_pre < 5e-2, f"Prefill mismatch: {diff_pre}"
+        assert diff_dec < 8e-2, f"Decode mismatch: {diff_dec}"
+
+
+@pytest.mark.skipif(not HAS_CUDA, reason="CUDA H20 test")
+@pytest.mark.parametrize("rms_norm", [False, True])
+@pytest.mark.parametrize("gamma_3d", [False, True])
+def test_fused_dyn_score_top2_written_mask_parity_cuda(rms_norm: bool, gamma_3d: bool):
+    """Verify fused_dyn_score_top2 fwd/bwd with causal written_mask matches PyTorch autograd."""
+    from fla.ops.state_moe.fused_router_gate import (
+        fused_dyn_score_top2_bwd,
+        fused_dyn_score_top2_fwd,
+    )
+    from fla.ops.state_moe.recurrent_decode import compute_causal_written_mask
+
+    device = torch.device("cuda")
+    torch.manual_seed(505 + int(rms_norm) * 10 + int(gamma_3d))
+    B, T, H, E = 2, 128, 8, 16
+    scale = 64**-0.5
+    bm = torch.randn(B, T, E, device=device, dtype=torch.float32, requires_grad=True)
+    dyn = torch.randn(B, T, H, E, device=device, dtype=torch.float32, requires_grad=True)
+    gamma = (
+        torch.rand(B, T, H, device=device, dtype=torch.float32) * 0.5 + 0.1
+        if gamma_3d
+        else torch.rand(H, device=device, dtype=torch.float32) * 0.5 + 0.1
+    ).detach().requires_grad_(True)
+    write_idx = torch.randint(0, E, (B, T), device=device, dtype=torch.int32)
+    wm = compute_causal_written_mask(write_idx, E, has_initial_state=False)
+    # Include a fully-unwritten row to verify zero-gradient masking
+    wm[0, 0, :] = False
+    d_rw = torch.randn(B, T, 2, device=device, dtype=torch.float32)
+    d_scores_ext = torch.randn(B, T, E, device=device, dtype=torch.float32) * 0.1
+
+    # Reference PyTorch autograd
+    if rms_norm:
+        inv_rms_ref = torch.rsqrt((dyn * dyn).mean(dim=-1, keepdim=True) + 1e-6)
+        dyn_eff_ref = dyn * inv_rms_ref * scale
+    else:
+        dyn_eff_ref = dyn
+    g_b = gamma.unsqueeze(-1) if gamma_3d else gamma.view(1, 1, H, 1)
+    dyn_mean_ref = (g_b * dyn_eff_ref).mean(dim=2)
+    scores_ref = torch.where(wm, bm + dyn_mean_ref, torch.full_like(bm, -1.0e4))
+    ridx_ref = torch.topk(scores_ref.detach(), 2, dim=-1, sorted=True).indices.to(torch.int32)
+    rw_ref = torch.softmax(scores_ref.gather(-1, ridx_ref.long()), dim=-1)
+    loss_ref = (rw_ref * d_rw).sum() + (scores_ref * d_scores_ext).sum()
+    dbm_ref, ddyn_ref, dgam_ref = torch.autograd.grad(loss_ref, (bm, dyn, gamma))
+
+    inv_rms_f, dm_f, sc_f, ridx_f, rw_f = fused_dyn_score_top2_fwd(
+        bm.detach(), dyn.detach(), gamma.detach(),
+        scale=scale, rms_norm_dynamic=rms_norm, compute_top2=True, written_mask=wm,
+    )
+    dbm_f, ddyn_f, dgam_f = fused_dyn_score_top2_bwd(
+        d_rw, ridx_f, rw_f, d_scores_ext, None, None,
+        dyn.detach(), inv_rms_f, gamma.detach(),
+        scale=scale, rms_norm_dynamic=rms_norm, written_mask=wm,
+    )
+    assert (sc_f - scores_ref.detach()).abs().max().item() < 1e-5
+    assert (rw_f - rw_ref.detach()).abs().max().item() < 1e-5
+    assert (dbm_f - dbm_ref).abs().max().item() < 1e-4
+    assert (ddyn_f - ddyn_ref).abs().max().item() < 1e-4
+    assert (dgam_f - dgam_ref).abs().max().item() < 1e-3
+
+
+@pytest.mark.skipif(not HAS_CUDA, reason="CUDA H20 test")
+@pytest.mark.parametrize("index_dim", [4, 8, 16])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+def test_fused_per_head_index_proj_parity_cuda(index_dim: int, dtype: torch.dtype):
+    """Verify zero-transpose Triton per-head index_proj fwd/bwd matches torch.einsum."""
+    from fla.ops.state_moe.fused_router_gate import (
+        fused_per_head_index_proj_bwd,
+        fused_per_head_index_proj_fwd,
+    )
+
+    device = torch.device("cuda")
+    torch.manual_seed(606 + index_dim)
+    B, T, H, K = 2, 512, 8, 64
+    q = torch.randn(B, T, H, K, device=device, dtype=dtype)
+    p = torch.randn(H, K, index_dim, device=device, dtype=dtype)
+    d_m = torch.randn(B, T, H, index_dim, device=device, dtype=dtype)
+
+    m_ref = torch.einsum("bthk,hkr->bthr", q.float(), p.float())
+    dq_ref = torch.einsum("bthr,hkr->bthk", d_m.float(), p.float())
+    dp_ref = torch.einsum("bthk,bthr->hkr", q.float(), d_m.float())
+
+    m_tr = fused_per_head_index_proj_fwd(q, p)
+    dq_tr, dp_tr = fused_per_head_index_proj_bwd(q, d_m, p)
+    rtol = 1e-2 if dtype == torch.bfloat16 else 1e-4
+    assert (m_tr.float() - m_ref).abs().max().item() / max(m_ref.abs().max().item(), 1.0) < rtol
+    assert (dq_tr.float() - dq_ref).abs().max().item() / max(dq_ref.abs().max().item(), 1.0) < rtol
+    assert (dp_tr.float() - dp_ref).abs().max().item() / max(dp_ref.abs().max().item(), 1.0) < (5e-3 if dtype == torch.bfloat16 else 1e-5)

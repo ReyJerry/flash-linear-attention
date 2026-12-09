@@ -253,6 +253,8 @@ def build_model_from_ckpt(
         dyn_tau=float(cfg.get("dyn_tau", 0.05)),
         num_shared_heads=int(cfg.get("num_shared_heads", 0)),
         shared_address=bool(cfg.get("shared_address", True)),
+        per_head_address=bool(cfg.get("per_head_address", False)),
+        per_head_index_proj=bool(cfg.get("per_head_index_proj", False)),
         fuse_abg_proj=bool(cfg.get("fuse_abg_proj", False)),
         opt_gdn_layers=bool(cfg.get("opt_gdn_layers", False)),
         mask_unwritten_reads=bool(cfg.get("mask_unwritten_reads", False)),

@@ -535,6 +535,8 @@ def chunk_bwd_wy_write_only_unpack(
     v_out_dtype: torch.dtype | None = None,
     g_out_dtype: torch.dtype = torch.float32,
     beta_out_dtype: torch.dtype = torch.float32,
+    bv: int | None = None,
+    num_warps: int = 4,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Write-only WY/UT backward + fused readout/boundary epilogue + reverse cumsum + direct unpack."""
     B_c, T_c, H, K = k.shape
@@ -548,8 +550,7 @@ def chunk_bwd_wy_write_only_unpack(
     dg_out = torch.empty((batch, length, HV), device=device, dtype=g_out_dtype)
 
     BK = min(64, max(16, triton.next_power_of_2(K)))
-    BV = min(128, max(16, triton.next_power_of_2(V)))
-    num_warps = 4
+    BV = min(128, max(16, triton.next_power_of_2(V))) if bv is None else int(bv)
     num_stages = 2 if (BK <= 64 and BV <= 128) else 1
 
     _chunk_bwd_wy_write_only_unpack_kernel[(NT, B_c * HV)](

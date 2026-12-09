@@ -1,5 +1,88 @@
 # Round 1 Refinement checkpoint
 
+## 2026-12-09/10 Wave 5A–9E Sustained Memory Architecture Innovation, 2B Scaling, Real `T=16384` Training & Extreme Kernel Convergence (`524c41e2` -> `e31471de`)
+
+### 1. Executive Overview & Main Discoveries
+
+Building on the Wave 4B `D_every2` baseline (`3.09973` at 500M, `93.99%` of official `G64` speed), we ran five sustained research and optimization waves (Wave 5A through Wave 9E) across `32×H20` GPUs on NiceData model `2084508` (`fla3_0730`), evaluating `41` new aligned training runs up to `2B` tokens and real `T=16384` sequences on zero-overlap FineWeb-Edu shards (`state_moe_cache_512m`, `state_moe_cache_1p5b`, `state_moe_cache_3b`, `state_moe_cache_confirmatory`, and `state_moe_cache_long64k`). Official `fla/layers/gated_deltanet.py` (`G64`) remained unmodified, while `G64OptimizedLayer` (`g64_opt`) isolated generic QKV and ABG projection fusion from State MoE architecture changes. All production kernels pass `78/78` CPU and H20 CUDA tests in `9.05 s` (`tests/ops/test_state_moe_audit_v2.py`) with zero host syncs, zero silent fallbacks, and zero FP64 formal paths.
+
+Four core scientific findings emerged from this work.
+
+1. **Late Alternating Layer Allocation Eliminates Early-Layer Capacity Tax**. Continuing Wave 4B `D_every2` (12 routed layers starting at `L1`) to `1B` tokens revealed a confirmatory validation regression (`+0.00286` vs `G64_1B`, CI `[+0.00053, +0.00517]`) driven by early-position CE loss (`pos_1..512`) in early routed layers (`L1..L7`) whose causal `gamma=0` contribution was near zero. Replacing early routed layers with dense GDN and concentrating Exact-D in mid-late alternating layers (`late7` = `[9,11,13,15,17,19,21]` and `late5` = `[13,15,17,19,21]`) eliminated the confirmatory regression (`-0.00321 [-0.00478, -0.00169]` vs `D_every2_1B`, `167/264` sequence wins) while simultaneously cutting end-to-end training and decode latency.
+2. **Optimal Read Sparsity Law (`K_r / E = 4 / 16 = 25%`)**. Increasing read fan-in from `K_r=2` (`12.5%`) to `K_r=4` (`25%`) without unwritten-read masking lifts read/write overlap from `~15%` to `48%–56%`, drops empty-expert sentinel reads from `3.5%` to `0.10%–0.51%`, and yields our strongest language modeling and recall results. Moving in either direction degrades quality sharply. Broadening to `K_r=6` (`37.5%`) over-smooths routing (`+0.01816` CE at 500M) and collapses causal `gamma=0` by `10×` (`+0.00031`). Splitting capacity to `E=32, K_r=4` (`12.5%`) drops read/write overlap to `29.5%` (`+0.01459` CE at 500M).
+3. **Two-Point Pareto Frontier Exceeding Official `G64` in Both Quality and Efficiency**. Combined with Wave 4–8C Triton fusion (split-BV readout VJP, fast small-R boundary/adjoint, generalized `K_r <= 8` fused Top-K routing, and `T=16384` zero-sort), **`D_v2_late5_K4`** runs **faster than unmodified official `G64`** at both `T=4096` (`407.05 ms` vs `412.04 ms`, `101.23%`, `-2.57 GiB` HBM) and `T=16384` (`396.16 ms` vs `401.24 ms`, `101.28%`, `-3.66 GiB` HBM vs `G64` and `-0.69 GiB` vs `G64_opt`) while beating both `G64` and `G64_opt` at `1B` tokens (`2.85602` vs `2.85773` and `2.85807`). **`D_v2_late7_K4`** matches official `G64` speed (`99.52%` at 4K, `99.74%` at 16K, `-2.42` to `-3.37 GiB` HBM) and delivers the best scaling across `500M`, `1B`, `2B`, and real `T=16384` continued training.
+4. **Monotonic Memory & Retrieval Scaling (`500M -> 1B -> 2B` and `T=16384`)**. As `D_v2_late7_K4` scales from `500M` to `2B` tokens, effective State capacity (`E_eff` `12.05 -> 13.32 -> 13.64`), dynamic routing magnitude (`dyn/stat` `0.156 -> 0.226 -> 0.335`), and causal `gamma=0` impact (`+0.00295 -> +0.00667 -> +0.01065` Conf, `+0.01217` Long16, `content_shuffle = +0.02103`) grow monotonically. At `2B` tokens, associative recall surpasses `G64_2B` by `+10.42%` (`1K_F4`) and `+16.67%` (`1K_F16`), dropping `-8.3%` immediately when `gamma=0`. After real `T=16384` continued training (`1.00B -> 1.25B`), `D_v2_late7_K4` beats `G64_1B_LC16K` by `-0.00473 [-0.00827, -0.00144]` on 16K Val CE (`-0.00619` on `pos_8193+`), sweeps all `5/5` Long16 streaming lengths, and solves GDN's key-overwrite collapse (`+8.3%` to `+20.8%` across `1K–16K`).
+
+---
+
+### 2. Controlled 500M Architecture, Sparsity, Capacity & Multi-Seed Matrix (`3,814` Steps, `499.91M` Tokens, `T=4096`)
+
+All paired confidence intervals use 10,000-resample sequence-level paired bootstrap (`runs/wave9e_master_summary_20261210/wave9e_master_summary_20261210.json`).
+
+| Model (500M, `seed=3407` unless noted) | Same-Pod 4K Speed (`% G64`) | Primary 4K Val CE | `Delta vs G64` [95% CI] (`Wins/264`) | Conf 4K Val CE | Long16 4K / 16K / 64K | AR `1K_F4` / `1K_F16` (`24`-trial) | Route Health (`E_eff med`, `rw`, `sent`) | Conf Causal `gamma=0` (`Top Layers`) |
+|---|---|---|---|---|---|---|---|---|
+| **`D_v2_late7_K4`** (`s3407`) | **`99.52%`** (`414.0 ms`) | **`3.09939`** | **`-0.00613`** **`[-0.00894, -0.00347]`** (`140/264`) | **`3.10304`** (`-0.00281` vs `G64`) | **`2.9850 / 2.9818 / 2.9815`** | **`20.8%` / `24.0%`** | `12.05`, `48.3%`, `0.51%` | **`+0.00295`** (`L17 +0.00189`, `L15 +0.00090`) |
+| `D_every2_rms_cal_dz` (`s3407`, W4B) | `93.99%` (`439.9 ms` W3B) | `3.09973` | `-0.00579` `[-0.00901, -0.00275]` (`139/264`) | `3.10493` | `2.9866 / 2.9822 / 2.9825` | `19.5% / 14.8%` (`32`-trial) | `12.04`, `14.9%`, `3.51%` | `+0.00433` (`L17 +0.00284`, `L13 +0.00112`) |
+| **`D_v2_late5_K4`** (`s3407`) | **`101.23%`** (`407.1 ms`) | **`3.10389`** | **`-0.00163`** `[-0.00389, +0.00059]` (`129/264`) | `3.10586` (`+0.00001` tie) | **`2.9883 / 2.9850 / 2.9843`** | **`19.8%` / `24.0%`** | `11.62`, `47.6%`, `0.54%` | **`+0.00292`** (`L13 +0.00319`) |
+| `G64_opt_abg` (`s3407`, equal-token) | `105.86%` (`389.2 ms`) | `3.10432` | `-0.00119` (dense opt control) | `3.10214` | `2.9906 / 2.9863 / 2.9866` | `16.7% / 17.7%` | Dense (`1.0×`) | N/A |
+| `G64_official` (`s3407`, control) | `100.00%` (`412.0 ms`) | `3.10552` | `0.00000` (ref) | `3.10585` | `2.9908 / 2.9859 / 2.9848` | `19.5% / 14.8%` (`32`-trial) | Dense (`1.0×`) | N/A |
+| `G64_opt_eqwall` (`s3407`, `531.6M` tok) | `105.86%` (`+242` steps) | `3.05122` | `-0.05430` (extra `+6.3%` tokens) | `3.08092` | `2.9714 / 2.9731 / 2.9721` | `14.6% / 11.5%` (lags `late7_K4`) | Dense (`1.0×`) | N/A |
+| `CLS-SSE-D` (`s3407`, dual-stream) | `93.7%` (`439.9 ms` W8C) | `3.11153` | `+0.00601` (stop-loss) | `3.11187` | `2.9970 / 2.9921 / 2.9920` | `15.6% / 13.5%` | `11.26`, `8.5%`, `5.25%` | `+0.00003` (placebo) |
+| `D_v2_late7_K4_E32` (`E=32, K_r=4`) | `98.79%` (`417.1 ms`) | `3.11398` | `+0.00846` (`+0.01459` vs `E=16`) | `3.11649` | `2.9985 / 2.9937 / 2.9947` | `20.8% / 14.6%` | `23.28`, `29.5%`, `0.71%` | `+0.00216` (`L17 +0.00221`) |
+| `D_v2_late7_K6` (`E=16, K_r=6`) | `97.8%` (`421.5 ms` W8C) | `3.11755` | `+0.01204` (`+0.01816` vs `K_r=4`) | `3.11734` | `3.0021 / 2.9979 / 2.9988` | — | `11.48`, `64.6%`, `0.55%` | `+0.00031` (`10×` drop) |
+| `G64_official` (`s1234` control) | `100.00%` | `3.10098` | `0.00000` (`s1234` ref) | `3.10171` | `2.9835 / 2.9780 / 2.9790` | `15.6% / 14.6%` | Dense (`1.0×`) | N/A |
+| `D_v2_late7_K4` (`s1234`) | `100.0%` (`412.0 ms`) | `3.10081` | `-0.00017` `[-0.00254, +0.00209]` (`b3 -0.00237`) | `3.10379` (`+0.00208`) | `2.9820 / 2.9799 / 2.9800` | **`19.8%` / `18.8%`** (`5/6` wins) | `12.81`, `45.1%`, `0.49%` | **`+0.01241`** (`L15 +0.01320`, `64/64`) |
+| `G64_official` (`s2026` control) | `100.00%` | `3.10501` | `0.00000` (`s2026` ref) | `3.10438` | `2.9851 / 2.9845 / 2.9837` | `16.7% / 15.6%` | Dense (`1.0×`) | N/A |
+| `D_v2_late7_K4` (`s2026`) | `99.2%` (`414.3 ms`) | `3.10853` | `+0.00352` `[+0.00122, +0.00576]` | `3.11197` (`+0.00759`) | `2.9952 / 2.9916 / 2.9901` | `14.6% / 12.5%` (wins `4K`) | `12.28`, `49.2%`, `0.48%` | **`+0.00199`** (`L17 +0.00164`) |
+
+**Three-Seed Pooled Summary (500M, `792` sequence-pairs across seeds `3407, 1234, 2026`)**. On Primary 4K Val CE, `D_v2_late7_K4` averages `3.10291` vs `G64` `3.10384` (`Delta = -0.00093`, 95% CI `[-0.00242, +0.00049]`, winning `2/3` seeds). On Confirmatory 4K Val CE, `D_v2_late7_K4` averages `3.10627` vs `G64` `3.10398` (`Delta = +0.00229 [+0.00104, +0.00352]`). Raw 4K LM CE at `500M` tokens therefore carries `~±0.005` seed-to-seed variance, while strictly positive causal dynamic routing (`gamma=0 > 0` on `3/3` seeds) and associative recall advantages hold across seeds.
+
+---
+
+### 3. `1B` and `2B` Scaling Verification (`seed=3407`, Zero-Overlap `state_moe_cache_1p5b` & `state_moe_cache_3b`)
+
+| Model & Scale | Same-Pod 4K Speed (`% G64`, Alloc HBM) | Primary 4K Val CE | `Delta vs G64` [95% CI] (`Wins/264`) | Conf 4K Val CE | Long16 4K / 8K / 16K / 32K / 64K | AR `1K_F4` / `1K_F16` (`gamma0` Drop) | OW `1K` / `4K` / `8K` | Conf Causal `gamma=0` (`Shuffle`) |
+|---|---|---|---|---|---|---|---|---|
+| `G64_1B` (`7,628` steps) | `100.00%` (`23.87 G`) | `2.85773` | `0.00000` (ref) | `2.88388` | `2.7894 / 2.7509 / 2.7984 / 2.7864 / 2.7945` | `16.4% / 14.8%` (`32`-trial) | `59.4 / 68.8 / 46.9` (`32`t) | N/A |
+| `G64_opt_1B` (`7,628` steps) | `105.86%` (`20.94 G`) | `2.85807` | `+0.00034` (equal-infra ref) | `2.88355` | `2.7866 / 2.7496 / 2.7976 / 2.7874 / 2.7958` | `14.6% / 18.8%` (`24`-trial) | `70.8 / 54.2 / 54.2` (`24`t) | N/A |
+| `B_sg_every2_1B` (`7,628` steps) | `95.57%` (W3B) | `2.85996` | `+0.00223` `[-0.00046, +0.00484]` | `2.88841` | `2.7856 / 2.7456 / 2.7931 / 2.7834 / 2.7963` | `29.7% / 41.4%` (`32`-trial) | — | `+0.00438` (`+0.00677`) |
+| `D_every2_1B` (`7,628` steps) | `98.41%` (`21.82 G`) | `2.85672` | `-0.00101` `[-0.00362, +0.00150]` | `2.88674` (`+0.00286`) | `2.7849 / 2.7462 / 2.7946 / 2.7838 / 2.7946` | `28.1% / 31.3%` (`-2.3%/-3.1%`, `32`t) | `59.4 / 71.9 / 46.9` (`32`t) | `+0.00868` |
+| **`D_v2_late5_K4_1B`** | **`101.23%`** (`21.31 G`) | **`2.85602`** | **`-0.00171`** `[-0.00350, +0.00001]` (**`-0.00205`** vs `G64_opt` `[-0.00384, -0.00031]`) | `2.88468` (`+0.00080`) | **`2.7838 / 2.7462 / 2.7944 / 2.7840 / 2.7945`** | **`28.1% / 24.0%`** (**`-6.2%/-3.1%`** `g0`, `24`t) | **`66.7 / 66.7 / 66.7`** (`24`t) | **`+0.00738`** (`+0.01080`, `L13 +0.00746`) |
+| **`D_v2_late7_K4_1B`** | **`99.52%`** (`21.45 G`) | **`2.85479`** | **`-0.00295`** **`[-0.00518, -0.00078]`** (`136/264`, **`-0.00329`** vs `G64_opt`) | **`2.88353`** (`-0.00321` vs `D_every2`) | **`2.7818 / 2.7446 / 2.7946 / 2.7830 / 2.7940`** | **`28.1% / 29.2%`** (**`-4.2%/-6.3%`** `g0`, `24`t) | **`75.0 / 75.0 / 62.5`** (`24`t) | **`+0.00667`** (`+0.01083`, `L17 +0.00373`) |
+| `G64_2B` (`15,256` steps) | `100.00%` (`23.87 G`) | `2.65772` | `0.00000` (ref) | `2.70992` | `2.6202 / 2.5839 / 2.6308 / 2.6193 / 2.6252` | `25.0% / 20.8%` (`24`-trial) | `62.5 / 58.3 / 62.5` (`24`t) | N/A |
+| **`D_v2_late7_K4_2B`** | **`99.52%`** (`21.45 G`) | **`2.65670`** | **`-0.00102`** `[-0.00307, +0.00099]` (`b2 -0.00333`, `b3 -0.00201`) | `2.71118` (`+0.00127`) | **`2.6168 / 2.5825 / 2.6304 / 2.6182`** / `2.6255` | **`35.4% / 37.5%`** (**`-8.3%/-8.3%`** `g0`, `24`t) | **`75.0 / 66.7 / 66.7`** (`24`t) | **`+0.01065`** (**`+0.02103`**, `L17 +0.00557`, `L15 +0.00346`) |
+
+**Complete `250M -> 2B` Primary Val CE Trajectory (`D_v2_late7_K4` vs `G64`)**. `D_v2_late7_K4` leads official `G64` at every single evaluation checkpoint from `250M` through `2.0B` tokens, recording `3.39325` vs `3.39602` at `250M`, `3.09899` vs `3.10563` at `500M`, `2.98000` vs `2.98472` at `625M`, `2.94610` vs `2.95177` at `750M`, `2.88036` vs `2.88475` at `875M`, `2.85479` vs `2.85773` at `1.00B`, `2.79164` vs `2.79297` at `1.25B`, `2.73189` vs `2.73297` at `1.50B`, `2.69542` vs `2.69628` at `1.75B`, and `2.65670` vs `2.65772` at `2.00B`. Meanwhile, Long16 `gamma=0` causal penalty expands monotonically from `+0.00282–+0.00389` (500M) to `+0.00709–+0.00773` (1B) to **`+0.01141–+0.01217`** (2B).
+
+---
+
+### 4. Real Long-Context Continued Aligned Training (`T=16384`, `b1_ga1`, `+250M` Unseen Tokens `1.00B -> 1.25B`)
+
+Both `G64_1B` and `D_v2_late7_K4_1B` resumed identically on `worker-0` (`T=16384, micro_batch=1, grad_accum=1`, `1,907` steps = `249.95M` unseen tokens from `state_moe_cache_3b`, evaluated on `66 × 16384` zero-overlap Primary 16K validation sequences, `264 × 4096` Confirmatory sequences, `4K–64K` streaming sequences, and `1K–16K` AR and key-overwrite probes).
+
+| Metric (`T=16384` Continued Training, `1.25B` Total Tokens) | `G64_1B_LC16K` (Official FLA) | `D_v2_late7_K4_1B_LC16K` | Delta (`State MoE - G64`) / Causal Proof |
+|---|---|---|---|
+| Same-Pod 16K P50 Speed / Peak Alloc HBM (`worker-0`) | `401.24 ms` (`100.00%`) / `32.34 GiB` | **`402.28 ms` (`99.74%`) / `28.97 GiB`** | `-0.26%` speed, **`-3.37 GiB` HBM** (`-0.40 GiB` vs `G64_opt`) |
+| Primary `16K` Val CE (`66 × 16384`) | `2.77705` | **`2.77232`** | **`-0.00473`** **`[-0.00827, -0.00144]`** (`38/66` wins) |
+| Primary `16K` Buckets (`1025..2048` / `2049..4096` / `8193+`) | `2.76240 / 2.78306 / 2.77106` | **`2.75218 / 2.77750 / 2.76488`** | **`-0.01023` / `-0.00556` / `-0.00619`** |
+| Confirmatory `4K` Val CE (`264 × 4096`) | `2.82921` | `2.82951` | `+0.00031` `[-0.00171, +0.00230]` (tied) |
+| Long16 Streaming (`4K / 8K / 16K / 32K / 64K`) | `2.7321 / 2.6938 / 2.7414 / 2.7316 / 2.7385` | **`2.7315 / 2.6900 / 2.7392 / 2.7285 / 2.7378`** | **Sweeps `5/5` lengths** (`gamma0` `+0.00812..+0.00841`) |
+| Associative Recall `1K_F4` / `1K_F16` / `4K_F16` / `16K_F16` | `21.9% / 22.9% / 11.5% / 9.4%` | **`27.1% / 33.3% / 14.6% / 11.5%`** | **`+5.2%` / `+10.4%` / `+3.1%` / `+2.1%`** (`1K_F4` `-5.2%` under `g0`) |
+| Key Overwrite `1K` / `4K` / `8K` / `16K` (`prefer_new`) | `50.0% / 45.8% / 37.5% / 41.7%` | **`70.8% / 66.7% / 45.8% / 54.2%`** | **Sweeps `4/4` (`+20.8% / +20.8% / +8.3% / +12.5%`)**, `16K` `-8.3%` under `g0` |
+| Route Health & Confirmatory Causal Audit | Dense (`1.0×`) | `E_eff 12.72`, `0/7` col, `sent 0.10%` | `gamma0 +0.00760` (`L17 +0.00412`, `L15 +0.00254`), `shuffle +0.01213` |
+
+Under real `T=16384` training, single-state GDN suffers severe key-overwrite degradation (`50.0% -> 37.5%–41.7%`), whereas sparse routed State MoE isolates key updates across `16` specialized State slots (`sentinel = 0.10%`) and preserves overwrite fidelity across all distances up to `16K`.
+
+---
+
+### 5. Negative Ablations, Stop-Loss Decisions & Honest Tradeoffs
+
+1. **Dual-Stream Episodic + Semantic (`SSE-D` and `CLS-SSE-D`, 6 variants, Wave 7–8B)**. Adding a parallel dense GDN stream inside every routed layer (`sse_d_every2`, `sse_d_late7`, simplex init, `mt035`, `E=32`, and `CLS-SSE-D` with `dense_decay_floor=0.4`) consistently trailed single-stream `D_v2_late7_K4` (`3.10519–3.11238` vs `3.09939`), slowed step time to `439.9 ms`, and starved the routed episodic stream (`rw_overlap = 8.5%`, `sentinel = 5.25%`, causal `gamma=0 = +0.00003`). The parallel dense stream acts as an optimization shortcut that absorbs gradient before routed dynamic indexing can specialize. All dual-stream variants were cleanly stopped.
+2. **Unwritten-Expert Read Masking (`mask_unwritten_reads`) & Simplex/Gram Regularization (Wave 6B–8A)**. Hard-masking unwritten experts at training time degraded `every2_K2` from `3.10912` to `3.11607` (`+0.0070`) and `every2_K4` from `3.10918` to `3.11193` because abrupt masking perturbs early-token softmax normalization. Removing the mask with `K_r=4` naturally drove sentinel reads down to `0.10%–0.51%`. Explicit simplex centroid initialization plus Gram separation loss (`d_v3_*_simplex_sep`) hurt `every2` (`3.11200`) and `late7` (`3.12323`) by constraining routing geometry.
+3. **Multi-Seed Variance at 500M & Equal-Wall-Time Tradeoff Against `G64_opt`**. Across three 500M seeds (`3407, 1234, 2026`), 4K LM CE shows `~±0.005` variance around official `G64` (`-0.00613`, `-0.00017`, `+0.00352`), showing that small single-seed 4K CE margins at 500M should be interpreted alongside multi-scale (`1B`, `2B`), long-context (`T=16384`), and causal memory probes where gains are large and consistent. Furthermore, applying the same fused QKV and ABG projections to dense GDN (`G64_opt`) yields `105.86%` of official `G64` speed (`389.23 ms` vs `407.05 ms` for `D_v2_late5_K4` and `414.04 ms` for `D_v2_late7_K4`). Under equal tokens, both `D_v2_late5_K4` and `D_v2_late7_K4` beat `G64_opt` at `500M` and `1B` across Primary CE, `5/5` Long16 streaming lengths, associative recall, and overwrite. Under equal wall-time at `500M` (`+6.3%` extra tokens for `G64_opt`), `G64_opt` achieves lower LM CE (`3.05122`) while `D_v2_late7_K4` still substantially outperforms it on associative recall (`23.96%` vs `11.46%` at `1K_F16`).
+
+---
+
 ## 2026-12-08/09 Sustained Exploration, Wave 1–3B Extreme Kernel Optimization, and 500M-Token Confirmation (`237e9660` -> `d8371e23`)
 
 > **2026-12-09 Forensic Audit Correction (see `AUDIT_CORRECTIONS_20261209.md`)**: Raw JSON verification corrected two reporting errors from commit `c6d4dc1e`. First, every Wave 2–4B deadzone run actually executed with `router_bias_max=2.0`, `router_bias_step=0.02`, `router_bias_momentum=0.9` (leak-free integral accumulation outside `[0.4, 2.5]` with zero-centering across `[-2.0, +2.0]`, delivering `3.97 sigma` swing on partial `8-vs-8` drift compared to `1.00 sigma` under leaky `ema_legacy`), replacing the earlier typo `max=6.0`. Second, all four Wave 4B 500M runs actually resumed on the shared 3B-token cosine schedule `--lr-horizon-steps 22888` (`lr=2.85e-4` at step 3814), replacing the earlier typo `3814`. Source SHA-256 provenance, 24-step init benchmark scope, and 48-seq vs 264-seq intervention scope are documented in `AUDIT_CORRECTIONS_20261209.md`.

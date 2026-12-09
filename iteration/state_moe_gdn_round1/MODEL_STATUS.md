@@ -1,5 +1,22 @@
 # Round 1 Refinement model status
 
+## 2026-12-10 Final Wave 5A–9E Pareto Frontier & Scaling Verdict (`e31471de`, Same-Pod 8×H20 `worker-0`)
+
+| Model | Architecture & Allocation | Same-Pod 4K / 16K Speed (`% Official G64`, Alloc HBM) | 500M Val CE (Pri / Conf) | 1B Val CE (Pri / Conf) | 2B or LC16K Val CE (`Delta vs G64`) | Memory Probes (`AR 1K_F16`, `OW`) | Route Health & Causal `gamma=0` (Conf) | Verdict |
+|---|---|---|---|---|---|---|---|---|
+| **`G64_official`** | 24L unmodified FLA GDN control | `100.00%` (`412.0 ms`, `23.87 G`) / `100.00%` (`401.2 ms`, `32.34 G`) | `3.10552` / `3.10585` | `2.85773` / `2.88388` | 2B `2.65772` / LC16K `2.77705` (ref) | 2B AR `20.8%`, OW `58.3%` / LC16K OW `37.5%–50.0%` | Dense (`1.0×` State) | **`CONTROL` (official FLA)** |
+| **`G64_opt_abg`** | 24L `G64OptimizedLayer` (fused QKV+ABG, official chunk kernel) | `105.86%` (`389.2 ms`, `20.94 G`) / `105.16%` (`381.6 ms`, `29.37 G`) | `3.10432` / `3.10214` (eq-wall `532M` `3.05122`) | `2.85807` / `2.88355` | — | 1B AR `18.8%`, OW `54.2%–70.8%` | Dense (`1.0×` State) | **`EQUAL_INFRA_CONTROL`** |
+| **`D_v2_late5_K4`** | 5L Exact-D (`L13,15,17,19,21`) + 19L `G64_opt`, `E=16, K_r=4` | **`101.23%`** (`407.1 ms`, `21.31 G`) / **`101.28%`** (`396.2 ms`, `28.68 G`) | **`3.10389`** / `3.10586` (`-0.00163` vs `G64`) | **`2.85602`** / `2.88468` (`-0.00171` vs `G64`, **`-0.00205`** vs `G64_opt`) | — | 1B AR `24.0%` (`1K_F4 28.1%`, `-6.2%` `g0`), OW `66.7%` | `E_eff 12.48` (`0/5` col), `gamma0` `+0.00292 -> +0.00738` (`64/64`) | **`PASS_FASTER_THAN_G64_PARETO`** |
+| **`D_v2_late7_K4`** | 7L Exact-D (`L9,11,13,15,17,19,21`) + 17L `G64_opt`, `E=16, K_r=4` | **`99.52%`** (`414.0 ms`, `21.45 G`) / **`99.74%`** (`402.3 ms`, `28.97 G`) | **`3.09939`** / **`3.10304`** (`-0.00613` s3407, 3-seed pooled `-0.00093`) | **`2.85479`** / **`2.88353`** (`-0.00295` vs `G64`, **`-0.00329`** vs `G64_opt`) | 2B **`2.65670`** (`-0.00102`) / LC16K **`2.77232`** (**`-0.00473`** `[-0.00827,-0.00144]`) | 2B AR **`37.5%` (`+16.7%`)**, OW `3/3` / LC16K OW `4/4` **`+8.3%..+20.8%`** | `E_eff 12.05 -> 13.32 -> 13.64` (`0/7` col), `gamma0` **`+0.00295 -> +0.00667 -> +0.01065`**, LC16K `+0.00760` | **`PASS_OVERALL_CHAMPION`** |
+| `D_every2_rms_cal_dz` | 12L Exact-D (`every_2`) + 12L GDN, `E=16, K_r=2` | `98.41%` (`418.7 ms` W9E `K2`) / — | `3.09973` / `3.10493` | `2.85672` / `2.88674` (Conf `+0.00286`) | Superseded by `D_v2_late7_K4` | 1B AR `31.3%` (`32`-trial protocol) | `E_eff 12.10`, `gamma0 +0.00868` | **`SUPERSEDED_BY_LATE7_K4`** |
+| `D_v2_late7_K6` | Sparsity ablation (`E=16, K_r=6`, `37.5%` active) | `97.8%` (`421.5 ms` W8C) | `3.11755` / `3.11734` (`+0.01816` vs `K_r=4`) | Stopped (negative) | — | — | `rw=64.6%`, `gamma0` collapsed `10×` to `+0.00031` | **`STOP_LOSS_OVER_SMOOTHED`** |
+| `D_v2_late7_K4_E32` | Capacity ablation (`E=32, K_r=4`, `12.5%` active) | `98.79%` (`417.1 ms`, `21.59 G`) | `3.11398` / `3.11649` (`+0.01459` vs `E=16`) | Stopped (negative) | — | 500M AR `14.6%` | `E_eff 23.28` (`0/7`), `rw=29.5%`, `gamma0 +0.00216` | **`STOP_LOSS_UNDER_COVERED`** |
+| `CLS-SSE-D` / `SSE-D` (6 variants) | Dual-stream dense + episodic State MoE | `93.7%` (`439.9 ms`, `22.31 G`) | `3.10519–3.11238` (`CLS` `3.11153`) | Stopped (negative) | — | 500M AR `13.5%` | `rw=8.5%`, `sentinel=5.25%`, `gamma0 +0.00003` | **`STOP_LOSS_GRADIENT_BYPASS`** |
+
+All 59 recoverable checkpoints (including `g64_2b.pt`, `d_v2_late7_k4_nomask_2b.pt`, `g64_1b_lc16k.pt`, `d_v2_late7_k4_nomask_1b_lc16k.pt`, `d_v2_late5_k4_s3407_1b.pt`, `g64_opt_s3407_1b.pt`, and all three 500M seed pairs) remain preserved on Ceph under `/mnt/cephfs/akseli/state_moe_ckpts/`.
+
+---
+
 ## 2026-12-08/09 Sustained Exploration & 500M Confirmation Verdict Table (`d8371e23`, `b2_ga2` Clean Same-Pod 8×H20)
 
 | Model | Architecture & Kernel Path | Clean 8×H20 Wave 3B (`% G64`, P50, VRAM) | 250M Val CE (`Delta vs G64`, 95% CI) | 500M Val CE (`Delta vs G64`, `2049..4096`) | Route Health (`E_eff min/med`, `col<2`) | Causal `gamma=0` (`250M / 500M`) | Final Verdict |

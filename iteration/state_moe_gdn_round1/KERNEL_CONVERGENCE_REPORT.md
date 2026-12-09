@@ -1,5 +1,67 @@
 # Kernel Convergence Report
 
+## 2026-12-09/10 Wave 4–9E Extreme Kernel Convergence, 4K & 16K Same-Pod Benchmarks, Profiling & O(1) Decode (`e31471de`)
+
+Five additional operator waves (Wave 4 through Wave 8C, verified with `78/78` H20 CUDA and CPU tests passing in `9.05 s` in `tests/ops/test_state_moe_audit_v2.py`) pushed heterogeneous State MoE past official unmodified FLA `GatedDeltaNet` (`G64`) in both throughput and memory footprint across `T=4096` and `T=16384`. Official `fla/layers/gated_deltanet.py` remained unmodified (`git diff` empty). Generic engineering improvements are isolated via the dedicated `G64OptimizedLayer` (`g64_opt`) control, which applies the exact same fused QKV and ABG projections while calling the unmodified official FLA chunk kernel.
+
+### Wave 4–8C Operator Advances
+
+- **Fused Dense Backbone Control & Projections (`fla/layers/state_moe_unified.py`)**. Added `G64OptimizedLayer` and `--fuse-abg-proj`, merging `a_proj`, `b_proj`, and `g_proj` into a single GEMM alongside fused QKV while matching official `G64` forward and backward outputs under BF16 mixed precision (`test_g64_vs_g64_opt_parity_and_cache_cuda`).
+- **Split-BV Readout VJP & CTA-Reduced Unpack (`fla/ops/state_moe/sparse_readout_tc.py`)**. Implemented `vjp_bv=64` multi-V-tile fused reduction and `8x` CTA-reduced `_unpack_event_ur_kernel`, cutting sparse readout VJP register pressure and HBM traffic.
+- **Fast Small-R Boundary Index & Adjoint (`fla/ops/state_moe/boundary_tc.py`, `exact_tc.py`)**. Added Wave 6.3 fused small-R (`R <= 8`) boundary projection and direct index adjoint kernels, bit-exact against the prior reference path and verified under gradient and chunk-invariance tests.
+- **Generalized Top-K Triton Fusion & `T=16384` Zero-Sort (`fla/ops/state_moe/exact_tc.py`, `fused_router_gate.py`)**. Generalized the fused Top-K dynamic routing kernel to arbitrary `2 <= K_r <= 8` (eliminating PyTorch topk/scatter fallback for `K_r=4` and `K_r=6`) and raised the zero-sort tile ceiling to `num_tiles <= 1024`, keeping `T=16384` training completely free of host syncs and radix sorts.
+- **True Candidate-Major Sparse Scoring & Exact Margin Pruning (`fla/ops/state_moe/exact_sparse_cand_tc.py`)**. Implemented candidate-major dynamic scoring with hoisted `M`, arbitrary `R`, `cand_valid` HBM-skipping, and provably exact static-margin pruning under bounded `tanh_cal` (`test_exact_margin_prune_bit_exact_and_grad_parity_cpu`, `test_cand_sparse_triton_fwd_bwd_parity_cuda`).
+- **Real `O(1)` Recurrent State Cache Decode (`fla/ops/state_moe/recurrent_decode.py`)**. Implemented incremental single-token State updates and exact prefill/decode split parity (`top1_token_agreement = 1.0`, `max_abs_diff = 0.0625` BF16 ULP) across `M1`, `M2`, `S`, `B`, `D`, and `g64_opt`.
+
+### Final Same-Pod 8×H20 Trained-Checkpoint Benchmarks (`worker-0`, `e31471de`)
+
+All ten benchmarks ran back-to-back on `mpi-1929718469-worker-0` (`8×H20`, BF16 mixed precision + FP32 master weights, global batch `131,072` tokens) loading real trained checkpoints with actual routing distributions (`61` steps at `T=4096 b2_ga2` and `41` steps at `T=16384 b1_ga1`, raw JSONs in `runs/wave9_final_samepod_bench_w0_20261210/`).
+
+| Context | Model (Loaded Trained Checkpoint) | P50 Step (ms) | P90 Step (ms) | Tok/s (P50) | Speed vs Official `G64` | Speed vs `G64_opt` | Peak Alloc / Res HBM (GiB) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `T=4096` (`b2_ga2`) | **`G64_opt_abg`** (`g64_opt_s3407_500m.pt`) | `389.23` | `389.36` | `336,743` | `105.86%` | `100.00%` | `20.94 / 21.18` |
+| `T=4096` (`b2_ga2`) | **`D_v2_late5_K4`** (`d_v2_late5_k4_s3407_500m.pt`) | **`407.05`** | **`407.20`** | **`322,006`** | **`101.23%`** | `95.62%` | **`21.31 / 21.60`** |
+| `T=4096` (`b2_ga2`) | **`G64_official`** (`g64_2b.pt`, unmodified) | `412.04` | `412.32` | `318,106` | `100.00%` | `94.46%` | `23.87 / 24.07` |
+| `T=4096` (`b2_ga2`) | **`D_v2_late7_K4_2B`** (`d_v2_late7_k4_nomask_2b.pt`) | **`414.04`** | **`414.23`** | **`316,566`** | **`99.52%`** | `94.01%` | **`21.45 / 21.72`** |
+| `T=4096` (`b2_ga2`) | **`D_v2_late7_K4_E32`** (`d_v2_late7_k4_e32_s3407_500m.pt`) | `417.09` | `417.27` | `314,253` | `98.79%` | `93.32%` | `21.59 / 22.02` |
+| `T=4096` (`b2_ga2`) | **`D_v2_every2_K2`** (`d_v2_every2_k2_nomask_500m.pt`) | `418.69` | `420.15` | `313,055` | `98.41%` | `92.97%` | `21.82 / 22.08` |
+| `T=16384` (`b1_ga1`) | **`G64_opt_abg`** (`g64_opt_s3407_500m.pt`) | `381.57` | `381.74` | `343,509` | `105.16%` | `100.00%` | `29.37 / 30.20` |
+| `T=16384` (`b1_ga1`) | **`D_v2_late5_K4`** (`d_v2_late5_k4_s3407_500m.pt`) | **`396.16`** | **`396.51`** | **`330,852`** | **`101.28%`** | `96.32%` | **`28.68 / 30.03`** |
+| `T=16384` (`b1_ga1`) | **`G64_official`** (`g64_1b_lc16k.pt`, unmodified) | `401.24` | `401.82` | `326,666` | `100.00%` | `95.10%` | `32.34 / 33.05` |
+| `T=16384` (`b1_ga1`) | **`D_v2_late7_K4_LC16K`** (`d_v2_late7_k4_nomask_1b_lc16k.pt`) | **`402.28`** | **`402.57`** | **`325,822`** | **`99.74%`** | `94.85%` | **`28.97 / 30.17`** |
+
+Both `D_v2_late5_K4` (`101.23%` at 4K and `101.28%` at 16K) and `D_v2_late7_K4` (`99.52%` at 4K and `99.74%` at 16K) achieve lower peak allocated HBM than official `G64` (`-2.42` to `-3.66 GiB`) and at `T=16384` even lower peak allocated HBM than `G64_opt_abg` (`28.68` and `28.97 GiB` vs `29.37 GiB`) because write-only varlen chunk transitions avoid retaining dense per-token output activations in routed layers.
+
+### Single-Layer H20 Microbenchmark & `torch.profiler` Bottleneck Analysis (`worker-2`, Exact 374M Geometry)
+
+Measured on `mpi-1929718469-worker-2` GPU0 with exact production geometry (`hidden_size=1024, num_heads=8, head_dim=64, expand_v=2.0`, `runs/wave9_final_samepod_bench_w0_20261210/operator_layer_profile_w2.json`).
+
+| Layer Variant | `B=2, T=4096` Fwd / Bwd / Total (ms) | `B=1, T=16384` Fwd / Bwd / Total (ms) | Delta vs `G64_opt` (`4K` / `16K`) |
+|---|---:|---:|---:|
+| `g64_official` | `1.721 / 2.588 / 4.298` | `2.095 / 4.179 / 6.275` | `+0.240 / +0.284 ms` |
+| `g64_opt_abg` | `1.693 / 2.351 / 4.058` | `2.005 / 3.981 / 5.991` | `0.000 / 0.000 ms` |
+| `s_e16_k2` | `2.293 / 2.511 / 4.817` | `2.220 / 4.246 / 6.472` | `+0.759 / +0.480 ms` |
+| `b_sg_e16_k2` | `2.324 / 2.827 / 5.156` | `2.386 / 4.915 / 7.300` | `+1.098 / +1.309 ms` |
+| `d_e16_k2` | `2.394 / 2.933 / 5.350` | `2.543 / 5.327 / 7.872` | `+1.292 / +1.881 ms` |
+| `d_e16_k4` | `2.307 / 3.339 / 5.647` | `2.743 / 6.067 / 8.813` | `+1.590 / +2.822 ms` |
+| `d_e32_k4` | `2.294 / 3.401 / 5.702` | `3.128 / 6.363 / 9.478` | `+1.644 / +3.487 ms` |
+| `d_e16_k6` | `2.369 / 3.744 / 6.107` | `2.862 / 6.938 / 9.799` | `+2.049 / +3.808 ms` |
+
+Profiling real trained 2B Layer 17 (`d_e16_k4_l17_2b`, total CUDA time `4.389 ms` at `4K` and `8.362 ms` at `16K`, compared with `g64_opt_abg` `2.827 ms` and `5.812 ms`) shows that Wave 6.3/8C fused boundary extraction and exact dual-chunk dynamic routing dropped below `0.15 ms` (`<3.4%` of layer CUDA time, outside the top-10 kernels). Remaining per-layer cost is dominated by the `K_r=4` sparse readout backward pair (`_tc_owner_vjp_dh_du_kernel` `0.380 ms` at 4K / `0.803 ms` at 16K and `_tc_owner_vjp_dq_dk_dg_kernel` `0.353 ms` at 4K / `0.710 ms` at 16K), `_tc_owner_readout_fwd_kernel` (`0.168 ms` / `0.315 ms`), and `_chunk_bwd_wy_write_only_unpack_kernel` (`0.161 ms` / `0.298 ms`). Placing `5` or `7` Exact-D layers alongside `19` or `17` `g64_opt_abg` layers amortizes that readout backward cost directly against the `-0.240 ms` / `-0.284 ms` projection savings per dense layer.
+
+### Real `O(1)` Recurrent State Cache Decode Benchmarks (Single H20, Prefill `256` + `16` Parity Steps)
+
+| Model (Trained Checkpoint) | Parity `top1` / `max_abs_diff` | `B=1` P50 (ms) | `B=1` Tok/s / HBM (GiB) | `B=8` P50 (ms) | `B=8` Tok/s / HBM (GiB) |
+|---|---|---:|---:|---:|---:|
+| `G64_opt_1B` | `1.0` / `0.0625` | `28.23` | `35.4` / `2.16` | `30.23` | `264.6` / `2.32` |
+| `G64_official` (`1B / 2B / LC16K`) | `1.0` / `0.0625` | `32.59–33.11` | `30.2–30.7` / `2.30` | `32.64–32.91` | `243.1–245.1` / `2.47` |
+| **`D_v2_late5_K4_1B`** | **`1.0` / `0.1250`** | **`34.91`** | **`28.6` / `2.18`** | **`36.91`** | **`216.7` / `2.47`** |
+| **`D_v2_late7_K4`** (`1B / 2B / LC16K`) | **`1.0` / `0.0625`** | **`37.67–38.38`** | **`26.1–26.5` / `2.18`** | **`39.85–39.98`** | **`200.1–200.8` / `2.53`** |
+| `D_v2_late7_K4_E32_500M` | `1.0` / `0.2188` | `38.41` | `26.0` / `2.21` | `40.89` | `195.7` / `2.75` |
+| `D_every2_1B` (12 routed layers) | `1.0` / `0.0703` | `48.20` | `20.7` / `2.30` | `49.20` | `162.6` / `2.78` |
+
+---
+
 ## 2026-12-08/09 Sustained Extreme Kernel Optimization Milestone (`237e9660` -> `d8371e23`)
 
 Three consecutive kernel optimization waves (**Wave 1**, **Wave 2**, and **Wave 3A/3B**) pushed the unified 24-layer ~374M `GatedDeltaNetForCausalLM` BF16 Tensor Core State MoE stack to `97.12%` of official FLA `G64` for full 24-layer `S`, `98.42%` for `S_every2`, `95.68%` for `D_every3`, `95.57%` for `B_sg_every2`, `93.99%` for our `#1` quality champion `D_every2`, and `89.03%` for full 24-layer `D` (`276.8×` faster than legacy `D`). Official `fla/layers/gated_delta_net.py` (`G64`) remained unmodified throughout. Every kernel path runs in BF16 Tensor Core / FP32 mixed precision with zero GPU->CPU syncs, zero silent reference fallbacks, and zero FP64 formal paths.

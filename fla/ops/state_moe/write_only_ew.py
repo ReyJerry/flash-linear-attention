@@ -427,4 +427,112 @@ def chunk_ew_fwd_intra(
     return w, u, A
 
 
-__all__ = ["chunk_ew_fwd_intra"]
+if triton is not None:
+
+    @triton.jit
+    def _fused_ew_pregate_fwd_kernel(
+        v_ptr,
+        w_logits_ptr,
+        wg_ptr,
+        out_ptr,
+        wg_scale,
+        D_TOT: tl.constexpr,
+        BD: tl.constexpr,
+    ):
+        """Fused single-pass v_pre = v * sigmoid(w_logits) * (wg_scale * write_gate)."""
+        tok = tl.program_id(0).to(tl.int64)
+        wg = tl.load(wg_ptr + tok).to(tl.float32) * wg_scale
+        base = tok * D_TOT
+        for d0 in range(0, D_TOT, BD):
+            off = d0 + tl.arange(0, BD)
+            m = off < D_TOT
+            v = tl.load(v_ptr + base + off, mask=m, other=0.0).to(tl.float32)
+            wl = tl.load(w_logits_ptr + base + off, mask=m, other=0.0).to(tl.float32)
+            sig = tl.sigmoid(wl)
+            out = v * (sig * wg)
+            tl.store(out_ptr + base + off, out.to(out_ptr.dtype.element_ty), mask=m)
+
+    @triton.jit
+    def _fused_ew_pregate_bwd_kernel(
+        dout_ptr,
+        v_ptr,
+        w_logits_ptr,
+        wg_ptr,
+        dv_ptr,
+        dwl_ptr,
+        dwg_ptr,
+        wg_scale,
+        D_TOT: tl.constexpr,
+        BD: tl.constexpr,
+    ):
+        """Fused single-pass backward for v_pre = v * sigmoid(w_logits) * (wg_scale * write_gate)."""
+        tok = tl.program_id(0).to(tl.int64)
+        wg_raw = tl.load(wg_ptr + tok).to(tl.float32)
+        wg = wg_raw * wg_scale
+        base = tok * D_TOT
+        dwg_acc = tl.zeros((), dtype=tl.float32)
+        for d0 in range(0, D_TOT, BD):
+            off = d0 + tl.arange(0, BD)
+            m = off < D_TOT
+            dout = tl.load(dout_ptr + base + off, mask=m, other=0.0).to(tl.float32)
+            v = tl.load(v_ptr + base + off, mask=m, other=0.0).to(tl.float32)
+            wl = tl.load(w_logits_ptr + base + off, mask=m, other=0.0).to(tl.float32)
+            sig = tl.sigmoid(wl)
+            dv = dout * (sig * wg)
+            dv_sig = dout * v * sig
+            dwl = dv_sig * (wg * (1.0 - sig))
+            dwg_acc += tl.sum(tl.where(m, dv_sig, 0.0), axis=0)
+            tl.store(dv_ptr + base + off, dv.to(dv_ptr.dtype.element_ty), mask=m)
+            tl.store(dwl_ptr + base + off, dwl.to(dwl_ptr.dtype.element_ty), mask=m)
+        tl.store(dwg_ptr + tok, (dwg_acc * wg_scale).to(dwg_ptr.dtype.element_ty))
+
+
+class _FusedEWPregateFn(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, v_r: torch.Tensor, w_logits: torch.Tensor, write_gate: torch.Tensor, wg_scale: float):
+        B, T, H, V = v_r.shape
+        v_c = v_r.contiguous()
+        wl_c = w_logits.contiguous()
+        wg_c = write_gate.contiguous()
+        out = torch.empty_like(v_c)
+        d_tot = H * V
+        bd = min(1024, max(64, triton.next_power_of_2(d_tot)))
+        _fused_ew_pregate_fwd_kernel[(B * T,)](
+            v_c, wl_c, wg_c, out, float(wg_scale), D_TOT=d_tot, BD=bd, num_warps=4
+        )
+        ctx.save_for_backward(v_c, wl_c, wg_c)
+        ctx.wg_scale = float(wg_scale)
+        return out
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):
+        v_c, wl_c, wg_c = ctx.saved_tensors
+        B, T, H, V = v_c.shape
+        do_c = grad_out.contiguous()
+        dv = torch.empty_like(v_c)
+        dwl = torch.empty_like(wl_c)
+        dwg = torch.empty_like(wg_c)
+        d_tot = H * V
+        bd = min(1024, max(64, triton.next_power_of_2(d_tot)))
+        _fused_ew_pregate_bwd_kernel[(B * T,)](
+            do_c, v_c, wl_c, wg_c, dv, dwl, dwg, ctx.wg_scale, D_TOT=d_tot, BD=bd, num_warps=4
+        )
+        return dv, dwl, dwg, None
+
+
+def fused_ew_pregate(
+    v_r: torch.Tensor,
+    w_logits: torch.Tensor,
+    write_gate: torch.Tensor,
+    *,
+    half_scale: bool = False,
+) -> torch.Tensor:
+    """Zero-intermediate-HBM fused per-channel value write gate: v_pre = v_r * sigmoid(w_logits) * (s * write_gate)."""
+    wg_scale = 0.5 if half_scale else 1.0
+    if triton is not None and v_r.is_cuda:
+        return _FusedEWPregateFn.apply(v_r, w_logits, write_gate, wg_scale)
+    w_s = (0.5 * write_gate.float()) if half_scale else write_gate.float()
+    return (v_r.float() * (torch.sigmoid(w_logits.float()) * w_s[:, :, None, None])).to(v_r.dtype)
+
+
+__all__ = ["chunk_ew_fwd_intra", "fused_ew_pregate"]

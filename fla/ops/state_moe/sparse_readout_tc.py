@@ -2758,9 +2758,9 @@ def compact_owner_readout_vjp_tc(
     keep_fp32_grads: bool = False,
     vjp_num_warps: int = 4,
     use_split_vjp: bool = True,
-    split_p1_qb: int = 32,
+    split_p1_qb: int = 64,
     split_p1_warps: int = 4,
-    split_p2_bv: int = 64,
+    split_p2_bv: int = 128,
     split_p2_warps: int = 4,
     read_idx: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor]:
@@ -2970,6 +2970,7 @@ def compact_owner_readout_vjp_tc(
                 dw_edge_1 = dw_edge.squeeze(2)
                 bv_inner = min(64, max(16, triton.next_power_of_2(value_dim)))
                 nv_inner = triton.cdiv(value_dim, bv_inner)
+                eff_p1_qb = min(int(split_p1_qb), 32) if q.dtype == torch.float32 else int(split_p1_qb)
                 _tc_owner_vjp_dq_dk_dg_kernel[(owner_queue.max_tasks_bound, heads)](
                     q_flat,
                     event_k_c,
@@ -3017,7 +3018,7 @@ def compact_owner_readout_vjp_tc(
                     V=value_dim,
                     KR=topk,
                     CHUNK=chunk_pow2,
-                    QB=int(split_p1_qb),
+                    QB=eff_p1_qb,
                     BK=bk,
                     BV_INNER=bv_inner,
                     NV_INNER=nv_inner,
@@ -3025,7 +3026,8 @@ def compact_owner_readout_vjp_tc(
                     num_warps=int(split_p1_warps),
                     num_stages=2,
                 )
-                bv_p2 = min(int(split_p2_bv), max(16, triton.next_power_of_2(value_dim)))
+                eff_p2_bv_cap = min(int(split_p2_bv), 64) if q.dtype == torch.float32 else int(split_p2_bv)
+                bv_p2 = min(eff_p2_bv_cap, max(16, triton.next_power_of_2(value_dim)))
                 nv_p2 = triton.cdiv(value_dim, bv_p2)
                 _tc_owner_vjp_dh_du_kernel[(owner_queue.max_tasks_bound, heads, nv_p2)](
                     q_flat,

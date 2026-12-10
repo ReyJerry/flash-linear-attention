@@ -18,6 +18,7 @@ import torch.nn.functional as F
 from fla.layers.state_moe_unified import UnifiedStateMoELayer, build_unified_model
 from fla.models.utils import Cache
 from fla.ops.state_moe.exact_tc import fast_exact_projected_state_routing
+from fla.ops.state_moe.write_only_ew import fused_ew_pregate
 from fla.ops.state_moe.recurrent_decode import (
     state_moe_recurrent_sequence_ref,
     state_moe_single_step,
@@ -257,3 +258,84 @@ def test_fused_o1_decode_router_and_ew_layer_prefill_parity(
             )
             diff = (o_tri.float() - o_pt.float()).abs().max().item()
             assert diff < 1e-4, f"[{ak_mode}/ew={decoupled}] Triton fused decode vs PyTorch diff={diff} at t={t}"
+
+
+@pytest.mark.parametrize("half_scale,dtype", [(False, torch.float32), (True, torch.bfloat16)])
+def test_fused_ew_pregate_fwd_bwd_parity(half_scale: bool, dtype: torch.dtype):
+    _require_cuda()
+    torch.manual_seed(42)
+    B, T, H, V = 2, 128, 6, 128
+    v0 = torch.randn((B, T, H, V), device="cuda", dtype=dtype)
+    wl0 = torch.randn((B, T, H, V), device="cuda", dtype=dtype)
+    wg0 = torch.rand((B, T), device="cuda", dtype=torch.float32) + 0.5
+
+    v1, wl1, wg1 = v0.clone().requires_grad_(True), wl0.clone().requires_grad_(True), wg0.clone().requires_grad_(True)
+    v2, wl2, wg2 = v0.clone().requires_grad_(True), wl0.clone().requires_grad_(True), wg0.clone().requires_grad_(True)
+
+    y_tri = fused_ew_pregate(v1, wl1, wg1, half_scale=half_scale)
+    w_s = (0.5 * wg2.float()) if half_scale else wg2.float()
+    y_ref = (v2.float() * (torch.sigmoid(wl2.float()) * w_s[:, :, None, None])).to(dtype)
+
+    tol = 1e-5 if dtype == torch.float32 else 1e-2
+    assert (y_tri.float() - y_ref.float()).abs().max().item() < tol
+    grad_y = torch.randn_like(y_tri)
+    (y_tri.float() * grad_y.float()).sum().backward()
+    (y_ref.float() * grad_y.float()).sum().backward()
+    for name, gt, gr in [("dv", v1.grad, v2.grad), ("dwl", wl1.grad, wl2.grad), ("dwg", wg1.grad, wg2.grad)]:
+        rel = (gt.float() - gr.float()).norm() / gr.float().norm().clamp_min(1e-6)
+        assert float(rel.item()) < (1e-4 if dtype == torch.float32 else 1.5e-2), f"{name} rel={rel.item()}"
+
+
+@pytest.mark.parametrize("ak_mode", ["none", "entmax15"])
+def test_head_ew_dual_system_prefill_decode_and_bwd_parity(ak_mode: str):
+    """Verify H_shared=4 + H_routed=4 head-level EW (zero FFN shrinkage) fwd/bwd and O(1) decode parity."""
+    _require_cuda()
+    torch.manual_seed(123)
+    layer = UnifiedStateMoELayer(
+        arch_mode="d",
+        hidden_size=512,
+        head_dim=64,
+        num_heads=8,
+        expand_v=2.0,
+        num_experts=8,
+        read_topk=4,
+        index_dim=4,
+        chunk_size=64,
+        num_shared_heads=4,
+        decoupled_write_gate=True,
+        ew_gate_granularity="head",
+        expert_dt_bias_mode="zeros",
+        adaptive_k_mode=ak_mode,
+        adaptive_k_min=2,
+        adaptive_k_tau=8.0,
+        write_gate_mode="softmax_calibrated",
+        layer_idx=0,
+    ).cuda()
+    assert isinstance(layer.w_proj, torch.nn.Linear) and layer.w_proj.out_features == 4
+
+    # 1. BF16 mixed-precision forward + backward finite check (including w_proj grads)
+    x_tr = torch.randn((2, 128, 512), device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+        y_tr, _, _ = layer(x_tr, use_cache=False)
+        loss = y_tr.float().pow(2).mean()
+    loss.backward()
+    assert torch.isfinite(x_tr.grad).all()
+    assert layer.w_proj.weight.grad is not None and torch.isfinite(layer.w_proj.weight.grad).all()
+    assert layer.w_proj.weight.grad.abs().sum().item() > 0.0
+
+    # 2. Strict FP32 unforced prefill-vs-O(1) decode parity
+    layer.eval()
+    T_pre, T_dec = 64, 16
+    x_eval = torch.randn((2, T_pre + T_dec, 512), device="cuda", dtype=torch.float32)
+    with torch.no_grad():
+        y_full, _, _ = layer(x_eval, use_cache=False)
+        cache = Cache()
+        y_pre, _, cache = layer(x_eval[:, :T_pre], past_key_values=cache, use_cache=True)
+        ys = [y_pre]
+        for t in range(T_dec):
+            yt, _, cache = layer(x_eval[:, T_pre + t : T_pre + t + 1], past_key_values=cache, use_cache=True)
+            ys.append(yt)
+        y_stream = torch.cat(ys, dim=1)
+    rel = (y_full - y_stream).norm() / y_full.norm().clamp_min(1e-6)
+    assert float(rel.item()) < 2.0e-3, f"[{ak_mode}] Head-EW Dual-System FP32 decode rel={rel.item():.6f}"
+

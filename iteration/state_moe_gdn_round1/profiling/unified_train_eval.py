@@ -122,6 +122,7 @@ def _verify_resume_compatibility(ckpt_cfg: dict[str, Any], cur_cfg: dict[str, An
         "expert_dt_bias_mode",
         "allow_neg_eigval",
         "decoupled_write_gate",
+        "ew_gate_granularity",
         "read_topk_map",
     )
     mismatches = []
@@ -358,6 +359,7 @@ def main() -> None:
     parser.add_argument("--expert-dt-bias-mode", choices=("none", "zeros", "multiscale", "archival"), default="none")
     parser.add_argument("--allow-neg-eigval", action="store_true")
     parser.add_argument("--decoupled-write-gate", action="store_true")
+    parser.add_argument("--ew-gate-granularity", choices=("channel", "head"), default="channel")
     parser.add_argument("--hybrid-swa", action="store_true")
     parser.add_argument("--hybrid-swa-parity", choices=("odd", "even"), default="odd")
     parser.add_argument("--swa-window-size", type=int, default=2048)
@@ -464,6 +466,7 @@ def main() -> None:
         expert_dt_bias_mode=args.expert_dt_bias_mode,
         allow_neg_eigval=args.allow_neg_eigval,
         decoupled_write_gate=args.decoupled_write_gate,
+        ew_gate_granularity=args.ew_gate_granularity,
         hybrid_swa=args.hybrid_swa,
         hybrid_swa_parity=args.hybrid_swa_parity,
         swa_window_size=args.swa_window_size,
@@ -579,6 +582,7 @@ def main() -> None:
         "expert_dt_bias_mode": args.expert_dt_bias_mode,
         "allow_neg_eigval": args.allow_neg_eigval,
         "decoupled_write_gate": args.decoupled_write_gate,
+        "ew_gate_granularity": args.ew_gate_granularity,
         "hybrid_swa": args.hybrid_swa,
         "hybrid_swa_parity": args.hybrid_swa_parity,
         "swa_window_size": args.swa_window_size,

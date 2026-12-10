@@ -274,6 +274,7 @@ def build_model_from_ckpt(
         expert_dt_bias_mode=str(cfg.get("expert_dt_bias_mode", "none")),
         allow_neg_eigval=bool(cfg.get("allow_neg_eigval", False)),
         decoupled_write_gate=bool(cfg.get("decoupled_write_gate", False)),
+        ew_gate_granularity=str(cfg.get("ew_gate_granularity", "channel")),
         hybrid_swa=bool(cfg.get("hybrid_swa", False)),
         hybrid_swa_parity=str(cfg.get("hybrid_swa_parity", "odd")),
         swa_window_size=int(cfg.get("swa_window_size", 2048)),

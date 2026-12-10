@@ -50,6 +50,7 @@ from fla.ops.state_moe.fused_router_gate import (
     fused_static_route_prep,
     fused_top2_read_weight,
 )
+from fla.ops.state_moe.write_only_ew import fused_ew_pregate
 from fla.ops.state_moe.mom_m1 import chunk_state_moe_m1
 from fla.ops.state_moe.recurrent_decode import (
     StateMoERecurrentState,
@@ -467,6 +468,7 @@ class UnifiedStateMoELayer(nn.Module):
         expert_dt_bias_mode: str = "none",
         allow_neg_eigval: bool = False,
         decoupled_write_gate: bool = False,
+        ew_gate_granularity: str = "channel",
         layer_idx: int = 0,
     ) -> None:
         super().__init__()
@@ -547,6 +549,9 @@ class UnifiedStateMoELayer(nn.Module):
         self.adaptive_k_tau_step = float(adaptive_k_tau_step)
         self.expert_dt_bias_mode = str(expert_dt_bias_mode)
         self.decoupled_write_gate = bool(decoupled_write_gate)
+        if ew_gate_granularity not in ("channel", "head"):
+            raise ValueError(f"Unsupported ew_gate_granularity: {ew_gate_granularity}")
+        self.ew_gate_granularity = str(ew_gate_granularity)
         self.layer_idx = int(layer_idx)
         self._capture_diagnostics = False
         self.last_diagnostics: dict[str, Any] | None = None
@@ -565,12 +570,17 @@ class UnifiedStateMoELayer(nn.Module):
         self.a_proj = nn.Linear(hidden_size, num_heads, bias=False)
         self.b_proj = nn.Linear(hidden_size, num_heads, bias=False)
         if self.decoupled_write_gate:
-            # GDN2-inspired low-rank per-value-channel write gate (decouples value writing from key erasure)
-            self.w_proj = nn.Sequential(
-                nn.Linear(hidden_size, self.head_v_dim, bias=False),
-                nn.Linear(self.head_v_dim, self.num_routed_heads * self.head_v_dim, bias=True),
-            )
-            nn.init.zeros_(self.w_proj[1].bias)
+            if self.ew_gate_granularity == "head":
+                # Zero-FFN-shrinkage per-head decoupled write gate (H_routed * D params only!)
+                self.w_proj = nn.Linear(hidden_size, self.num_routed_heads, bias=True)
+                nn.init.zeros_(self.w_proj.bias)
+            else:
+                # GDN2-inspired low-rank per-value-channel write gate (decouples value writing from key erasure)
+                self.w_proj = nn.Sequential(
+                    nn.Linear(hidden_size, self.head_v_dim, bias=False),
+                    nn.Linear(self.head_v_dim, self.num_routed_heads * self.head_v_dim, bias=True),
+                )
+                nn.init.zeros_(self.w_proj[1].bias)
         else:
             self.w_proj = None
 
@@ -1039,11 +1049,15 @@ class UnifiedStateMoELayer(nn.Module):
                 g_r = -A_r.float().exp() * F.softplus(a_r.float() + eff_dt_r)
 
             if self.decoupled_write_gate and self.w_proj is not None and eff_arch_mode == "d":
-                w_scale = (0.5 * write_gate) if self.write_gate_mode == "neg_eig_top1" else write_gate
-                w_val_gate = torch.sigmoid(self.w_proj(hidden_states).float()).reshape(
-                    batch, length, self.num_routed_heads, self.head_v_dim
-                )
-                v_r_step = (v_r.float() * (w_val_gate * w_scale[:, :, None, None])).to(v_r.dtype)
+                if self.ew_gate_granularity == "head":
+                    w_scale = (0.5 * write_gate) if self.write_gate_mode == "neg_eig_top1" else write_gate
+                    w_h_gate = torch.sigmoid(self.w_proj(hidden_states).float()) * w_scale.unsqueeze(-1)
+                    v_r_step = (v_r.float() * w_h_gate.unsqueeze(-1)).to(v_r.dtype)
+                else:
+                    w_logits = self.w_proj(hidden_states).reshape(batch, length, self.num_routed_heads, self.head_v_dim)
+                    v_r_step = fused_ew_pregate(
+                        v_r, w_logits, write_gate, half_scale=(self.write_gate_mode == "neg_eig_top1")
+                    )
                 use_v_pregated = True
             else:
                 v_r_step = v_r
@@ -1562,11 +1576,17 @@ class UnifiedStateMoELayer(nn.Module):
             else:  # eff_arch_mode == "d"
                 need_d_meta = bool(self._capture_diagnostics or self._dynamic_intervention is not None)
                 if self.decoupled_write_gate and self.w_proj is not None:
-                    w_scale = (0.5 * write_gate) if self.write_gate_mode == "neg_eig_top1" else write_gate
-                    w_val_gate = torch.sigmoid(self.w_proj(hidden_states).float()).reshape(
-                        batch, length, self.num_routed_heads, self.head_v_dim
-                    )
-                    v_d_in = (v_r.float() * (w_val_gate * w_scale[:, :, None, None])).to(v_r.dtype)
+                    if self.ew_gate_granularity == "head":
+                        w_scale = (0.5 * write_gate) if self.write_gate_mode == "neg_eig_top1" else write_gate
+                        w_h_gate = torch.sigmoid(self.w_proj(hidden_states).float()) * w_scale.unsqueeze(-1)
+                        v_d_in = (v_r.float() * w_h_gate.unsqueeze(-1)).to(v_r.dtype)
+                    else:
+                        w_logits = self.w_proj(hidden_states).reshape(
+                            batch, length, self.num_routed_heads, self.head_v_dim
+                        )
+                        v_d_in = fused_ew_pregate(
+                            v_r, w_logits, write_gate, half_scale=(self.write_gate_mode == "neg_eig_top1")
+                        )
                     use_v_pregated = True
                 else:
                     v_d_in = v_r
@@ -1844,6 +1864,7 @@ def build_unified_model(
     expert_dt_bias_mode: str = "none",
     allow_neg_eigval: bool = False,
     decoupled_write_gate: bool = False,
+    ew_gate_granularity: str = "channel",
     hybrid_swa: bool = False,
     hybrid_swa_parity: str = "odd",
     swa_window_size: int = 2048,
@@ -2132,6 +2153,7 @@ def build_unified_model(
             expert_dt_bias_mode=expert_dt_bias_mode,
             allow_neg_eigval=allow_neg_eigval,
             decoupled_write_gate=decoupled_write_gate,
+            ew_gate_granularity=ew_gate_granularity,
             layer_idx=idx,
         )
         new_attn.copy_backbone_from_gdn(orig_attn)

@@ -246,6 +246,7 @@ if triton is not None:
         HAS_DK_ORIG_EXT: tl.constexpr,
         HAS_DG_ORIG_EXT: tl.constexpr,
         UNPACK_TO_ORIG: tl.constexpr,
+        V_PREGATED: tl.constexpr,
     ):
         i_tg = tl.program_id(0).to(tl.int64)
         i_bh = tl.program_id(1).to(tl.int64)
@@ -302,13 +303,17 @@ if triton is not None:
             o_v = tl.arange(0, BV)
             m_v = o_v < V
             m_tv = m_t[:, None] & m_v[None, :]
-            b_v = tl.load(v + o_t[:, None] * (HV * V) + o_v[None, :], mask=m_tv, other=0.0)
             b_dv = tl.load(dv + o_t[:, None] * (HV * V) + o_v[None, :], mask=m_tv, other=0.0)
             b_dvb = tl.dot(b_A, b_dv)
-            b_dv2 = b_dvb * b_beta[:, None]
+            if V_PREGATED:
+                b_dv2 = b_dvb
+                b_db = tl.zeros([BT], dtype=tl.float32)
+            else:
+                b_v = tl.load(v + o_t[:, None] * (HV * V) + o_v[None, :], mask=m_tv, other=0.0)
+                b_dv2 = b_dvb * b_beta[:, None]
+                b_db = tl.sum(b_dvb * b_v, axis=1)
             p_dv_out = dv_out + (tid[:, None] * HV + i_hv) * V + o_v[None, :]
             tl.store(p_dv_out, b_dv2.to(p_dv_out.dtype.element_ty), mask=m_tv)
-            b_db = tl.sum(b_dvb * b_v, axis=1)
             b_v_new = tl.load(v_new + o_t[:, None] * (HV * V) + o_v[None, :], mask=m_tv, other=0.0)
             b_dvb = b_dvb.to(b_v_new.dtype)
             b_dA = tl.dot(b_dvb, tl.trans(b_v_new))
@@ -319,14 +324,17 @@ if triton is not None:
                 o_v = i_v * BV + tl.arange(0, BV)
                 m_v = o_v < V
                 m_tv = m_t[:, None] & m_v[None, :]
-                b_v = tl.load(v + o_t[:, None] * (HV * V) + o_v[None, :], mask=m_tv, other=0.0)
                 p_dv = dv + o_t[:, None] * (HV * V) + o_v[None, :]
                 b_dv = tl.load(p_dv, mask=m_tv, other=0.0)
                 b_dvb = tl.dot(b_A, b_dv)
-                b_dv2 = b_dvb * b_beta[:, None]
+                if V_PREGATED:
+                    b_dv2 = b_dvb
+                else:
+                    b_v = tl.load(v + o_t[:, None] * (HV * V) + o_v[None, :], mask=m_tv, other=0.0)
+                    b_dv2 = b_dvb * b_beta[:, None]
+                    b_db += tl.sum(b_dvb * b_v, axis=1)
                 p_dv_out = dv_out + (tid[:, None] * HV + i_hv) * V + o_v[None, :]
                 tl.store(p_dv_out, b_dv2.to(p_dv_out.dtype.element_ty), mask=m_tv)
-                b_db += tl.sum(b_dvb * b_v, axis=1)
                 b_v_new = tl.load(v_new + o_t[:, None] * (HV * V) + o_v[None, :], mask=m_tv, other=0.0)
                 b_dvb = b_dvb.to(b_v_new.dtype)
                 b_dA = tl.dot(b_dvb, tl.trans(b_v_new), b_dA)
@@ -537,6 +545,7 @@ def chunk_bwd_wy_write_only_unpack(
     beta_out_dtype: torch.dtype = torch.float32,
     bv: int | None = None,
     num_warps: int = 4,
+    v_pregated: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Write-only WY/UT backward + fused readout/boundary epilogue + reverse cumsum + direct unpack."""
     B_c, T_c, H, K = k.shape
@@ -592,6 +601,7 @@ def chunk_bwd_wy_write_only_unpack(
         HAS_DK_ORIG_EXT=dk_orig_ext is not None,
         HAS_DG_ORIG_EXT=dg_orig_ext is not None,
         UNPACK_TO_ORIG=True,
+        V_PREGATED=bool(v_pregated),
         num_warps=num_warps,
         num_stages=num_stages,
     )

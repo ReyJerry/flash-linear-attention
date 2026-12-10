@@ -466,6 +466,7 @@ class UnifiedStateMoELayer(nn.Module):
         adaptive_k_tau_step: float = 0.01,
         expert_dt_bias_mode: str = "none",
         allow_neg_eigval: bool = False,
+        decoupled_write_gate: bool = False,
         layer_idx: int = 0,
     ) -> None:
         super().__init__()
@@ -545,6 +546,7 @@ class UnifiedStateMoELayer(nn.Module):
         self.adaptive_k_target = None if adaptive_k_target is None else float(adaptive_k_target)
         self.adaptive_k_tau_step = float(adaptive_k_tau_step)
         self.expert_dt_bias_mode = str(expert_dt_bias_mode)
+        self.decoupled_write_gate = bool(decoupled_write_gate)
         self.layer_idx = int(layer_idx)
         self._capture_diagnostics = False
         self.last_diagnostics: dict[str, Any] | None = None
@@ -562,6 +564,15 @@ class UnifiedStateMoELayer(nn.Module):
         self.v_proj = nn.Linear(hidden_size, self.value_dim, bias=False)
         self.a_proj = nn.Linear(hidden_size, num_heads, bias=False)
         self.b_proj = nn.Linear(hidden_size, num_heads, bias=False)
+        if self.decoupled_write_gate:
+            # GDN2-inspired low-rank per-value-channel write gate (decouples value writing from key erasure)
+            self.w_proj = nn.Sequential(
+                nn.Linear(hidden_size, self.head_v_dim, bias=False),
+                nn.Linear(self.head_v_dim, self.num_routed_heads * self.head_v_dim, bias=True),
+            )
+            nn.init.zeros_(self.w_proj[1].bias)
+        else:
+            self.w_proj = None
 
         A = torch.empty(num_heads, dtype=torch.float32).uniform_(0, 16)
         self.A_log = nn.Parameter(torch.log(A))
@@ -904,96 +915,143 @@ class UnifiedStateMoELayer(nn.Module):
                 sh_state = None
                 q_r, k_r, v_r, a_r, b_r, A_r, dt_r = q, k, v, a_raw, b_raw, self.A_log, self.dt_bias
 
-            beta_pre_r = torch.sigmoid(b_r.float())
-            # Match prefill q_n/k_n quantization contract (fused_static_route_prep casts L2-normalized q/k to q.dtype)
-            q_rn = F.normalize(q_r.float(), p=2, dim=-1, eps=1e-6).to(q_r.dtype)
-            k_rn = F.normalize(k_r.float(), p=2, dim=-1, eps=1e-6).to(k_r.dtype)
-
-            if eff_arch_mode in ("m1", "m2"):
-                raw_logits = self.router(hidden_states).float()
-                if self.router_logit_scale is not None:
-                    raw_logits = raw_logits * self.router_logit_scale
-                sel_logits = self._biased_selection_logits(raw_logits)
-                write_idx = sel_logits.argmax(dim=-1).to(torch.int32)
-                write_gate = _compute_write_gate(
-                    raw_logits, write_idx.long(),
-                    mode=self.write_gate_mode, num_experts=self.num_experts, scale=self.write_gate_scale,
+            use_fast_dec_prep = (
+                length == 1
+                and q_r.is_cuda
+                and (not torch.is_grad_enabled())
+                and eff_arch_mode in ("b", "d")
+                and (not self.per_head_address)
+                and self.write_gate_mode in ("selected_sigmoid", "softmax_top1", "softmax_calibrated", "neg_eig_top1")
+            )
+            if use_fast_dec_prep:
+                q_rn, k_rn, addr_use, write_idx, write_gate, g_r, beta_eff_r, _, _ = fused_static_route_prep(
+                    q_r,
+                    k_r,
+                    self.route_keys,
+                    None,
+                    a_r,
+                    b_r,
+                    A_r,
+                    dt_r,
+                    self.router_bias,
+                    self.router_bias_pending_counts,
+                    scale=route_scale,
+                    write_gate_mode=self.write_gate_mode,
+                    write_gate_scale=self.write_gate_scale,
+                    use_bias=self.router_bias_enabled,
+                    record_counts=False,
+                    compute_read_top2=False,
+                    expert_dt_bias=self.expert_dt_bias,
                 )
-                beta_eff_r = beta_pre_r * write_gate.unsqueeze(-1)
-                if eff_arch_mode == "m2":
-                    read_idx = torch.topk(sel_logits, self.read_topk, dim=-1, sorted=True).indices.to(torch.int32)
-                    if self.include_write_in_read:
-                        has_w = (read_idx == write_idx.unsqueeze(-1)).any(dim=-1)
-                        read_idx = read_idx.clone()
-                        read_idx[..., -1] = torch.where(has_w, read_idx[..., -1], write_idx)
-                    read_weight = torch.softmax(raw_logits.gather(-1, read_idx.long()), dim=-1)
+                read_idx = None
+                read_weight = None
+                idx_proj_use = self.index_proj
+                if eff_arch_mode == "b" and not self.b_scalar_gamma and hasattr(self, "gamma_proj"):
+                    gamma_use = F.softplus(self.gamma_proj(hidden_states).float())
                 else:
-                    read_idx = None
-                    read_weight = None
-                addr_use = None
-                idx_proj_use = None
-                gamma_use = None
+                    gamma_use = self.gamma
             else:
-                c_w = F.normalize(self.route_keys.float(), p=2, dim=-1)
-                if self.per_head_address:
-                    write_logits = torch.einsum("bthk,hek->bte", k_rn.float(), c_w) * (route_scale / float(self.num_routed_heads))
-                else:
-                    write_logits = F.linear(k_rn.mean(dim=2), c_w) * route_scale
-                sel_w = self._biased_selection_logits(write_logits)
-                write_idx = sel_w.argmax(dim=-1).to(torch.int32)
-                write_gate = _compute_write_gate(
-                    write_logits, write_idx.long(),
-                    mode=self.write_gate_mode, num_experts=self.num_experts, scale=self.write_gate_scale,
-                )
-                beta_eff_r = beta_pre_r * write_gate.unsqueeze(-1)
-                if eff_arch_mode == "s":
-                    c_r = c_w if self.shared_address else F.normalize(self.read_route_keys.float(), p=2, dim=-1)
-                    if self.per_head_address:
-                        r_logits = torch.einsum("bthk,hek->bte", q_rn.float(), c_r) * (route_scale / float(self.num_routed_heads))
+                beta_pre_r = torch.sigmoid(b_r.float())
+                # Match prefill q_n/k_n quantization contract (fused_static_route_prep casts L2-normalized q/k to q.dtype)
+                q_rn = F.normalize(q_r.float(), p=2, dim=-1, eps=1e-6).to(q_r.dtype)
+                k_rn = F.normalize(k_r.float(), p=2, dim=-1, eps=1e-6).to(k_r.dtype)
+
+                if eff_arch_mode in ("m1", "m2"):
+                    raw_logits = self.router(hidden_states).float()
+                    if self.router_logit_scale is not None:
+                        raw_logits = raw_logits * self.router_logit_scale
+                    sel_logits = self._biased_selection_logits(raw_logits)
+                    write_idx = sel_logits.argmax(dim=-1).to(torch.int32)
+                    write_gate = _compute_write_gate(
+                        raw_logits, write_idx.long(),
+                        mode=self.write_gate_mode, num_experts=self.num_experts, scale=self.write_gate_scale,
+                    )
+                    beta_eff_r = beta_pre_r * write_gate.unsqueeze(-1)
+                    if eff_arch_mode == "m2":
+                        read_idx = torch.topk(sel_logits, self.read_topk, dim=-1, sorted=True).indices.to(torch.int32)
+                        if self.include_write_in_read:
+                            has_w = (read_idx == write_idx.unsqueeze(-1)).any(dim=-1)
+                            read_idx = read_idx.clone()
+                            read_idx[..., -1] = torch.where(has_w, read_idx[..., -1], write_idx)
+                        read_weight = torch.softmax(raw_logits.gather(-1, read_idx.long()), dim=-1)
                     else:
-                        r_logits = F.linear(q_rn.mean(dim=2), c_r) * route_scale
-                    if eff_mask_unwritten:
-                        wm_cur = (
-                            prev_rec.written_mask.bool().clone()
-                            if (prev_rec is not None and prev_rec.written_mask is not None)
-                            else (
-                                torch.ones((batch, self.num_experts), device=q.device, dtype=torch.bool)
-                                if prev_rec is not None
-                                else torch.zeros((batch, self.num_experts), device=q.device, dtype=torch.bool)
-                            )
-                        )
-                        if length == 1:
-                            wm_cur[torch.arange(batch, device=q.device), write_idx[:, 0].long()] = True
-                            r_logits = torch.where(wm_cur.unsqueeze(1), r_logits, torch.full_like(r_logits, -1.0e4))
-                        else:
-                            wm_seq = compute_causal_written_mask(
-                                write_idx, self.num_experts, has_initial_state=(prev_rec is not None and prev_rec.written_mask is None)
-                            ) | wm_cur.unsqueeze(1)
-                            r_logits = torch.where(wm_seq, r_logits, torch.full_like(r_logits, -1.0e4))
-                    read_idx = torch.topk(r_logits, self.read_topk, dim=-1, sorted=True).indices.to(torch.int32)
-                    read_weight = torch.softmax(r_logits.gather(-1, read_idx.long()), dim=-1)
+                        read_idx = None
+                        read_weight = None
                     addr_use = None
                     idx_proj_use = None
                     gamma_use = None
                 else:
-                    read_idx = None
-                    read_weight = None
-                    addr_use = c_w
-                    idx_proj_use = self.index_proj
-                    if eff_arch_mode == "b" and not self.b_scalar_gamma and hasattr(self, "gamma_proj"):
-                        gamma_use = F.softplus(self.gamma_proj(hidden_states).float())
+                    c_w = F.normalize(self.route_keys.float(), p=2, dim=-1)
+                    if self.per_head_address:
+                        write_logits = torch.einsum("bthk,hek->bte", k_rn.float(), c_w) * (route_scale / float(self.num_routed_heads))
                     else:
-                        gamma_use = self.gamma
+                        write_logits = F.linear(k_rn.mean(dim=2), c_w) * route_scale
+                    sel_w = self._biased_selection_logits(write_logits)
+                    write_idx = sel_w.argmax(dim=-1).to(torch.int32)
+                    write_gate = _compute_write_gate(
+                        write_logits, write_idx.long(),
+                        mode=self.write_gate_mode, num_experts=self.num_experts, scale=self.write_gate_scale,
+                    )
+                    beta_eff_r = beta_pre_r * write_gate.unsqueeze(-1)
+                    if eff_arch_mode == "s":
+                        c_r = c_w if self.shared_address else F.normalize(self.read_route_keys.float(), p=2, dim=-1)
+                        if self.per_head_address:
+                            r_logits = torch.einsum("bthk,hek->bte", q_rn.float(), c_r) * (route_scale / float(self.num_routed_heads))
+                        else:
+                            r_logits = F.linear(q_rn.mean(dim=2), c_r) * route_scale
+                        if eff_mask_unwritten:
+                            wm_cur = (
+                                prev_rec.written_mask.bool().clone()
+                                if (prev_rec is not None and prev_rec.written_mask is not None)
+                                else (
+                                    torch.ones((batch, self.num_experts), device=q.device, dtype=torch.bool)
+                                    if prev_rec is not None
+                                    else torch.zeros((batch, self.num_experts), device=q.device, dtype=torch.bool)
+                                )
+                            )
+                            if length == 1:
+                                wm_cur[torch.arange(batch, device=q.device), write_idx[:, 0].long()] = True
+                                r_logits = torch.where(wm_cur.unsqueeze(1), r_logits, torch.full_like(r_logits, -1.0e4))
+                            else:
+                                wm_seq = compute_causal_written_mask(
+                                    write_idx, self.num_experts, has_initial_state=(prev_rec is not None and prev_rec.written_mask is None)
+                                ) | wm_cur.unsqueeze(1)
+                                r_logits = torch.where(wm_seq, r_logits, torch.full_like(r_logits, -1.0e4))
+                        read_idx = torch.topk(r_logits, self.read_topk, dim=-1, sorted=True).indices.to(torch.int32)
+                        read_weight = torch.softmax(r_logits.gather(-1, read_idx.long()), dim=-1)
+                        addr_use = None
+                        idx_proj_use = None
+                        gamma_use = None
+                    else:
+                        read_idx = None
+                        read_weight = None
+                        addr_use = c_w
+                        idx_proj_use = self.index_proj
+                        if eff_arch_mode == "b" and not self.b_scalar_gamma and hasattr(self, "gamma_proj"):
+                            gamma_use = F.softplus(self.gamma_proj(hidden_states).float())
+                        else:
+                            gamma_use = self.gamma
 
-            if self.expert_dt_bias is not None:
-                eff_dt_r = dt_r.float() + self.expert_dt_bias.float().T[write_idx.long()]
+                if self.expert_dt_bias is not None:
+                    eff_dt_r = dt_r.float() + self.expert_dt_bias.float().T[write_idx.long()]
+                else:
+                    eff_dt_r = dt_r.float()
+                g_r = -A_r.float().exp() * F.softplus(a_r.float() + eff_dt_r)
+
+            if self.decoupled_write_gate and self.w_proj is not None and eff_arch_mode == "d":
+                w_scale = (0.5 * write_gate) if self.write_gate_mode == "neg_eig_top1" else write_gate
+                w_val_gate = torch.sigmoid(self.w_proj(hidden_states).float()).reshape(
+                    batch, length, self.num_routed_heads, self.head_v_dim
+                )
+                v_r_step = (v_r.float() * (w_val_gate * w_scale[:, :, None, None])).to(v_r.dtype)
+                use_v_pregated = True
             else:
-                eff_dt_r = dt_r.float()
-            g_r = -A_r.float().exp() * F.softplus(a_r.float() + eff_dt_r)
+                v_r_step = v_r
+                use_v_pregated = False
 
             if length == 1:
                 o_routed, new_rec = state_moe_single_step(
-                    q_rn, k_rn, v_r, g_r, beta_eff_r, write_idx, prev_rec,
+                    q_rn, k_rn, v_r_step, g_r, beta_eff_r, write_idx, prev_rec,
                     arch_mode=eff_arch_mode,
                     num_experts=self.num_experts,
                     read_topk=self.read_topk,
@@ -1015,10 +1073,11 @@ class UnifiedStateMoELayer(nn.Module):
                     adaptive_k_min=self.adaptive_k_min,
                     adaptive_k_tau=self._adaptive_k_tau_val,
                     return_metadata=False,
+                    v_pregated=use_v_pregated,
                 )
             else:
                 o_routed, new_rec, _ = state_moe_recurrent_sequence_ref(
-                    q_rn, k_rn, v_r, g_r, beta_eff_r, write_idx,
+                    q_rn, k_rn, v_r_step, g_r, beta_eff_r, write_idx,
                     arch_mode=eff_arch_mode,
                     num_experts=self.num_experts,
                     read_topk=self.read_topk,
@@ -1040,6 +1099,7 @@ class UnifiedStateMoELayer(nn.Module):
                     adaptive_k_min=self.adaptive_k_min,
                     adaptive_k_tau=self._adaptive_k_tau_val,
                     initial_cache=prev_rec,
+                    v_pregated=use_v_pregated,
                 )
             new_rec.shared_state = sh_state
             update_layer_cache(
@@ -1094,6 +1154,8 @@ class UnifiedStateMoELayer(nn.Module):
                     head_v_dim=self.head_v_dim,
                     norm_shared_qk_beta=True,
                 )
+                if self.allow_neg_eigval:
+                    b_s = b_s * 2.0
             else:
                 if qkv is not None:
                     q, k, v = torch.split(qkv, [self.key_dim, self.key_dim, self.value_dim], dim=-1)
@@ -1120,7 +1182,7 @@ class UnifiedStateMoELayer(nn.Module):
                 A_log=self.A_log[:hs],
                 dt_bias=self.dt_bias[:hs],
                 use_beta_sigmoid_in_kernel=not use_fused_split,
-                allow_neg_eigval=self.allow_neg_eigval,
+                allow_neg_eigval=(self.allow_neg_eigval and not use_fused_split),
                 state_v_first=not is_cached_mode,
                 chunk_size=self.chunk_size,
             )
@@ -1499,8 +1561,18 @@ class UnifiedStateMoELayer(nn.Module):
                     o_routed, routed_final_state = ret
             else:  # eff_arch_mode == "d"
                 need_d_meta = bool(self._capture_diagnostics or self._dynamic_intervention is not None)
+                if self.decoupled_write_gate and self.w_proj is not None:
+                    w_scale = (0.5 * write_gate) if self.write_gate_mode == "neg_eig_top1" else write_gate
+                    w_val_gate = torch.sigmoid(self.w_proj(hidden_states).float()).reshape(
+                        batch, length, self.num_routed_heads, self.head_v_dim
+                    )
+                    v_d_in = (v_r.float() * (w_val_gate * w_scale[:, :, None, None])).to(v_r.dtype)
+                    use_v_pregated = True
+                else:
+                    v_d_in = v_r
+                    use_v_pregated = False
                 ret = fast_exact_projected_state_routing(
-                    q_n, k_n, v_r, g_r, beta_eff_r, c_w, self.index_proj, self.gamma,
+                    q_n, k_n, v_d_in, g_r, beta_eff_r, c_w, self.index_proj, self.gamma,
                     read_topk=self.read_topk, index_dim=self.index_dim,
                     routing_chunk_size=self.chunk_size, write_chunk_size=self.chunk_size,
                     scale=scale, route_scale=route_scale, normalize_qk=False, normalize_address=False,
@@ -1526,6 +1598,7 @@ class UnifiedStateMoELayer(nn.Module):
                         if (self.adaptive_k_pending_edges is not None and self.training and torch.is_grad_enabled())
                         else None
                     ),
+                    v_pregated=use_v_pregated,
                     return_metadata=need_d_meta,
                 )
                 if need_d_meta:
@@ -1546,11 +1619,12 @@ class UnifiedStateMoELayer(nn.Module):
                             shuf_idx = torch.topk(shuf_scores, self.read_topk, dim=-1, sorted=True).indices.to(torch.int32)
                             shuf_wt = torch.softmax(shuf_scores.gather(-1, shuf_idx.long()), dim=-1)
                             o_routed, routed_final_state = fast_write_only_sparse_readout(
-                                q_n, k_n, v_r, g_r, beta_eff_r,
+                                q_n, k_n, v_d_in, g_r, beta_eff_r,
                                 write_idx, shuf_idx, shuf_wt,
                                 num_experts=self.num_experts, chunk_size=self.chunk_size, scale=scale,
                                 initial_state=init_routed_state, output_final_state=use_cache,
                                 deterministic_tape=self.deterministic_tape,
+                                v_pregated=use_v_pregated,
                             )
                     if self._capture_diagnostics:
                         with torch.no_grad():
@@ -1769,6 +1843,7 @@ def build_unified_model(
     adaptive_k_tau_step: float = 0.01,
     expert_dt_bias_mode: str = "none",
     allow_neg_eigval: bool = False,
+    decoupled_write_gate: bool = False,
     hybrid_swa: bool = False,
     hybrid_swa_parity: str = "odd",
     swa_window_size: int = 2048,
@@ -2056,6 +2131,7 @@ def build_unified_model(
             adaptive_k_tau_step=adaptive_k_tau_step,
             expert_dt_bias_mode=expert_dt_bias_mode,
             allow_neg_eigval=allow_neg_eigval,
+            decoupled_write_gate=decoupled_write_gate,
             layer_idx=idx,
         )
         new_attn.copy_backbone_from_gdn(orig_attn)

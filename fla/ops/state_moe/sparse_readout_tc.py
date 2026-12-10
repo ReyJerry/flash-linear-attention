@@ -44,6 +44,7 @@ from fla.ops.state_moe.write_only_bwd import (
     chunk_bwd_dhu_write_only,
     chunk_bwd_wy_write_only_unpack,
 )
+from fla.ops.state_moe.write_only_ew import chunk_ew_fwd_intra
 
 _SPLIT_P1_HOIST_HU: bool = True
 from fla.ops.utils import chunk_local_cumsum
@@ -3342,6 +3343,7 @@ class _FastWriteOnlySparseReadoutFn(torch.autograd.Function):
         deterministic_tape: bool,
         vjp_bv: int = 128,
         vjp_num_warps: int = 4,
+        v_pregated: bool = False,
     ):
         batch, length, heads, key_dim = q.shape
         value_dim = v.shape[-1]
@@ -3369,15 +3371,26 @@ class _FastWriteOnlySparseReadoutFn(torch.autograd.Function):
             output_dtype=torch.float32,
             use_gate=False,
         )
-        w, u, A = chunk_gated_delta_rule_fwd_intra(
-            k=event_k,
-            v=event_v,
-            g=event_g_cumsum,
-            beta=event_beta,
-            cu_seqlens=cu_seqlens_pad,
-            chunk_indices=chunk_indices,
-            chunk_size=chunk_size,
-        )
+        if v_pregated:
+            w, u, A = chunk_ew_fwd_intra(
+                k=event_k,
+                v_pre=event_v,
+                g=event_g_cumsum,
+                beta=event_beta,
+                cu_seqlens=cu_seqlens_pad,
+                chunk_indices=chunk_indices,
+                chunk_size=chunk_size,
+            )
+        else:
+            w, u, A = chunk_gated_delta_rule_fwd_intra(
+                k=event_k,
+                v=event_v,
+                g=event_g_cumsum,
+                beta=event_beta,
+                cu_seqlens=cu_seqlens_pad,
+                chunk_indices=chunk_indices,
+                chunk_size=chunk_size,
+            )
         compact_initial = None
         if has_init:
             compact_initial = (
@@ -3464,6 +3477,7 @@ class _FastWriteOnlySparseReadoutFn(torch.autograd.Function):
         ctx.vjp_bv = vjp_bv
         ctx.vjp_num_warps = vjp_num_warps
         ctx.deterministic_tape = deterministic_tape
+        ctx.v_pregated = bool(v_pregated)
         ctx.owner_queue_fwd = owner_queue_fwd if rows_per_task_fwd == rows_per_task_bwd else None
         ctx.init_queue_fwd = init_queue_fwd if rows_per_task_fwd == rows_per_task_bwd else None
         return output, final_state
@@ -3578,6 +3592,7 @@ class _FastWriteOnlySparseReadoutFn(torch.autograd.Function):
             v_out_dtype=event_v.dtype,
             g_out_dtype=event_g.dtype,
             beta_out_dtype=event_beta.dtype,
+            v_pregated=ctx.v_pregated,
         )
         d_initial = None
         if has_init:
@@ -3593,6 +3608,7 @@ class _FastWriteOnlySparseReadoutFn(torch.autograd.Function):
             d_beta,
             d_read_weight.to(read_weight.dtype),
             d_initial,
+            None,
             None,
             None,
             None,
@@ -3631,6 +3647,7 @@ def fast_write_only_sparse_readout(
     deterministic_tape: bool = False,
     vjp_bv: int | None = None,
     vjp_num_warps: int = 4,
+    v_pregated: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """Zero-sync BF16 Tensor Core write-only WY/UT + sparse readout."""
     if scale is None:
@@ -3657,6 +3674,7 @@ def fast_write_only_sparse_readout(
         bool(deterministic_tape),
         int(vjp_bv_eff),
         int(vjp_num_warps),
+        bool(v_pregated),
     )
 
 

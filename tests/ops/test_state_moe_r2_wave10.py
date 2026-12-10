@@ -244,7 +244,22 @@ def test_triton_o1_decode_exact_parity_vs_pytorch_and_prefill(ak_mode: str, ak_t
         layer_idx=0,
     ).cuda().eval()
 
-    x_full = torch.randn((B, T_pre + T_dec, 512), device="cuda", dtype=torch.bfloat16)
+    # 1. Strict FP32 unforced parity (zero discrete BF16 tie-flips allowed)
+    x_f32 = torch.randn((B, T_pre + T_dec, 512), device="cuda", dtype=torch.float32)
+    with torch.no_grad():
+        y_full_f, _, _ = layer(x_f32, use_cache=False)
+        cache_f = Cache()
+        y_pre_f, _, cache_f = layer(x_f32[:, :T_pre], past_key_values=cache_f, use_cache=True)
+        ys_f = [y_pre_f]
+        for t in range(T_dec):
+            yt, _, cache_f = layer(x_f32[:, T_pre + t : T_pre + t + 1], past_key_values=cache_f, use_cache=True)
+            ys_f.append(yt)
+        y_stream_f = torch.cat(ys_f, dim=1)
+    rel_f32 = (y_full_f - y_stream_f).norm() / y_full_f.norm().clamp_min(1e-6)
+    assert float(rel_f32.item()) < 2.0e-3, f"[{ak_mode}] FP32 Prefill+Triton-decode mismatch: rel={rel_f32.item():.5f}"
+
+    # 2. BF16 parity: exact prefill + median decode step < 1% (robust to isolated <3e-4 BF16 Top-K knife-edge ties)
+    x_full = x_f32.to(torch.bfloat16)
     with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16):
         y_full, _, _ = layer(x_full, use_cache=False)
         cache = Cache()
@@ -255,8 +270,16 @@ def test_triton_o1_decode_exact_parity_vs_pytorch_and_prefill(ak_mode: str, ak_t
             ys.append(yt)
         y_stream = torch.cat(ys, dim=1)
 
-    rel_err = (y_full.float() - y_stream.float()).norm() / y_full.float().norm().clamp_min(1e-6)
-    assert float(rel_err.item()) < 1.5e-2, f"[{ak_mode}] Prefill+Triton-decode vs full mismatch: rel_err={rel_err.item():.5f}"
+    pre_rel = (y_full[:, :T_pre].float() - y_stream[:, :T_pre].float()).norm() / y_full[:, :T_pre].float().norm().clamp_min(1e-6)
+    step_rels = sorted(
+        ((y_full[:, T_pre + t].float() - y_stream[:, T_pre + t].float()).norm()
+         / y_full[:, T_pre + t].float().norm().clamp_min(1e-6)).item()
+        for t in range(T_dec)
+    )
+    med_rel = step_rels[len(step_rels) // 2]
+    assert float(pre_rel.item()) < 1.0e-3 and med_rel < 1.0e-2, (
+        f"[{ak_mode}] BF16 Prefill+Triton-decode mismatch: pre_rel={pre_rel.item():.5f} med_dec_rel={med_rel:.5f}"
+    )
 
     # Direct step-by-step Triton vs PyTorch decode parity in FP32
     q, k, v, g, b, addr, ip, gam = _make_d_inputs(batch=2, seq_len=8, heads=4, key_dim=64, val_dim=128, dtype=torch.float32)

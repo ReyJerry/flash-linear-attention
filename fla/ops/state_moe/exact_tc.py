@@ -80,6 +80,7 @@ from fla.ops.state_moe.write_only_bwd import (
     chunk_bwd_dhu_write_only,
     chunk_bwd_wy_write_only_unpack,
 )
+from fla.ops.state_moe.write_only_ew import chunk_ew_fwd_intra
 from fla.ops.utils import chunk_local_cumsum
 from fla.ops.utils.constant import RCP_LN2
 from fla.utils import IS_TF32_SUPPORTED
@@ -653,6 +654,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
         adaptive_k_min: int = 2,
         adaptive_k_tau: float = 0.75,
         pending_active_edges: torch.Tensor | None = None,
+        v_pregated: bool = False,
     ):
         batch, length, heads, key_dim = q.shape
         value_dim = v.shape[-1]
@@ -685,15 +687,26 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             output_dtype=torch.float32,
             use_gate=False,
         )
-        w_wy, u_wy, A_wy = chunk_gated_delta_rule_fwd_intra(
-            k=event_k,
-            v=event_v,
-            g=event_g_cumsum,
-            beta=event_beta,
-            cu_seqlens=cu_seqlens_pad,
-            chunk_indices=chunk_indices,
-            chunk_size=write_chunk_size,
-        )
+        if v_pregated:
+            w_wy, u_wy, A_wy = chunk_ew_fwd_intra(
+                k=event_k,
+                v_pre=event_v,
+                g=event_g_cumsum,
+                beta=event_beta,
+                cu_seqlens=cu_seqlens_pad,
+                chunk_indices=chunk_indices,
+                chunk_size=write_chunk_size,
+            )
+        else:
+            w_wy, u_wy, A_wy = chunk_gated_delta_rule_fwd_intra(
+                k=event_k,
+                v=event_v,
+                g=event_g_cumsum,
+                beta=event_beta,
+                cu_seqlens=cu_seqlens_pad,
+                chunk_indices=chunk_indices,
+                chunk_size=write_chunk_size,
+            )
         compact_initial = None
         if has_init:
             compact_initial = (
@@ -1133,6 +1146,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
         ctx.use_adaptive_k = bool(use_adaptive_k)
         ctx.adaptive_k_mode = str(adaptive_k_mode) if use_adaptive_k else "none"
         ctx.adaptive_k_tau = float(adaptive_k_tau)
+        ctx.v_pregated = bool(v_pregated)
         ctx.mark_non_differentiable(read_idx)
         return output, final_state, read_idx, read_weight, shared_scores, static_mean, dyn_mean
 
@@ -1532,6 +1546,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             v_out_dtype=event_v.dtype,
             g_out_dtype=event_g.dtype,
             beta_out_dtype=event_beta.dtype,
+            v_pregated=ctx.v_pregated,
         )
         d_initial = None
         if has_init:
@@ -1551,6 +1566,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             d_index_proj,
             d_gamma,
             d_initial,
+            None,
             None,
             None,
             None,
@@ -1618,6 +1634,7 @@ def fast_exact_projected_state_routing(
     adaptive_k_min: int = 2,
     adaptive_k_tau: float = 0.75,
     pending_active_edges: torch.Tensor | None = None,
+    v_pregated: bool = False,
 ):
     """Dual-Chunk BF16 Tensor Core Exact Projected State Routing (D)."""
     if index_dim is None:
@@ -1687,6 +1704,7 @@ def fast_exact_projected_state_routing(
             int(adaptive_k_min),
             float(adaptive_k_tau),
             pending_active_edges,
+            bool(v_pregated),
         )
     )
     if not return_metadata:

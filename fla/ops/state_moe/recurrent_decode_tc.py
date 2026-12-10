@@ -76,6 +76,7 @@ if triton is not None:
         write_idx_ptr,
         routed_state_ptr,
         index_state_ptr,
+        written_mask_ptr,
         H: tl.constexpr,
         E: tl.constexpr,
         K: tl.constexpr,
@@ -84,6 +85,8 @@ if triton is not None:
         BK: tl.constexpr,
         BV: tl.constexpr,
         HAS_INDEX_STATE: tl.constexpr,
+        HAS_WRITTEN_MASK: tl.constexpr,
+        V_PREGATED: tl.constexpr,
     ):
         bh = tl.program_id(0).to(tl.int64)
         v_tile = tl.program_id(1).to(tl.int64)
@@ -105,7 +108,10 @@ if triton is not None:
         s = tl.load(routed_state_ptr + s_addr, mask=mkv, other=0.0).to(tl.float32)
         p = s * tl.exp(g_val)
         kv_mem = tl.sum(p * k_k[:, None], axis=0)
-        u = b_val * (v_v - kv_mem)
+        if V_PREGATED:
+            u = v_v - b_val * kv_mem
+        else:
+            u = b_val * (v_v - kv_mem)
         s_new = p + k_k[:, None] * u[None, :]
         tl.store(routed_state_ptr + s_addr, s_new, mask=mkv)
         if HAS_INDEX_STATE and v_tile == 0:
@@ -113,6 +119,65 @@ if triton is not None:
             mr = mk[:, None] & (v_off[None, :] < R)
             z_base = (bh * E + w_e) * K * R
             tl.store(index_state_ptr + z_base + k_off[:, None] * R + v_off[None, :], s_new, mask=mr)
+        if HAS_WRITTEN_MASK and v_tile == 0 and (bh % H) == 0:
+            tl.store(written_mask_ptr + b * E + w_e, 1)
+
+    @triton.jit
+    def _triton_state_moe_decode_static_and_index_kernel(
+        q_ptr,
+        addr_ptr,
+        ip_ptr,
+        index_state_ptr,
+        static_out_ptr,
+        dyn_raw_ptr,
+        route_scale,
+        H: tl.constexpr,
+        E: tl.constexpr,
+        K: tl.constexpr,
+        R: tl.constexpr,
+        BH: tl.constexpr,
+        BK: tl.constexpr,
+        BR: tl.constexpr,
+        ADDR_3D: tl.constexpr,
+        IP_3D: tl.constexpr,
+    ):
+        """Fused head-parallel single-launch static score + index projection + compact index scan for O(1) decode."""
+        bh = tl.program_id(0).to(tl.int64)
+        e = tl.program_id(1).to(tl.int64)
+        b = bh // H
+        h_i = bh % H
+        k_off = tl.arange(0, BK)
+        r_off = tl.arange(0, BR)
+        mk = k_off < K
+        mr = r_off < R
+        mkr = mk[:, None] & mr[None, :]
+
+        # Head 0 per (b, e) computes static_out[b, e] while ALL (b, h, e) CTAs run dynamic index scan in parallel
+        if h_i == 0:
+            h_off = tl.arange(0, BH)
+            mh = h_off < H
+            mhk = mh[:, None] & mk[None, :]
+            q_hk = tl.load(q_ptr + (b * H + h_off[:, None]) * K + k_off[None, :], mask=mhk, other=0.0).to(tl.float32)
+            if ADDR_3D:
+                a_hk = tl.load(addr_ptr + (h_off[:, None] * E + e) * K + k_off[None, :], mask=mhk, other=0.0).to(tl.float32)
+                st = tl.sum(tl.where(mhk, q_hk * a_hk, 0.0)) * (route_scale / H)
+            else:
+                a_k = tl.load(addr_ptr + e * K + k_off, mask=mk, other=0.0).to(tl.float32)
+                q_mean = tl.sum(tl.where(mhk, q_hk, 0.0), axis=0) / H
+                st = tl.sum(tl.where(mk, q_mean * a_k, 0.0)) * route_scale
+            tl.store(static_out_ptr + b * E + e, st)
+
+        q_k = tl.load(q_ptr + bh * K + k_off, mask=mk, other=0.0).to(tl.float32)
+        if IP_3D:
+            ip_use = tl.load(ip_ptr + (h_i * K + k_off[:, None]) * R + r_off[None, :], mask=mkr, other=0.0).to(tl.float32)
+        else:
+            ip_use = tl.load(ip_ptr + k_off[:, None] * R + r_off[None, :], mask=mkr, other=0.0).to(tl.float32)
+        m_r = tl.sum(q_k[:, None] * ip_use, axis=0)
+        z_base = (bh * E + e) * K * R
+        z_kr = tl.load(index_state_ptr + z_base + k_off[:, None] * R + r_off[None, :], mask=mkr, other=0.0).to(tl.float32)
+        zm_k = tl.sum(z_kr * m_r[None, :], axis=1)
+        dyn_val = tl.sum(q_k * zm_k, axis=0)
+        tl.store(dyn_raw_ptr + bh * E + e, dyn_val)
 
     @triton.jit
     def _triton_state_moe_index_score_kernel(
@@ -232,13 +297,20 @@ def triton_state_moe_inplace_write_update(
     write_idx: torch.Tensor,
     routed_state: torch.Tensor,
     index_state: torch.Tensor | None = None,
+    written_mask: torch.Tensor | None = None,
+    *,
+    v_pregated: bool = False,
 ) -> None:
-    """In-place update of ONLY the 1 written expert in routed_state and compact index_state."""
+    """In-place update of ONLY the 1 written expert in routed_state, compact index_state, and optional written_mask."""
     batch, heads, key_dim = k.shape
     value_dim = v.shape[-1]
     num_experts = routed_state.shape[2]
     has_idx = index_state is not None
     index_dim = int(index_state.shape[-1]) if has_idx else 1
+    has_wm = written_mask is not None
+    wm_ptr = (
+        written_mask.view(torch.int8) if (has_wm and written_mask.dtype == torch.bool) else written_mask
+    ) if has_wm else write_idx
     bk = max(16, triton.next_power_of_2(key_dim))
     bv = min(64, max(16, triton.next_power_of_2(value_dim)))
     nv = triton.cdiv(value_dim, bv)
@@ -247,9 +319,10 @@ def triton_state_moe_inplace_write_update(
         v.contiguous(),
         g.contiguous(),
         beta.contiguous(),
-        write_idx.to(torch.int32).contiguous(),
+        (write_idx if write_idx.dtype == torch.int32 else write_idx.to(torch.int32)).contiguous(),
         routed_state,
         index_state if has_idx else routed_state,
+        wm_ptr,
         H=heads,
         E=num_experts,
         K=key_dim,
@@ -258,8 +331,49 @@ def triton_state_moe_inplace_write_update(
         BK=bk,
         BV=bv,
         HAS_INDEX_STATE=has_idx,
+        HAS_WRITTEN_MASK=has_wm,
+        V_PREGATED=bool(v_pregated),
         num_warps=4,
     )
+
+
+def triton_state_moe_decode_static_and_index(
+    q: torch.Tensor,
+    address: torch.Tensor,
+    index_proj: torch.Tensor,
+    index_state: torch.Tensor,
+    *,
+    route_scale: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Single-launch fused static score [B, 1, E] + raw dynamic score [B, 1, H, E] for O(1) decode."""
+    batch, heads, key_dim = q.shape
+    num_experts = index_state.shape[2]
+    index_dim = index_state.shape[-1]
+    static_out = torch.empty((batch, 1, num_experts), device=q.device, dtype=torch.float32)
+    dyn_raw = torch.empty((batch, 1, heads, num_experts), device=q.device, dtype=torch.float32)
+    bh = max(2, triton.next_power_of_2(heads))
+    bk = max(16, triton.next_power_of_2(key_dim))
+    br = max(4, triton.next_power_of_2(index_dim))
+    _triton_state_moe_decode_static_and_index_kernel[(batch * heads, num_experts)](
+        q.contiguous(),
+        address.contiguous(),
+        index_proj.contiguous(),
+        index_state,
+        static_out,
+        dyn_raw,
+        float(route_scale),
+        H=heads,
+        E=num_experts,
+        K=key_dim,
+        R=index_dim,
+        BH=bh,
+        BK=bk,
+        BR=br,
+        ADDR_3D=(address.ndim == 3),
+        IP_3D=(index_proj.ndim == 3),
+        num_warps=2,
+    )
+    return static_out, dyn_raw
 
 
 def triton_state_moe_index_score(
@@ -310,8 +424,8 @@ def triton_state_moe_sparse_read(
     _triton_state_moe_sparse_read_kernel[(batch * heads, nv)](
         q.contiguous(),
         routed_state,
-        read_idx.to(torch.int32).contiguous(),
-        read_weight.float().contiguous(),
+        (read_idx if read_idx.dtype == torch.int32 else read_idx.to(torch.int32)).contiguous(),
+        (read_weight if read_weight.dtype == torch.float32 else read_weight.float()).contiguous(),
         out[:, 0],
         float(scale),
         H=heads,
@@ -329,6 +443,7 @@ def triton_state_moe_sparse_read(
 __all__ = [
     "triton_gdn_single_step_inplace",
     "triton_state_moe_inplace_write_update",
+    "triton_state_moe_decode_static_and_index",
     "triton_state_moe_index_score",
     "triton_state_moe_sparse_read",
 ]

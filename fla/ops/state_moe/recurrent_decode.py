@@ -19,8 +19,10 @@ from dataclasses import dataclass
 import torch
 import torch.nn.functional as F
 
+from fla.ops.state_moe.fused_router_gate import fused_dyn_score_top2_fwd
 from fla.ops.state_moe.recurrent_decode_tc import (
     triton_gdn_single_step_inplace,
+    triton_state_moe_decode_static_and_index,
     triton_state_moe_index_score,
     triton_state_moe_inplace_write_update,
     triton_state_moe_sparse_read,
@@ -228,6 +230,7 @@ def state_moe_single_step(
     adaptive_k_min: int = 2,
     adaptive_k_tau: float = 0.75,
     use_triton_decode: bool = True,
+    v_pregated: bool = False,
 ) -> tuple[torch.Tensor, StateMoERecurrentState] | tuple[torch.Tensor, StateMoERecurrentState, dict[str, torch.Tensor]]:
     """Exact O(1) single-step decode for M1, M2, S, B, and D.
 
@@ -290,14 +293,12 @@ def state_moe_single_step(
             boundary_z = routed_state[..., :index_dim].clone()
 
     # 2. Sparse write update on ONLY the selected write expert per sequence
-    w_idx = write_idx[:, 0].long()  # [B]
-    q_f = q[:, 0].float()  # [B, H, K]
-    k_f = k[:, 0].float()  # [B, H, K]
-    v_f = v[:, 0].float()  # [B, H, V]
-    g_f = g[:, 0].float()  # [B, H]
-    beta_f = beta_eff[:, 0].float()  # [B, H]
+    q_f = q[:, 0] if use_fast_triton else q[:, 0].float()  # [B, H, K]
+    k_f = k[:, 0] if use_fast_triton else k[:, 0].float()  # [B, H, K]
+    v_f = v[:, 0] if use_fast_triton else v[:, 0].float()  # [B, H, V]
+    g_f = g[:, 0] if use_fast_triton else g[:, 0].float()  # [B, H]
+    beta_f = beta_eff[:, 0] if use_fast_triton else beta_eff[:, 0].float()  # [B, H]
 
-    b_arange = torch.arange(batch, device=q.device)
     if use_fast_triton:
         triton_state_moe_inplace_write_update(
             k_f,
@@ -307,25 +308,32 @@ def state_moe_single_step(
             write_idx[:, 0],
             routed_state,
             index_state if arch_mode == "d" else None,
+            written_mask,
+            v_pregated=v_pregated,
         )
     else:
+        w_idx = write_idx[:, 0].long()  # [B]
+        b_arange = torch.arange(batch, device=q.device)
         decay = torch.exp(g_f)  # [B, H]
         s_write = routed_state[b_arange, :, w_idx]  # [B, H, K, V]
         p = s_write * decay.unsqueeze(-1).unsqueeze(-1)
         kv_mem = torch.einsum("bhkv,bhk->bhv", p, k_f)
-        u = beta_f.unsqueeze(-1) * (v_f - kv_mem)
+        if v_pregated:
+            u = v_f - beta_f.unsqueeze(-1) * kv_mem
+        else:
+            u = beta_f.unsqueeze(-1) * (v_f - kv_mem)
         s_write_new = p + k_f.unsqueeze(-1) * u.unsqueeze(-2)
         routed_state = routed_state.clone()
         routed_state[b_arange, :, w_idx] = s_write_new
         written_mask = written_mask.clone()
-    written_mask[b_arange, w_idx] = True
+        written_mask[b_arange, w_idx] = True
 
     # 3. Read routing (static for M1/M2/S, compact r-channel index scan for B/D)
     static_scores = None
     dyn_scores = None
     shared_scores = None
     if arch_mode == "m1":
-        r_idx = w_idx.unsqueeze(-1)  # [B, 1]
+        r_idx = write_idx[:, 0].long().unsqueeze(-1)  # [B, 1]
         r_wt = torch.ones((batch, 1), device=q.device, dtype=torch.float32)
     elif arch_mode in ("m2", "s"):
         if read_idx is None or read_weight is None:
@@ -336,96 +344,132 @@ def state_moe_single_step(
         if address is None or index_proj is None or gamma is None:
             raise ValueError(f"address, index_proj, and gamma are required for arch_mode=='{arch_mode}'.")
         index_dim = index_proj.shape[-1]
-        z_scan = boundary_z if arch_mode == "b" else routed_state[..., :index_dim]  # [B, H, E, K, R]
-        if address.ndim == 3:
-            static_scores = torch.einsum("bhk,hek->be", q_f, address.float()) * (float(route_scale) / float(heads))
-        else:
-            q_mean = q_f.mean(dim=1)  # [B, K]
-            static_scores = F.linear(q_mean, address.float()) * float(route_scale)  # [B, E]
-        if index_proj.ndim == 3:
-            m_vec = torch.einsum("bhk,hkr->bhr", q_f, index_proj.float())  # [B, H, R]
-        else:
-            m_vec = torch.matmul(q_f, index_proj.float())  # [B, H, R]
-        gamma_f = gamma.float()
-        if gamma_f.ndim == 0 or gamma_f.numel() == 1:
-            gamma_bh = gamma_f.reshape(1, 1).expand(batch, heads)
-        elif gamma_f.ndim == 1:
-            gamma_bh = gamma_f.unsqueeze(0).expand(batch, heads)
-        elif gamma_f.ndim == 3:
-            gamma_bh = gamma_f[:, 0, :]
-        else:
-            gamma_bh = gamma_f
-
+        eff_dyn_mode = dyn_norm_mode if dyn_norm_mode is not None else ("rms" if rms_norm_dynamic else "none")
         use_rerank = rerank_topk is not None and read_topk <= rerank_topk < num_experts
-        if use_rerank:
-            e_arange = torch.arange(num_experts, device=q.device, dtype=static_scores.dtype)
-            st_sel = (
-                torch.where(written_mask, static_scores, torch.full_like(static_scores, -1.0e4))
-                if mask_unwritten_reads
-                else static_scores
+        z_fast = index_state if (arch_mode == "d" and index_state is not None) else (boundary_z if arch_mode == "b" else None)
+        can_fused_route = (
+            use_fast_triton
+            and (not use_rerank)
+            and (z_fast is not None)
+            and (2 <= read_topk <= 8)
+            and (eff_dyn_mode in ("none", "rms"))
+            and ((gamma.ndim == 1 and gamma.numel() == heads) or (gamma.ndim == 3 and gamma.shape == (batch, 1, heads)))
+        )
+        if can_fused_route:
+            st_b1e, dyn_b1he = triton_state_moe_decode_static_and_index(
+                q_f, address, index_proj, z_fast.contiguous(), route_scale=float(route_scale),
             )
-            cand_idx = torch.topk(
-                st_sel - tie_break_epsilon * e_arange, k=int(rerank_topk), dim=-1, sorted=True
-            ).indices  # [B, KC]
-            # True candidate-sparse index gather: only touch KC experts in z_scan
-            z_cand = z_scan[b_arange.unsqueeze(-1), :, cand_idx]  # [B, KC, H, K, R]
-            raw_dyn = torch.einsum("bhk,bchkr,bhr->bhc", q_f, z_cand, m_vec)  # [B, H, KC]
-            dyn_eff = compute_dynamic_score_eff(
-                raw_dyn,
-                scale=scale,
-                rms_norm_dynamic=rms_norm_dynamic,
-                dyn_norm_mode=dyn_norm_mode,
-                dyn_bound=dyn_bound,
-                dyn_tau=dyn_tau,
-            )
-            dyn_c = (gamma_bh.unsqueeze(-1) * dyn_eff).mean(dim=1)  # [B, KC]
-            st_c = static_scores.gather(-1, cand_idx)
-            sc_c = st_c + dyn_c
-            if mask_unwritten_reads:
-                wm_c = written_mask.gather(-1, cand_idx)
-                sc_c = torch.where(wm_c, sc_c, torch.full_like(sc_c, -1.0e4))
-            c_arange = torch.arange(int(rerank_topk), device=q.device, dtype=sc_c.dtype)
-            rel_idx = torch.topk(sc_c - tie_break_epsilon * c_arange, k=read_topk, dim=-1, sorted=True).indices
-            r_idx = cand_idx.gather(-1, rel_idx)
-            r_idx, r_wt = _apply_adaptive_k_weights(
-                sc_c.gather(-1, rel_idx),
-                r_idx,
+            _, dyn_b1e, sc_b1e, r_idx_b1k, r_wt_b1k = fused_dyn_score_top2_fwd(
+                st_b1e,
+                dyn_b1he,
+                gamma,
+                scale=float(scale),
+                rms_norm_dynamic=(eff_dyn_mode == "rms"),
+                compute_top2=True,
+                written_mask=written_mask.unsqueeze(1) if mask_unwritten_reads else None,
+                read_topk=int(read_topk),
+                adaptive_k=(adaptive_k_mode != "none"),
                 adaptive_k_mode=adaptive_k_mode,
-                adaptive_k_min=adaptive_k_min,
-                adaptive_k_tau=adaptive_k_tau,
+                adaptive_k_min=int(adaptive_k_min),
+                adaptive_k_tau=float(adaptive_k_tau),
             )
-            dyn_scores = torch.zeros_like(static_scores).scatter_(-1, cand_idx, dyn_c)
-            shared_scores = torch.full_like(static_scores, -1.0e4).scatter_(-1, cand_idx, sc_c)
+            r_idx = r_idx_b1k[:, 0]
+            r_wt = r_wt_b1k[:, 0]
+            if return_metadata:
+                static_scores = st_b1e[:, 0]
+                dyn_scores = dyn_b1e[:, 0]
+                shared_scores = sc_b1e[:, 0]
         else:
-            if use_fast_triton and arch_mode == "d" and index_state is not None:
-                raw_dyn = triton_state_moe_index_score(q_f, m_vec, index_state)[:, 0]  # [B, H, E]
-            elif use_fast_triton and arch_mode == "b" and boundary_z is not None:
-                raw_dyn = triton_state_moe_index_score(q_f, m_vec, boundary_z.contiguous())[:, 0]  # [B, H, E]
+            q_f32 = q_f.float()
+            b_arange = torch.arange(batch, device=q.device)
+            z_scan = boundary_z if arch_mode == "b" else routed_state[..., :index_dim]  # [B, H, E, K, R]
+            if address.ndim == 3:
+                static_scores = torch.einsum("bhk,hek->be", q_f32, address.float()) * (float(route_scale) / float(heads))
             else:
-                raw_dyn = torch.einsum("bhk,bhekr,bhr->bhe", q_f, z_scan, m_vec)  # [B, H, E]
-            dyn_eff = compute_dynamic_score_eff(
-                raw_dyn,
-                scale=scale,
-                rms_norm_dynamic=rms_norm_dynamic,
-                dyn_norm_mode=dyn_norm_mode,
-                dyn_bound=dyn_bound,
-                dyn_tau=dyn_tau,
-            )
-            dyn_scores = (gamma_bh.unsqueeze(-1) * dyn_eff).mean(dim=1)  # [B, E]
-            shared_scores = static_scores + dyn_scores
-            if mask_unwritten_reads:
-                shared_scores = torch.where(written_mask, shared_scores, torch.full_like(shared_scores, -1.0e4))
-            e_arange = torch.arange(num_experts, device=q.device, dtype=shared_scores.dtype)
-            r_idx = torch.topk(
-                shared_scores - tie_break_epsilon * e_arange, k=read_topk, dim=-1, sorted=True
-            ).indices  # [B, Kr]
-            r_idx, r_wt = _apply_adaptive_k_weights(
-                shared_scores.gather(-1, r_idx),
-                r_idx,
-                adaptive_k_mode=adaptive_k_mode,
-                adaptive_k_min=adaptive_k_min,
-                adaptive_k_tau=adaptive_k_tau,
-            )
+                q_mean = q_f32.mean(dim=1)  # [B, K]
+                static_scores = F.linear(q_mean, address.float()) * float(route_scale)  # [B, E]
+            if index_proj.ndim == 3:
+                m_vec = torch.einsum("bhk,hkr->bhr", q_f32, index_proj.float())  # [B, H, R]
+            else:
+                m_vec = torch.matmul(q_f32, index_proj.float())  # [B, H, R]
+            gamma_f = gamma.float()
+            if gamma_f.ndim == 0 or gamma_f.numel() == 1:
+                gamma_bh = gamma_f.reshape(1, 1).expand(batch, heads)
+            elif gamma_f.ndim == 1:
+                gamma_bh = gamma_f.unsqueeze(0).expand(batch, heads)
+            elif gamma_f.ndim == 3:
+                gamma_bh = gamma_f[:, 0, :]
+            else:
+                gamma_bh = gamma_f
+
+            if use_rerank:
+                e_arange = torch.arange(num_experts, device=q.device, dtype=static_scores.dtype)
+                st_sel = (
+                    torch.where(written_mask, static_scores, torch.full_like(static_scores, -1.0e4))
+                    if mask_unwritten_reads
+                    else static_scores
+                )
+                cand_idx = torch.topk(
+                    st_sel - tie_break_epsilon * e_arange, k=int(rerank_topk), dim=-1, sorted=True
+                ).indices  # [B, KC]
+                z_cand = z_scan[b_arange.unsqueeze(-1), :, cand_idx]  # [B, KC, H, K, R]
+                raw_dyn = torch.einsum("bhk,bchkr,bhr->bhc", q_f32, z_cand, m_vec)  # [B, H, KC]
+                dyn_eff = compute_dynamic_score_eff(
+                    raw_dyn,
+                    scale=scale,
+                    rms_norm_dynamic=rms_norm_dynamic,
+                    dyn_norm_mode=dyn_norm_mode,
+                    dyn_bound=dyn_bound,
+                    dyn_tau=dyn_tau,
+                )
+                dyn_c = (gamma_bh.unsqueeze(-1) * dyn_eff).mean(dim=1)  # [B, KC]
+                st_c = static_scores.gather(-1, cand_idx)
+                sc_c = st_c + dyn_c
+                if mask_unwritten_reads:
+                    wm_c = written_mask.gather(-1, cand_idx)
+                    sc_c = torch.where(wm_c, sc_c, torch.full_like(sc_c, -1.0e4))
+                c_arange = torch.arange(int(rerank_topk), device=q.device, dtype=sc_c.dtype)
+                rel_idx = torch.topk(sc_c - tie_break_epsilon * c_arange, k=read_topk, dim=-1, sorted=True).indices
+                r_idx = cand_idx.gather(-1, rel_idx)
+                r_idx, r_wt = _apply_adaptive_k_weights(
+                    sc_c.gather(-1, rel_idx),
+                    r_idx,
+                    adaptive_k_mode=adaptive_k_mode,
+                    adaptive_k_min=adaptive_k_min,
+                    adaptive_k_tau=adaptive_k_tau,
+                )
+                dyn_scores = torch.zeros_like(static_scores).scatter_(-1, cand_idx, dyn_c)
+                shared_scores = torch.full_like(static_scores, -1.0e4).scatter_(-1, cand_idx, sc_c)
+            else:
+                if use_fast_triton and arch_mode == "d" and index_state is not None:
+                    raw_dyn = triton_state_moe_index_score(q_f32, m_vec, index_state)[:, 0]  # [B, H, E]
+                elif use_fast_triton and arch_mode == "b" and boundary_z is not None:
+                    raw_dyn = triton_state_moe_index_score(q_f32, m_vec, boundary_z.contiguous())[:, 0]  # [B, H, E]
+                else:
+                    raw_dyn = torch.einsum("bhk,bhekr,bhr->bhe", q_f32, z_scan, m_vec)  # [B, H, E]
+                dyn_eff = compute_dynamic_score_eff(
+                    raw_dyn,
+                    scale=scale,
+                    rms_norm_dynamic=rms_norm_dynamic,
+                    dyn_norm_mode=dyn_norm_mode,
+                    dyn_bound=dyn_bound,
+                    dyn_tau=dyn_tau,
+                )
+                dyn_scores = (gamma_bh.unsqueeze(-1) * dyn_eff).mean(dim=1)  # [B, E]
+                shared_scores = static_scores + dyn_scores
+                if mask_unwritten_reads:
+                    shared_scores = torch.where(written_mask, shared_scores, torch.full_like(shared_scores, -1.0e4))
+                e_arange = torch.arange(num_experts, device=q.device, dtype=shared_scores.dtype)
+                r_idx = torch.topk(
+                    shared_scores - tie_break_epsilon * e_arange, k=read_topk, dim=-1, sorted=True
+                ).indices  # [B, Kr]
+                r_idx, r_wt = _apply_adaptive_k_weights(
+                    shared_scores.gather(-1, r_idx),
+                    r_idx,
+                    adaptive_k_mode=adaptive_k_mode,
+                    adaptive_k_min=adaptive_k_min,
+                    adaptive_k_tau=adaptive_k_tau,
+                )
     else:
         raise ValueError(f"Unsupported arch_mode: {arch_mode}")
 
@@ -440,9 +484,10 @@ def state_moe_single_step(
             out_dtype=v.dtype,
         )
     else:
+        b_arange = torch.arange(batch, device=q.device)
         r_idx_safe = r_idx.clamp_min(0)
         s_read = routed_state[b_arange.unsqueeze(-1), :, r_idx_safe]  # [B, Kr, H, K, V]
-        read_vals = torch.einsum("brhkv,bhk->brhv", s_read, q_f) * float(scale)
+        read_vals = torch.einsum("brhkv,bhk->brhv", s_read, q_f.float()) * float(scale)
         r_wt_eff = torch.where(r_idx >= 0, r_wt, torch.zeros_like(r_wt))
         out = (read_vals * r_wt_eff.unsqueeze(-1).unsqueeze(-1)).sum(dim=1)  # [B, H, V]
         out_t = out.unsqueeze(1).to(v.dtype)
@@ -502,6 +547,7 @@ def state_moe_recurrent_sequence_ref(
     adaptive_k_min: int = 2,
     adaptive_k_tau: float = 0.75,
     use_triton_decode: bool = False,
+    v_pregated: bool = False,
 ) -> tuple[torch.Tensor, StateMoERecurrentState, dict[str, torch.Tensor]]:
     """Exact step-by-step reference recurrence over an arbitrary-length sequence."""
     length = q.shape[1]
@@ -545,6 +591,7 @@ def state_moe_recurrent_sequence_ref(
             adaptive_k_min=adaptive_k_min,
             adaptive_k_tau=adaptive_k_tau,
             use_triton_decode=use_triton_decode,
+            v_pregated=v_pregated,
         )
         outs.append(o_t)
         r_ids.append(m_t["read_idx"])

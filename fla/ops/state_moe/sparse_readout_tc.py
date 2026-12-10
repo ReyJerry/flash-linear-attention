@@ -165,6 +165,7 @@ if triton is not None:
         length,
         num_experts,
         num_streams,
+        total_buckets,
         KR: tl.constexpr,
         CHUNK: tl.constexpr,
         SHIFT: tl.constexpr,
@@ -176,14 +177,15 @@ if triton is not None:
         qid = eid // KR
         batch = qid // length
         t = qid - batch * length
-        expert = tl.load(read_idx_ptr + eid, mask=valid, other=0).to(tl.int64)
+        expert = tl.load(read_idx_ptr + eid, mask=valid, other=-1).to(tl.int64)
+        active = valid & (expert >= 0)
         stream = batch * num_experts + expert
-        rank = tl.load(rank_table_ptr + stream * length + t, mask=valid, other=-1).to(tl.int64)
-        has_write = rank >= 0
-        c_base = tl.load(chunk_prefix_ptr + stream, mask=valid & has_write, other=0).to(tl.int64)
+        rank = tl.load(rank_table_ptr + stream * length + t, mask=active, other=-1).to(tl.int64)
+        has_write = active & (rank >= 0)
+        c_base = tl.load(chunk_prefix_ptr + stream, mask=has_write, other=0).to(tl.int64)
         chunk_id = c_base + (rank // CHUNK)
         local_rank = rank - (rank // CHUNK) * CHUNK
-        bucket = tl.where(has_write, num_streams + chunk_id, stream)
+        bucket = tl.where(active, tl.where(has_write, num_streams + chunk_id, stream), total_buckets)
         key = (bucket << SHIFT) | eid
         tl.store(edge_key_ptr + eid, key.to(edge_key_ptr.dtype.element_ty), mask=valid)
         tl.store(edge_local_ptr + eid, tl.where(has_write, local_rank, -1).to(tl.int32), mask=valid)
@@ -232,20 +234,21 @@ if triton is not None:
         qid = eid // KR
         batch = qid // length
         t = qid - batch * length
-        expert = tl.load(read_idx_ptr + eid, mask=valid, other=0).to(tl.int64)
+        expert = tl.load(read_idx_ptr + eid, mask=valid, other=-1).to(tl.int64)
+        active = valid & (expert >= 0)
         stream = batch * num_experts + expert
-        rank = tl.load(rank_table_ptr + stream * length + t, mask=valid, other=-1).to(tl.int64)
-        has_write = rank >= 0
-        c_base = tl.load(chunk_prefix_ptr + stream, mask=valid & has_write, other=0).to(tl.int64)
+        rank = tl.load(rank_table_ptr + stream * length + t, mask=active, other=-1).to(tl.int64)
+        has_write = active & (rank >= 0)
+        c_base = tl.load(chunk_prefix_ptr + stream, mask=has_write, other=0).to(tl.int64)
         chunk_id = c_base + (rank // CHUNK)
         local_rank = rank - (rank // CHUNK) * CHUNK
-        bucket = tl.where(has_write, num_streams + chunk_id, stream).to(tl.int32)
-        bucket_s = tl.where(valid, bucket, -1)
+        bucket = tl.where(active, tl.where(has_write, num_streams + chunk_id, stream), -1).to(tl.int32)
+        bucket_s = tl.where(active, bucket, -1)
 
-        same = valid[:, None] & valid[None, :] & (bucket_s[:, None] == bucket_s[None, :])
+        same = active[:, None] & active[None, :] & (bucket_s[:, None] == bucket_s[None, :])
         intra_rank = tl.sum((same & (lane[None, :] < lane[:, None])).to(tl.int32), axis=1)
         has_later = tl.sum((same & (lane[None, :] > lane[:, None])).to(tl.int32), axis=1) > 0
-        is_last = valid & (~has_later)
+        is_last = active & (~has_later)
 
         tl.store(edge_bucket_ptr + eid, bucket, mask=valid)
         tl.store(edge_local_ptr + eid, tl.where(has_write, local_rank, -1).to(tl.int32), mask=valid)
@@ -320,14 +323,15 @@ if triton is not None:
         lane = tl.arange(0, BLOCK_E)
         eid = tile * BLOCK_E + lane.to(tl.int64)
         valid = eid < total_edges
-        b = tl.load(edge_bucket_ptr + eid, mask=valid, other=0).to(tl.int64)
-        loc = tl.load(edge_local_ptr + eid, mask=valid, other=-1).to(tl.int32)
-        ir = tl.load(edge_intra_rank_ptr + eid, mask=valid, other=0).to(tl.int32)
-        base = tl.load(bucket_base_ptr + b, mask=valid, other=0).to(tl.int32)
-        toff = tl.load(tile_hist_ptr + tile * total_buckets + b, mask=valid, other=0).to(tl.int32)
+        b = tl.load(edge_bucket_ptr + eid, mask=valid, other=-1).to(tl.int64)
+        active = valid & (b >= 0)
+        loc = tl.load(edge_local_ptr + eid, mask=active, other=-1).to(tl.int32)
+        ir = tl.load(edge_intra_rank_ptr + eid, mask=active, other=0).to(tl.int32)
+        base = tl.load(bucket_base_ptr + b, mask=active, other=0).to(tl.int32)
+        toff = tl.load(tile_hist_ptr + tile * total_buckets + b, mask=active, other=0).to(tl.int32)
         dst = (base + toff + ir).to(tl.int64)
-        tl.store(task_edge_ids_ptr + dst, eid.to(tl.int32), mask=valid)
-        tl.store(task_owner_local_ptr + dst, loc, mask=valid)
+        tl.store(task_edge_ids_ptr + dst, eid.to(tl.int32), mask=active)
+        tl.store(task_owner_local_ptr + dst, loc, mask=active)
 
     @triton.jit
     def _sorted_bucket_ends_kernel(
@@ -1630,6 +1634,7 @@ if triton is not None:
     @triton.jit
     def _fused_sum_topk_out_kernel(
         edge_out_ptr,
+        read_idx_ptr,
         out_ptr,
         total_tokens,
         H: tl.constexpr,
@@ -1637,18 +1642,25 @@ if triton is not None:
         KR: tl.constexpr,
         BV: tl.constexpr,
         BLOCK_N: tl.constexpr,
+        HAS_ADAPTIVE_MASK: tl.constexpr,
     ):
         """Fused Top-K edge_out FP32 sum + cast directly to output dtype (zero FP32 temp)."""
         pid = tl.program_id(0).to(tl.int64)
         head = tl.program_id(1).to(tl.int64)
         n_off = pid * BLOCK_N + tl.arange(0, BLOCK_N)
         v_off = tl.arange(0, BV)
-        mask = (n_off[:, None] < total_tokens) & (v_off[None, :] < V)
+        valid_n = n_off < total_tokens
+        mask = valid_n[:, None] & (v_off[None, :] < V)
         acc = tl.zeros((BLOCK_N, BV), dtype=tl.float32)
         for r in tl.static_range(KR):
+            if HAS_ADAPTIVE_MASK:
+                e_r = tl.load(read_idx_ptr + n_off * KR + r, mask=valid_n, other=-1)
+                m_r = mask & (e_r[:, None] >= 0)
+            else:
+                m_r = mask
             acc += tl.load(
                 edge_out_ptr + ((n_off[:, None] * KR + r) * H + head) * V + v_off[None, :],
-                mask=mask,
+                mask=m_r,
                 other=0.0,
             ).to(tl.float32)
         tl.store(
@@ -1661,6 +1673,7 @@ if triton is not None:
     def _fused_reduce_dq_dw_topk_kernel(
         dq_edge_ptr,
         dw_edge_ptr,
+        read_idx_ptr,
         dq_out_ptr,
         dw_out_ptr,
         H: tl.constexpr,
@@ -1668,6 +1681,7 @@ if triton is not None:
         KR: tl.constexpr,
         BH: tl.constexpr,
         BK: tl.constexpr,
+        HAS_ADAPTIVE_MASK: tl.constexpr,
     ):
         """Fused Top-K single-V-tile reduction of dq_edge -> dq and dw_edge -> dread_weight."""
         n = tl.program_id(0).to(tl.int64)
@@ -1678,11 +1692,22 @@ if triton is not None:
         hk_mask = vh[:, None] & vk[None, :]
         dq_acc = tl.zeros((BH, BK), dtype=tl.float32)
         for r in tl.static_range(KR):
-            er_hk = ((n * KR + r) * H + h_off[:, None]) * K + k_off[None, :]
-            dq_acc += tl.load(dq_edge_ptr + er_hk, mask=hk_mask, other=0.0).to(tl.float32)
-            dw_r = tl.load(dw_edge_ptr + (n * KR + r) * H + h_off, mask=vh, other=0.0).to(tl.float32)
-            s_r = tl.sum(tl.where(vh, dw_r, 0.0), axis=0)
-            tl.store(dw_out_ptr + n * KR + r, s_r.to(dw_out_ptr.dtype.element_ty))
+            if HAS_ADAPTIVE_MASK:
+                e_r = tl.load(read_idx_ptr + n * KR + r)
+                if e_r >= 0:
+                    er_hk = ((n * KR + r) * H + h_off[:, None]) * K + k_off[None, :]
+                    dq_acc += tl.load(dq_edge_ptr + er_hk, mask=hk_mask, other=0.0).to(tl.float32)
+                    dw_r = tl.load(dw_edge_ptr + (n * KR + r) * H + h_off, mask=vh, other=0.0).to(tl.float32)
+                    s_r = tl.sum(tl.where(vh, dw_r, 0.0), axis=0)
+                    tl.store(dw_out_ptr + n * KR + r, s_r.to(dw_out_ptr.dtype.element_ty))
+                else:
+                    tl.store(dw_out_ptr + n * KR + r, 0.0)
+            else:
+                er_hk = ((n * KR + r) * H + h_off[:, None]) * K + k_off[None, :]
+                dq_acc += tl.load(dq_edge_ptr + er_hk, mask=hk_mask, other=0.0).to(tl.float32)
+                dw_r = tl.load(dw_edge_ptr + (n * KR + r) * H + h_off, mask=vh, other=0.0).to(tl.float32)
+                s_r = tl.sum(tl.where(vh, dw_r, 0.0), axis=0)
+                tl.store(dw_out_ptr + n * KR + r, s_r.to(dw_out_ptr.dtype.element_ty))
         tl.store(
             dq_out_ptr + (n * H + h_off[:, None]) * K + k_off[None, :],
             dq_acc.to(dq_out_ptr.dtype.element_ty),
@@ -1693,6 +1718,7 @@ if triton is not None:
     def _fused_reduce_dq_dw_topk_nv_kernel(
         dq_edge_ptr,
         dw_edge_ptr,
+        read_idx_ptr,
         dq_out_ptr,
         dw_out_ptr,
         H: tl.constexpr,
@@ -1701,6 +1727,7 @@ if triton is not None:
         NV: tl.constexpr,
         BH: tl.constexpr,
         BK: tl.constexpr,
+        HAS_ADAPTIVE_MASK: tl.constexpr,
     ):
         """Fused Top-K multi-V-tile reduction of dq_edge -> dq and dw_edge -> dread_weight."""
         n = tl.program_id(0).to(tl.int64)
@@ -1711,13 +1738,26 @@ if triton is not None:
         hk_mask = vh[:, None] & vk[None, :]
         dq_acc = tl.zeros((BH, BK), dtype=tl.float32)
         for r in tl.static_range(KR):
-            dw_r_acc = tl.zeros((BH,), dtype=tl.float32)
-            for vt in tl.static_range(NV):
-                er_hk = (((n * KR + r) * H + h_off[:, None]) * NV + vt) * K + k_off[None, :]
-                dq_acc += tl.load(dq_edge_ptr + er_hk, mask=hk_mask, other=0.0).to(tl.float32)
-                dw_r_acc += tl.load(dw_edge_ptr + ((n * KR + r) * H + h_off) * NV + vt, mask=vh, other=0.0).to(tl.float32)
-            s_r = tl.sum(tl.where(vh, dw_r_acc, 0.0), axis=0)
-            tl.store(dw_out_ptr + n * KR + r, s_r.to(dw_out_ptr.dtype.element_ty))
+            if HAS_ADAPTIVE_MASK:
+                e_r = tl.load(read_idx_ptr + n * KR + r)
+                if e_r >= 0:
+                    dw_r_acc = tl.zeros((BH,), dtype=tl.float32)
+                    for vt in tl.static_range(NV):
+                        er_hk = (((n * KR + r) * H + h_off[:, None]) * NV + vt) * K + k_off[None, :]
+                        dq_acc += tl.load(dq_edge_ptr + er_hk, mask=hk_mask, other=0.0).to(tl.float32)
+                        dw_r_acc += tl.load(dw_edge_ptr + ((n * KR + r) * H + h_off) * NV + vt, mask=vh, other=0.0).to(tl.float32)
+                    s_r = tl.sum(tl.where(vh, dw_r_acc, 0.0), axis=0)
+                    tl.store(dw_out_ptr + n * KR + r, s_r.to(dw_out_ptr.dtype.element_ty))
+                else:
+                    tl.store(dw_out_ptr + n * KR + r, 0.0)
+            else:
+                dw_r_acc = tl.zeros((BH,), dtype=tl.float32)
+                for vt in tl.static_range(NV):
+                    er_hk = (((n * KR + r) * H + h_off[:, None]) * NV + vt) * K + k_off[None, :]
+                    dq_acc += tl.load(dq_edge_ptr + er_hk, mask=hk_mask, other=0.0).to(tl.float32)
+                    dw_r_acc += tl.load(dw_edge_ptr + ((n * KR + r) * H + h_off) * NV + vt, mask=vh, other=0.0).to(tl.float32)
+                s_r = tl.sum(tl.where(vh, dw_r_acc, 0.0), axis=0)
+                tl.store(dw_out_ptr + n * KR + r, s_r.to(dw_out_ptr.dtype.element_ty))
         tl.store(
             dq_out_ptr + (n * H + h_off[:, None]) * K + k_off[None, :],
             dq_acc.to(dq_out_ptr.dtype.element_ty),
@@ -2322,7 +2362,7 @@ def build_read_plan_zero_sort(
         return task_edge_ids, task_owner_local, init_offsets, owner_offsets
 
     edge_bits = max(1, (total_edges - 1).bit_length())
-    use_i32_key = (total_buckets << edge_bits) < (2**31 - 1)
+    use_i32_key = ((total_buckets + 1) << edge_bits) < (2**31 - 1)
     key_dtype = torch.int32 if use_i32_key else torch.int64
     edge_key = torch.empty(total_edges, device=device, dtype=key_dtype)
     edge_local = torch.empty(total_edges, device=device, dtype=torch.int32)
@@ -2336,6 +2376,7 @@ def build_read_plan_zero_sort(
         length,
         num_experts,
         num_streams,
+        total_buckets,
         KR=topk,
         CHUNK=chunk_size,
         SHIFT=edge_bits,
@@ -2558,6 +2599,7 @@ def compact_owner_readout_fwd_tc(
     bv: int = 128,
     owner_queue: CompactOwnerQueue | None = None,
     init_queue: CompactOwnerQueue | None = None,
+    read_idx: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Blockwise BF16 Tensor Core sparse readout forward (zero host syncs)."""
     batch, length, heads, key_dim = q.shape
@@ -2666,8 +2708,11 @@ def compact_owner_readout_fwd_tc(
         out = torch.empty((batch, length, heads, value_dim), device=q.device, dtype=q.dtype)
         bv_sum = max(16, triton.next_power_of_2(value_dim))
         block_n = 16
+        has_adapt = read_idx is not None
+        ridx_arg = read_idx.reshape(-1).contiguous() if has_adapt else edge_out
         _fused_sum_topk_out_kernel[(triton.cdiv(total_tokens, block_n), heads)](
             edge_out,
+            ridx_arg,
             out.reshape(total_tokens, heads, value_dim),
             total_tokens,
             H=heads,
@@ -2675,6 +2720,7 @@ def compact_owner_readout_fwd_tc(
             KR=topk,
             BV=bv_sum,
             BLOCK_N=block_n,
+            HAS_ADAPTIVE_MASK=has_adapt,
             num_warps=4,
         )
         return out
@@ -2715,6 +2761,7 @@ def compact_owner_readout_vjp_tc(
     split_p1_warps: int = 4,
     split_p2_bv: int = 64,
     split_p2_warps: int = 4,
+    read_idx: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor]:
     """Blockwise BF16 Tensor Core GEMM VJP for sparse readout (zero host syncs)."""
     batch, length, heads, key_dim = q.shape
@@ -3089,10 +3136,13 @@ def compact_owner_readout_vjp_tc(
         dq = torch.empty((batch, length, heads, key_dim), device=q.device, dtype=q.dtype)
         dread_weight = torch.empty((batch, length, topk), device=q.device, dtype=read_weight.dtype)
         bh = max(8, triton.next_power_of_2(heads))
+        has_adapt = read_idx is not None
+        ridx_arg = read_idx.reshape(-1).contiguous() if has_adapt else dq_edge
         if nv_tiles_dq == 1:
             _fused_reduce_dq_dw_topk_kernel[(total_tokens,)](
                 dq_edge.view(total_tokens * topk, heads, key_dim),
                 dw_edge.view(total_tokens * topk, heads),
+                ridx_arg,
                 dq.reshape(total_tokens, heads, key_dim),
                 dread_weight.reshape(total_tokens * topk),
                 H=heads,
@@ -3100,12 +3150,14 @@ def compact_owner_readout_vjp_tc(
                 KR=topk,
                 BH=bh,
                 BK=bk,
+                HAS_ADAPTIVE_MASK=has_adapt,
                 num_warps=4,
             )
         else:
             _fused_reduce_dq_dw_topk_nv_kernel[(total_tokens,)](
                 dq_edge.view(total_tokens * topk, heads, nv_tiles_dq, key_dim),
                 dw_edge.view(total_tokens * topk, heads, nv_tiles_dq),
+                ridx_arg,
                 dq.reshape(total_tokens, heads, key_dim),
                 dread_weight.reshape(total_tokens * topk),
                 H=heads,
@@ -3114,6 +3166,7 @@ def compact_owner_readout_vjp_tc(
                 NV=nv_tiles_dq,
                 BH=bh,
                 BK=bk,
+                HAS_ADAPTIVE_MASK=has_adapt,
                 num_warps=4,
             )
     else:

@@ -121,11 +121,49 @@ def _compute_write_gate(
         p_sel = probs.gather(-1, write_idx.unsqueeze(-1)).squeeze(-1)
         sp = p_sel * float(num_experts)
         gate = (2.0 * sp) / (1.0 + sp)
+    elif mode == "neg_eig_top1":
+        # Contractive negative-eigenvalue write gate in (1, 2): beta_eff = sigmoid(b) * gate in (0, 2)
+        probs = torch.softmax(raw_logits, dim=-1)
+        p_sel = probs.gather(-1, write_idx.unsqueeze(-1)).squeeze(-1)
+        sp = p_sel * float(num_experts)
+        gate = 1.0 + sp / (1.0 + sp)
     else:
         raise ValueError(f"Unsupported write_gate_mode: {mode}")
     if scale != 1.0:
         gate = gate * scale
     return gate
+
+
+class MomAttentionWrapper(nn.Module):
+    """3-tuple adapter around official fla.layers.mom.MomAttention for GatedDeltaNetBlock."""
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__()
+        from fla.layers.mom import MomAttention
+
+        self.inner = MomAttention(**kwargs)
+        self.layer_idx = kwargs.get("layer_idx")
+        self.last_router_logits: torch.Tensor | None = None
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        attention_mask: torch.Tensor | None = None,
+        past_key_values=None,
+        use_cache: bool = False,
+        output_attentions: bool = False,
+        **kwargs,
+    ):
+        o, attn, past_kv, router_logits = self.inner(
+            hidden_states=hidden_states,
+            attention_mask=attention_mask,
+            past_key_values=past_key_values,
+            use_cache=use_cache,
+            output_attentions=output_attentions,
+            **kwargs,
+        )
+        self.last_router_logits = router_logits
+        return o, attn, past_kv
 
 
 class G64OptimizedLayer(nn.Module):
@@ -421,6 +459,13 @@ class UnifiedStateMoELayer(nn.Module):
         ep_gate_init: float = 0.5,
         dense_decay_floor: float = 0.0,
         deterministic_tape: bool = False,
+        adaptive_k_mode: str = "none",
+        adaptive_k_min: int = 2,
+        adaptive_k_tau: float = 0.75,
+        adaptive_k_target: float | None = None,
+        adaptive_k_tau_step: float = 0.01,
+        expert_dt_bias_mode: str = "none",
+        allow_neg_eigval: bool = False,
         layer_idx: int = 0,
     ) -> None:
         super().__init__()
@@ -438,6 +483,14 @@ class UnifiedStateMoELayer(nn.Module):
             raise ValueError(f"ep_gate_init must be in (0, 2), got {ep_gate_init}")
         if float(dense_decay_floor) < 0.0:
             raise ValueError(f"dense_decay_floor must be >= 0, got {dense_decay_floor}")
+        if adaptive_k_mode not in ("none", "nucleus", "sparsemax", "entmax15"):
+            raise ValueError(f"Unsupported adaptive_k_mode: {adaptive_k_mode}")
+        if expert_dt_bias_mode not in ("none", "zeros", "multiscale", "archival"):
+            raise ValueError(f"Unsupported expert_dt_bias_mode: {expert_dt_bias_mode}")
+
+        self.allow_neg_eigval = bool(allow_neg_eigval)
+        if self.allow_neg_eigval and write_gate_mode in ("softmax_top1", "softmax_calibrated"):
+            write_gate_mode = "neg_eig_top1"
 
         self.arch_mode = arch_mode
         self.hidden_size = hidden_size
@@ -486,6 +539,12 @@ class UnifiedStateMoELayer(nn.Module):
         self.ep_gate_init = float(ep_gate_init)
         self.dense_decay_floor = float(dense_decay_floor)
         self.deterministic_tape = bool(deterministic_tape)
+        self.adaptive_k_mode = str(adaptive_k_mode)
+        self.adaptive_k_min = int(max(1, min(adaptive_k_min, self.read_topk)))
+        self._adaptive_k_tau_val = float(adaptive_k_tau)
+        self.adaptive_k_target = None if adaptive_k_target is None else float(adaptive_k_target)
+        self.adaptive_k_tau_step = float(adaptive_k_tau_step)
+        self.expert_dt_bias_mode = str(expert_dt_bias_mode)
         self.layer_idx = int(layer_idx)
         self._capture_diagnostics = False
         self.last_diagnostics: dict[str, Any] | None = None
@@ -513,6 +572,19 @@ class UnifiedStateMoELayer(nn.Module):
         inv_dt = dt + torch.log(-torch.expm1(-dt))
         self.dt_bias = nn.Parameter(inv_dt)
         self.dt_bias._no_weight_decay = True
+
+        if self.expert_dt_bias_mode != "none":
+            edt = torch.zeros((self.num_routed_heads, self.num_experts), dtype=torch.float32)
+            if self.expert_dt_bias_mode == "multiscale":
+                offsets = torch.linspace(1.5, -2.5, self.num_experts, dtype=torch.float32)
+                edt.copy_(offsets.unsqueeze(0).expand(self.num_routed_heads, -1))
+            elif self.expert_dt_bias_mode == "archival":
+                offsets = torch.linspace(0.5, -3.5, self.num_experts, dtype=torch.float32)
+                edt.copy_(offsets.unsqueeze(0).expand(self.num_routed_heads, -1))
+            self.expert_dt_bias = nn.Parameter(edt)
+            self.expert_dt_bias._no_weight_decay = True
+        else:
+            self.register_parameter("expert_dt_bias", None)
 
         if self.parallel_gdn_stream:
             self.episodic_A_log = nn.Parameter(self.A_log.detach().clone())
@@ -579,6 +651,36 @@ class UnifiedStateMoELayer(nn.Module):
         # Selection-only FP32 router bias buffers (preserved across .to(bfloat16))
         self.register_buffer("router_bias", torch.zeros(num_experts, dtype=torch.float32), persistent=True)
         self.register_buffer("router_bias_pending_counts", torch.zeros(num_experts, dtype=torch.float32), persistent=False)
+        if self.adaptive_k_mode != "none":
+            self.register_buffer(
+                "adaptive_k_tau_buf",
+                torch.tensor([self._adaptive_k_tau_val], dtype=torch.float32),
+                persistent=True,
+            )
+            self.register_buffer(
+                "adaptive_k_pending_edges",
+                torch.zeros(2, dtype=torch.float32),
+                persistent=False,
+            )
+        else:
+            self.adaptive_k_tau_buf = None
+            self.adaptive_k_pending_edges = None
+
+    def _load_from_state_dict(
+        self,
+        state_dict,
+        prefix,
+        local_metadata,
+        strict,
+        missing_keys,
+        unexpected_keys,
+        error_msgs,
+    ):
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+        )
+        if self.adaptive_k_tau_buf is not None:
+            self._adaptive_k_tau_val = float(self.adaptive_k_tau_buf.item())
 
     def _apply(self, fn, recurse: bool = True):
         super()._apply(fn, recurse=recurse)
@@ -587,6 +689,11 @@ class UnifiedStateMoELayer(nn.Module):
         self.router_bias_pending_counts.data = self.router_bias_pending_counts.data.float()
         self.A_log.data = self.A_log.data.float()
         self.dt_bias.data = self.dt_bias.data.float()
+        if self.expert_dt_bias is not None:
+            self.expert_dt_bias.data = self.expert_dt_bias.data.float()
+        if self.adaptive_k_tau_buf is not None:
+            self.adaptive_k_tau_buf.data = self.adaptive_k_tau_buf.data.float()
+            self.adaptive_k_pending_edges.data = self.adaptive_k_pending_edges.data.float()
         if self.parallel_gdn_stream:
             self.episodic_A_log.data = self.episodic_A_log.data.float()
             self.episodic_dt_bias.data = self.episodic_dt_bias.data.float()
@@ -749,6 +856,8 @@ class UnifiedStateMoELayer(nn.Module):
                 A_r, dt_r = self.A_log[hs:], self.dt_bias[hs:]
                 g_s = -A_s.float().exp() * F.softplus(a_s.float() + dt_s.float())
                 beta_s = torch.sigmoid(b_s.float())
+                if self.allow_neg_eigval:
+                    beta_s = beta_s * 2.0
                 q_sn = F.normalize(q_s.float(), p=2, dim=-1, eps=1e-6)
                 k_sn = F.normalize(k_s.float(), p=2, dim=-1, eps=1e-6)
                 sh_state = None if prev_rec is None else prev_rec.shared_state
@@ -770,6 +879,8 @@ class UnifiedStateMoELayer(nn.Module):
                 if self.dense_decay_floor > 0.0:
                     g_d = g_d - self.dense_decay_floor
                 beta_d = torch.sigmoid(b_raw.float())
+                if self.allow_neg_eigval:
+                    beta_d = beta_d * 2.0
                 q_dn = F.normalize(q.float(), p=2, dim=-1, eps=1e-6)
                 k_dn = F.normalize(k.float(), p=2, dim=-1, eps=1e-6)
                 sh_state = None if prev_rec is None else prev_rec.shared_state
@@ -793,10 +904,10 @@ class UnifiedStateMoELayer(nn.Module):
                 sh_state = None
                 q_r, k_r, v_r, a_r, b_r, A_r, dt_r = q, k, v, a_raw, b_raw, self.A_log, self.dt_bias
 
-            g_r = -A_r.float().exp() * F.softplus(a_r.float() + dt_r.float())
             beta_pre_r = torch.sigmoid(b_r.float())
-            q_rn = F.normalize(q_r.float(), p=2, dim=-1, eps=1e-6)
-            k_rn = F.normalize(k_r.float(), p=2, dim=-1, eps=1e-6)
+            # Match prefill q_n/k_n quantization contract (fused_static_route_prep casts L2-normalized q/k to q.dtype)
+            q_rn = F.normalize(q_r.float(), p=2, dim=-1, eps=1e-6).to(q_r.dtype)
+            k_rn = F.normalize(k_r.float(), p=2, dim=-1, eps=1e-6).to(k_r.dtype)
 
             if eff_arch_mode in ("m1", "m2"):
                 raw_logits = self.router(hidden_states).float()
@@ -874,6 +985,12 @@ class UnifiedStateMoELayer(nn.Module):
                     else:
                         gamma_use = self.gamma
 
+            if self.expert_dt_bias is not None:
+                eff_dt_r = dt_r.float() + self.expert_dt_bias.float().T[write_idx.long()]
+            else:
+                eff_dt_r = dt_r.float()
+            g_r = -A_r.float().exp() * F.softplus(a_r.float() + eff_dt_r)
+
             if length == 1:
                 o_routed, new_rec = state_moe_single_step(
                     q_rn, k_rn, v_r, g_r, beta_eff_r, write_idx, prev_rec,
@@ -894,6 +1011,9 @@ class UnifiedStateMoELayer(nn.Module):
                     dyn_tau=self.dyn_tau,
                     rerank_topk=self.rerank_topk,
                     mask_unwritten_reads=eff_mask_unwritten,
+                    adaptive_k_mode=self.adaptive_k_mode,
+                    adaptive_k_min=self.adaptive_k_min,
+                    adaptive_k_tau=self._adaptive_k_tau_val,
                     return_metadata=False,
                 )
             else:
@@ -916,6 +1036,9 @@ class UnifiedStateMoELayer(nn.Module):
                     dyn_tau=self.dyn_tau,
                     rerank_topk=self.rerank_topk,
                     mask_unwritten_reads=eff_mask_unwritten,
+                    adaptive_k_mode=self.adaptive_k_mode,
+                    adaptive_k_min=self.adaptive_k_min,
+                    adaptive_k_tau=self._adaptive_k_tau_val,
                     initial_cache=prev_rec,
                 )
             new_rec.shared_state = sh_state
@@ -997,6 +1120,7 @@ class UnifiedStateMoELayer(nn.Module):
                 A_log=self.A_log[:hs],
                 dt_bias=self.dt_bias[:hs],
                 use_beta_sigmoid_in_kernel=not use_fused_split,
+                allow_neg_eigval=self.allow_neg_eigval,
                 state_v_first=not is_cached_mode,
                 chunk_size=self.chunk_size,
             )
@@ -1019,8 +1143,9 @@ class UnifiedStateMoELayer(nn.Module):
             "softmax_top1",
             "selected_sigmoid",
             "softmax_calibrated",
+            "neg_eig_top1",
         )
-        rec_counts = bool(self.router_bias_enabled and self.training)
+        rec_counts = bool(self.router_bias_enabled and self.training and torch.is_grad_enabled())
         diag_meta: dict[str, torch.Tensor] | None = None
         routed_final_state: torch.Tensor | None = None
         last_boundary_z: torch.Tensor | None = None
@@ -1153,6 +1278,7 @@ class UnifiedStateMoELayer(nn.Module):
                     use_bias=self.router_bias_enabled,
                     record_counts=rec_counts,
                     compute_read_top2=(eff_arch_mode == "s"),
+                    expert_dt_bias=self.expert_dt_bias,
                 )
             else:
                 if q_r.is_cuda:
@@ -1172,7 +1298,7 @@ class UnifiedStateMoELayer(nn.Module):
                 else:
                     k_mean = k_n.float().mean(dim=2)
                     write_logits = F.linear(k_mean, c_w) * route_scale
-                if use_fused:
+                if use_fused and (self.expert_dt_bias is None):
                     write_idx, write_gate, g_r, beta_eff_r = fused_router_decay_beta(
                         write_logits,
                         a_r,
@@ -1187,16 +1313,22 @@ class UnifiedStateMoELayer(nn.Module):
                         record_counts=rec_counts,
                     )
                 else:
-                    g_r = -A_r.float().exp() * F.softplus(a_r.float() + dt_r.float())
                     beta_pre_r = torch.sigmoid(b_r.float())
                     w_sel = self._biased_selection_logits(write_logits)
                     write_idx = w_sel.argmax(dim=-1).to(torch.int32)
-                    self._record_write_counts(write_idx)
+                    if rec_counts:
+                        self._record_write_counts(write_idx)
                     write_gate = _compute_write_gate(
                         write_logits, write_idx.long(),
                         mode=self.write_gate_mode, num_experts=self.num_experts, scale=self.write_gate_scale,
                     )
                     beta_eff_r = beta_pre_r * write_gate.unsqueeze(-1)
+                    eff_dt_r = (
+                        dt_r.float() + self.expert_dt_bias.float().T[write_idx.long()]
+                        if self.expert_dt_bias is not None
+                        else dt_r.float()
+                    )
+                    g_r = -A_r.float().exp() * F.softplus(a_r.float() + eff_dt_r)
                 read_idx = None
                 read_weight = None
 
@@ -1218,6 +1350,7 @@ class UnifiedStateMoELayer(nn.Module):
                             use_qk_l2norm_in_kernel=False,
                             use_gate_in_kernel=False,
                             use_beta_sigmoid_in_kernel=True,
+                            allow_neg_eigval=self.allow_neg_eigval,
                             state_v_first=not is_cached_mode,
                             chunk_size=self.chunk_size,
                         )
@@ -1235,6 +1368,7 @@ class UnifiedStateMoELayer(nn.Module):
                             A_log=self.A_log,
                             dt_bias=self.dt_bias,
                             use_beta_sigmoid_in_kernel=True,
+                            allow_neg_eigval=self.allow_neg_eigval,
                             state_v_first=not is_cached_mode,
                             chunk_size=self.chunk_size,
                         )
@@ -1243,6 +1377,8 @@ class UnifiedStateMoELayer(nn.Module):
                     if self.dense_decay_floor > 0.0:
                         g_d = g_d - self.dense_decay_floor
                     beta_d = torch.sigmoid(b_raw.float())
+                    if self.allow_neg_eigval:
+                        beta_d = beta_d * 2.0
                     sh_st = init_shared_state
                     d_outs = []
                     for t_i in range(length):
@@ -1382,6 +1518,14 @@ class UnifiedStateMoELayer(nn.Module):
                     vjp_bv=self.vjp_bv,
                     vjp_num_warps=self.vjp_num_warps,
                     mask_unwritten_reads=eff_mask_unwritten,
+                    adaptive_k_mode=self.adaptive_k_mode,
+                    adaptive_k_min=self.adaptive_k_min,
+                    adaptive_k_tau=self._adaptive_k_tau_val,
+                    pending_active_edges=(
+                        self.adaptive_k_pending_edges
+                        if (self.adaptive_k_pending_edges is not None and self.training and torch.is_grad_enabled())
+                        else None
+                    ),
                     return_metadata=need_d_meta,
                 )
                 if need_d_meta:
@@ -1434,10 +1578,16 @@ class UnifiedStateMoELayer(nn.Module):
             )[:, -1, :]
             if prev_rec is not None and prev_rec.written_mask is not None:
                 wm_chunk = wm_chunk | prev_rec.written_mask.bool()
+            idx_state_out = (
+                routed_final_state[..., : self.index_dim].float().contiguous()
+                if eff_arch_mode == "d"
+                else None
+            )
             new_rec = StateMoERecurrentState(
                 routed_state=routed_final_state.float(),
                 shared_state=None if shared_final_state is None else shared_final_state.float(),
                 boundary_z=last_boundary_z if eff_arch_mode == "b" else None,
+                index_state=idx_state_out,
                 written_mask=wm_chunk,
                 step_pos=prev_pos + length,
             )
@@ -1528,11 +1678,20 @@ def _parse_layer_modes(default_arch_mode: str, layer_schedule: str, num_layers: 
         if preset == "d_late7":
             raw = {9: "d", 11: "d", 13: "d", 15: "d", 17: "d", 19: "d", 21: "d"}
             return {i: m for i, m in raw.items() if 0 <= i < num_layers}
+        if preset == "d_late5":
+            raw = {13: "d", 15: "d", 17: "d", 19: "d", 21: "d"}
+            return {i: m for i, m in raw.items() if 0 <= i < num_layers}
         if preset == "d_late6":
             raw = {11: "d", 13: "d", 15: "d", 17: "d", 19: "d", 21: "d"}
             return {i: m for i, m in raw.items() if 0 <= i < num_layers}
         if preset == "gbd_late7":
             raw = {9: "b", 11: "b", 13: "d", 15: "d", 17: "d", 19: "b", 21: "b"}
+            return {i: m for i, m in raw.items() if 0 <= i < num_layers}
+        if preset == "g_dhub4_slong2":
+            raw = {11: "d", 13: "d", 15: "d", 17: "d", 19: "s", 21: "s"}
+            return {i: m for i, m in raw.items() if 0 <= i < num_layers}
+        if preset == "g_dhub3_slong2":
+            raw = {13: "d", 15: "d", 17: "d", 19: "s", 21: "s"}
             return {i: m for i, m in raw.items() if 0 <= i < num_layers}
         raise ValueError(f"Unsupported layer preset: {preset}")
     if layer_schedule.startswith("hetero:"):
@@ -1602,32 +1761,54 @@ def build_unified_model(
     dense_decay_floor: float = 0.0,
     deterministic_tape: bool = False,
     layer_schedule: str = "all",
+    read_topk_map: str | None = None,
+    adaptive_k_mode: str = "none",
+    adaptive_k_min: int = 2,
+    adaptive_k_tau: float = 0.75,
+    adaptive_k_target: float | None = None,
+    adaptive_k_tau_step: float = 0.01,
+    expert_dt_bias_mode: str = "none",
+    allow_neg_eigval: bool = False,
+    hybrid_swa: bool = False,
+    hybrid_swa_parity: str = "odd",
+    swa_window_size: int = 2048,
+    swa_num_heads: int | None = None,
+    swa_num_kv_heads: int | None = None,
+    swa_qk_norm: bool = True,
+    swa_rope_theta: float = 10000.0,
+    gradient_checkpointing: bool = False,
     hidden_size: int = 1024,
     num_hidden_layers: int = 24,
     num_heads: int | None = None,
     head_dim: int | None = None,
     expand_v: float = 2.0,
+    intermediate_size: int | None = None,
+    norm_eps: float = 1e-6,
     max_position_embeddings: int = 4096,
 ) -> GatedDeltaNetForCausalLM:
     """Build the GatedDeltaNetForCausalLM backbone (default 374M 24L) for any candidate."""
     is_g128 = candidate == "g128"
     eff_head_dim = (128 if is_g128 else 64) if head_dim is None else int(head_dim)
     eff_num_heads = (4 if is_g128 else 8) if num_heads is None else int(num_heads)
+    if hybrid_swa_parity not in ("odd", "even"):
+        raise ValueError(f"Unsupported hybrid_swa_parity: {hybrid_swa_parity}")
     config = GatedDeltaNetConfig(
         attn_mode="chunk",
         hidden_size=int(hidden_size),
         expand_v=float(expand_v),
         use_gate=True,
         use_short_conv=True,
+        allow_neg_eigval=bool(allow_neg_eigval),
         conv_size=4,
         head_dim=eff_head_dim,
         num_heads=eff_num_heads,
         num_v_heads=eff_num_heads,
         max_position_embeddings=int(max_position_embeddings),
         hidden_ratio=4,
+        intermediate_size=intermediate_size,
         hidden_act="swish",
         num_hidden_layers=int(num_hidden_layers),
-        norm_eps=1e-6,
+        norm_eps=float(norm_eps),
         use_cache=False,
         fuse_norm=True,
         fuse_swiglu=True,
@@ -1637,10 +1818,34 @@ def build_unified_model(
         tie_word_embeddings=False,
     )
     model = GatedDeltaNetForCausalLM(config)
+    # GDN2 standard 1:1 Hybrid convention: 0-based EVEN layers = Linear Memory, ODD layers = SWA (W=2048)
+    swa_start = 1 if hybrid_swa_parity == "odd" else 0
+    swa_layers: set[int] = set(range(swa_start, len(model.model.layers), 2)) if hybrid_swa else set()
+    if swa_layers:
+        from fla.layers.attn import Attention
+
+        eff_swa_heads = int(swa_num_heads) if swa_num_heads is not None else max(1, config.hidden_size // 128)
+        eff_swa_kv_heads = int(swa_num_kv_heads) if swa_num_kv_heads is not None else eff_swa_heads
+        for idx in sorted(swa_layers):
+            model.model.layers[idx].attn = Attention(
+                hidden_size=config.hidden_size,
+                num_heads=eff_swa_heads,
+                num_kv_heads=eff_swa_kv_heads,
+                qk_norm=bool(swa_qk_norm),
+                window_size=int(swa_window_size),
+                rope_theta=float(swa_rope_theta),
+                max_position_embeddings=int(config.max_position_embeddings),
+                layer_idx=idx,
+            )
+
     if candidate in ("g64", "g128"):
+        if gradient_checkpointing:
+            model.gradient_checkpointing_enable()
         return model
     if candidate == "g64_opt":
         for idx, block in enumerate(model.model.layers):
+            if idx in swa_layers:
+                continue
             orig_attn = block.attn
             with torch.random.fork_rng(devices=[]):
                 opt_attn = G64OptimizedLayer(
@@ -1652,6 +1857,7 @@ def build_unified_model(
                     mode=config.attn_mode,
                     use_gate=config.use_gate,
                     use_short_conv=config.use_short_conv,
+                    allow_neg_eigval=bool(allow_neg_eigval),
                     conv_size=config.conv_size,
                     conv_bias=False,
                     layer_idx=idx,
@@ -1660,6 +1866,77 @@ def build_unified_model(
                 )
             opt_attn.copy_backbone_from_gdn(orig_attn)
             block.attn = opt_attn
+        if gradient_checkpointing:
+            model.gradient_checkpointing_enable()
+        return model
+    if candidate == "gdn2":
+        from fla.layers.gdn2 import GatedDeltaNet2
+
+        for idx, block in enumerate(model.model.layers):
+            if idx in swa_layers:
+                continue
+            block.attn = GatedDeltaNet2(
+                hidden_size=config.hidden_size,
+                expand_v=config.expand_v,
+                head_dim=config.head_dim,
+                num_heads=config.num_heads,
+                num_v_heads=config.num_v_heads,
+                mode=config.attn_mode,
+                use_short_conv=config.use_short_conv,
+                allow_neg_eigval=bool(allow_neg_eigval),
+                conv_size=config.conv_size,
+                conv_bias=False,
+                layer_idx=idx,
+                norm_eps=config.norm_eps,
+            )
+        if gradient_checkpointing:
+            model.gradient_checkpointing_enable()
+        return model
+    if candidate == "kda":
+        from fla.layers.kda import KimiDeltaAttention
+
+        for idx, block in enumerate(model.model.layers):
+            if idx in swa_layers:
+                continue
+            block.attn = KimiDeltaAttention(
+                hidden_size=config.hidden_size,
+                expand_v=config.expand_v,
+                head_dim=config.head_dim,
+                num_heads=config.num_heads,
+                num_v_heads=config.num_v_heads,
+                mode=config.attn_mode,
+                use_short_conv=config.use_short_conv,
+                allow_neg_eigval=bool(allow_neg_eigval),
+                conv_size=config.conv_size,
+                conv_bias=False,
+                layer_idx=idx,
+                norm_eps=config.norm_eps,
+            )
+        if gradient_checkpointing:
+            model.gradient_checkpointing_enable()
+        return model
+    if candidate == "mom":
+        for idx, block in enumerate(model.model.layers):
+            if idx in swa_layers:
+                continue
+            block.attn = MomAttentionWrapper(
+                hidden_size=config.hidden_size,
+                head_dim=config.head_dim,
+                num_heads=config.num_heads,
+                expand_v=config.expand_v,
+                mode=config.attn_mode,
+                use_output_gate=config.use_gate,
+                use_short_conv=config.use_short_conv,
+                conv_size=config.conv_size,
+                conv_bias=False,
+                layer_idx=idx,
+                norm_eps=config.norm_eps,
+                num_memories=int(num_experts),
+                topk=int(read_topk),
+                shared_mem=True,
+            )
+        if gradient_checkpointing:
+            model.gradient_checkpointing_enable()
         return model
 
     # Parse cleanly versioned architectural variants if requested
@@ -1674,8 +1951,33 @@ def build_unified_model(
         arch_mode = arch_mode[: -len("_hybrid_h2")]
         num_shared_heads = 2
 
-    layer_modes = _parse_layer_modes(arch_mode, layer_schedule, len(model.model.layers))
+    if hybrid_swa:
+        # In 1:1 SWA Hybrid, schedules select among the Linear Memory layers directly (not Pure Linear absolute indices)
+        linear_indices = [i for i in range(len(model.model.layers)) if i not in swa_layers]
+        if layer_schedule in ("all", "every_2", "hybrid_all"):
+            layer_modes = {i: arch_mode for i in linear_indices}
+        elif layer_schedule in ("hybrid_late5", "preset:d_late5"):
+            layer_modes = {i: arch_mode for i in linear_indices[-5:]}
+        elif layer_schedule in ("hybrid_late7", "preset:d_late7"):
+            layer_modes = {i: arch_mode for i in linear_indices[-7:]}
+        elif layer_schedule.startswith("hybrid_late"):
+            n_late = int(layer_schedule[len("hybrid_late") :])
+            layer_modes = {i: arch_mode for i in linear_indices[-n_late:]} if n_late > 0 else {}
+        else:
+            layer_modes = _parse_layer_modes(arch_mode, layer_schedule, len(model.model.layers))
+    else:
+        layer_modes = _parse_layer_modes(arch_mode, layer_schedule, len(model.model.layers))
+    per_layer_topk: dict[int, int] = {}
+    if read_topk_map:
+        for item in read_topk_map.split(","):
+            item = item.strip()
+            if not item:
+                continue
+            lhs, rhs = item.split("=", 1)
+            per_layer_topk[int(lhs.strip())] = int(rhs.strip())
     for idx, block in enumerate(model.model.layers):
+        if idx in swa_layers:
+            continue
         if idx not in layer_modes:
             if opt_gdn_layers:
                 orig_attn = block.attn
@@ -1689,6 +1991,7 @@ def build_unified_model(
                         mode=config.attn_mode,
                         use_gate=config.use_gate,
                         use_short_conv=config.use_short_conv,
+                        allow_neg_eigval=bool(allow_neg_eigval),
                         conv_size=config.conv_size,
                         conv_bias=False,
                         layer_idx=idx,
@@ -1706,7 +2009,7 @@ def build_unified_model(
             num_heads=config.num_heads,
             expand_v=config.expand_v,
             num_experts=num_experts,
-            read_topk=read_topk,
+            read_topk=per_layer_topk.get(idx, read_topk),
             index_dim=index_dim,
             chunk_size=chunk_size,
             refresh_interval=refresh_interval,
@@ -1746,10 +2049,19 @@ def build_unified_model(
             ep_gate_init=ep_gate_init,
             dense_decay_floor=dense_decay_floor,
             deterministic_tape=deterministic_tape,
+            adaptive_k_mode=adaptive_k_mode,
+            adaptive_k_min=adaptive_k_min,
+            adaptive_k_tau=adaptive_k_tau,
+            adaptive_k_target=adaptive_k_target,
+            adaptive_k_tau_step=adaptive_k_tau_step,
+            expert_dt_bias_mode=expert_dt_bias_mode,
+            allow_neg_eigval=allow_neg_eigval,
             layer_idx=idx,
         )
         new_attn.copy_backbone_from_gdn(orig_attn)
         block.attn = new_attn
+    if gradient_checkpointing:
+        model.gradient_checkpointing_enable()
     return model
 
 
@@ -1830,6 +2142,37 @@ def step_router_bias(model: nn.Module, distributed: bool = False) -> None:
             b.copy_(torch.where(active[idx], cand, b))
     torch._foreach_zero_(pending_list)
 
+    # Dual controller for Adaptive-K target average active edges (optimizer-step boundary only)
+    ak_layers = [
+        m for m in raw_model.modules()
+        if isinstance(m, UnifiedStateMoELayer)
+        and m.adaptive_k_mode != "none"
+        and m.adaptive_k_target is not None
+        and m.adaptive_k_pending_edges is not None
+    ]
+    if ak_layers:
+        ak_pending = [m.adaptive_k_pending_edges for m in ak_layers]
+        ak_packed = torch.stack(ak_pending, dim=0)  # [L_ak, 2] -> [sum_edges, sum_tokens]
+        if distributed and dist.is_available() and dist.is_initialized():
+            dist.all_reduce(ak_packed, op=dist.ReduceOp.SUM)
+        ak_cpu = ak_packed.cpu().tolist()
+        for m, (edge_sum, tok_sum) in zip(ak_layers, ak_cpu):
+            if tok_sum > 0.0:
+                obs_k = edge_sum / tok_sum
+                if m.adaptive_k_mode in ("sparsemax", "entmax15"):
+                    # For sparsemax / entmax15, adaptive_k_tau is inverse temperature alpha: higher alpha -> sharper -> lower obs_k.
+                    # Multiplicative update handles arbitrary per-layer logit scale (init vs trained).
+                    err = obs_k - float(m.adaptive_k_target)
+                    delta_log = max(-0.25, min(0.25, float(m.adaptive_k_tau_step) * err))
+                    new_tau = min(32.0, max(0.25, m._adaptive_k_tau_val * math.exp(delta_log)))
+                else:
+                    # For nucleus, higher tau -> more experts kept -> higher obs_k
+                    err = float(m.adaptive_k_target) - obs_k
+                    new_tau = min(0.995, max(0.05, m._adaptive_k_tau_val + m.adaptive_k_tau_step * err))
+                m._adaptive_k_tau_val = new_tau
+                m.adaptive_k_tau_buf.fill_(new_tau)
+        torch._foreach_zero_(ak_pending)
+
 
 def compute_centroid_sep_loss(model: nn.Module, *, margin: float = 0.0) -> torch.Tensor:
     """One-sided repulsive Gram hinge on route_keys centroids (zero penalty on orthogonal/simplex geometry)."""
@@ -1877,6 +2220,7 @@ def collect_route_diagnostics(model: nn.Module, batch_input_ids: list[torch.Tens
     decay_samples: list[list[float]] = [[] for _ in range(num_layers)]
     dyn_ratio_sum = [0.0] * num_layers
     gamma0_flip_sum = [0.0] * num_layers
+    active_k_sum = [0.0] * num_layers
     n_batches = 0
 
     for m in layers:
@@ -1897,24 +2241,28 @@ def collect_route_diagnostics(model: nn.Module, batch_input_ids: list[torch.Tens
             w = d["write_idx"]  # [B, T]
             r = d["read_idx"]   # [B, T, Kr]
             B, T = w.shape
+            r_valid = r >= 0
             wc = torch.bincount(w.reshape(-1), minlength=E).double().cpu()
-            rc = torch.bincount(r.reshape(-1), minlength=E).double().cpu()
+            r_flat_valid = r[r_valid]
+            rc = torch.bincount(r_flat_valid, minlength=E).double().cpu()
             write_counts[li] += wc
             read_counts[li] += rc
+            active_k_sum[li] += float(r_valid.float().sum(dim=-1).mean().item())
             for b in range(B):
                 p_seq = torch.bincount(w[b], minlength=E).double()
                 p_seq = p_seq / p_seq.sum().clamp_min(1.0)
                 nz = p_seq[p_seq > 0]
                 ent = float(-(nz * nz.log()).sum().item())
                 seq_e_effs[li].append(math.exp(ent))
-            overlap = (r == w.unsqueeze(-1)).any(dim=-1).float().mean().item()
+            overlap = (r_valid & (r == w.unsqueeze(-1))).any(dim=-1).float().mean().item()
             rw_overlap_sum[li] += overlap
             # No-history sentinel ratio: read expert e has not been written yet at <= t
-            seen = torch.zeros((B, E), device=w.device, dtype=torch.bool)
             # Fast exact cumulative first-write check via cumsum
             oh = F.one_hot(w.long(), num_classes=E).cumsum(dim=1)  # [B, T, E]
-            r_seen = oh.gather(-1, r.long()) > 0
-            sentinel_sum[li] += float((~r_seen).float().mean().item())
+            r_safe = r.clamp_min(0).long()
+            r_seen = oh.gather(-1, r_safe) > 0
+            unseen_valid = (~r_seen) & r_valid
+            sentinel_sum[li] += float(unseen_valid.float().sum().item() / max(float(r_valid.float().sum().item()), 1.0))
             beta_eff_samples[li].append(float(d["beta_eff"].float().mean().item()))
             beta_pre_samples[li].append(float(d["beta_pre"].float().mean().item()))
             decay_samples[li].append(float(d["log_decay"].float().exp().mean().item()))
@@ -1925,8 +2273,9 @@ def collect_route_diagnostics(model: nn.Module, batch_input_ids: list[torch.Tens
                 k_r = r.shape[-1]
                 top_static = torch.topk(d["static_scores"], k_r, dim=-1).indices
                 top_full = r.long()
-                # Top-K set difference rate
-                same = (top_full.unsqueeze(-1) == top_static.unsqueeze(-2)).any(dim=-1).all(dim=-1)
+                # Active-set membership against top-Kr static experts
+                in_static = (top_full.unsqueeze(-1) == top_static.unsqueeze(-2)).any(dim=-1)
+                same = (in_static | (~r_valid)).all(dim=-1)
                 gamma0_flip_sum[li] += float((~same).float().mean().item())
 
     for m in layers:
@@ -1971,7 +2320,10 @@ def collect_route_diagnostics(model: nn.Module, batch_input_ids: list[torch.Tens
             "decay_exp_mean": round(sum(decay_samples[li]) / max(len(decay_samples[li]), 1), 4),
             "dyn_to_static_std": round(dyn_ratio_sum[li] / max(n_batches, 1), 4),
             "gamma0_topk_flip_rate": round(gamma0_flip_sum[li] / max(n_batches, 1), 4),
+            "avg_active_k": round(active_k_sum[li] / max(n_batches, 1), 3),
         }
+        if layers[li].adaptive_k_mode != "none":
+            layer_rec["adaptive_k_tau"] = round(float(layers[li]._adaptive_k_tau_val), 4)
         if hasattr(layers[li], "route_keys"):
             cn = F.normalize(layers[li].route_keys.detach().float(), dim=-1)
             gram = torch.matmul(cn, cn.transpose(-1, -2))
@@ -1999,6 +2351,7 @@ def collect_route_diagnostics(model: nn.Module, batch_input_ids: list[torch.Tens
         "decay_exp_mean": round(sum(x["decay_exp_mean"] for x in per_layer) / num_layers, 4),
         "dyn_to_static_std_mean": round(sum(x["dyn_to_static_std"] for x in per_layer) / num_layers, 4),
         "gamma0_topk_flip_rate_mean": round(sum(x["gamma0_topk_flip_rate"] for x in per_layer) / num_layers, 4),
+        "avg_active_k_mean": round(sum(x["avg_active_k"] for x in per_layer) / num_layers, 3),
         "collapsed_layers_lt2": sum(1 for x in e_eff_entropies if x < 2.0),
         "dominant_layers_pmax_ge90": sum(1 for x in p_max_list if x >= 0.90),
         "per_layer": per_layer,
@@ -2007,6 +2360,7 @@ def collect_route_diagnostics(model: nn.Module, batch_input_ids: list[torch.Tens
 
 __all__ = [
     "G64OptimizedLayer",
+    "MomAttentionWrapper",
     "UnifiedStateMoELayer",
     "build_unified_model",
     "step_router_bias",

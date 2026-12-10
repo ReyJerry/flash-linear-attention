@@ -113,6 +113,15 @@ def _verify_resume_compatibility(ckpt_cfg: dict[str, Any], cur_cfg: dict[str, An
         "num_shared_heads",
         "parallel_gdn_stream",
         "dense_decay_floor",
+        "hybrid_swa",
+        "hybrid_swa_parity",
+        "swa_window_size",
+        "intermediate_size",
+        "norm_eps",
+        "adaptive_k_mode",
+        "expert_dt_bias_mode",
+        "allow_neg_eigval",
+        "read_topk_map",
     )
     mismatches = []
     for k in keys:
@@ -339,10 +348,29 @@ def main() -> None:
     parser.add_argument("--dense-decay-floor", type=float, default=0.0)
     parser.add_argument("--deterministic-tape", action="store_true")
     parser.add_argument("--layer-schedule", type=str, default="all")
+    parser.add_argument("--read-topk-map", type=str, default=None)
+    parser.add_argument("--adaptive-k-mode", choices=("none", "nucleus", "sparsemax", "entmax15"), default="none")
+    parser.add_argument("--adaptive-k-min", type=int, default=2)
+    parser.add_argument("--adaptive-k-tau", type=float, default=0.75)
+    parser.add_argument("--adaptive-k-target", type=float, default=None)
+    parser.add_argument("--adaptive-k-tau-step", type=float, default=0.01)
+    parser.add_argument("--expert-dt-bias-mode", choices=("none", "zeros", "multiscale", "archival"), default="none")
+    parser.add_argument("--allow-neg-eigval", action="store_true")
+    parser.add_argument("--hybrid-swa", action="store_true")
+    parser.add_argument("--hybrid-swa-parity", choices=("odd", "even"), default="odd")
+    parser.add_argument("--swa-window-size", type=int, default=2048)
+    parser.add_argument("--swa-num-heads", type=int, default=None)
+    parser.add_argument("--swa-num-kv-heads", type=int, default=None)
+    parser.add_argument("--no-swa-qk-norm", action="store_true")
+    parser.add_argument("--swa-rope-theta", type=float, default=10000.0)
+    parser.add_argument("--gradient-checkpointing", action="store_true")
     parser.add_argument("--hidden-size", type=int, default=1024)
     parser.add_argument("--num-hidden-layers", type=int, default=24)
     parser.add_argument("--num-heads", type=int, default=None)
     parser.add_argument("--head-dim", type=int, default=None)
+    parser.add_argument("--expand-v", type=float, default=2.0)
+    parser.add_argument("--intermediate-size", type=int, default=None)
+    parser.add_argument("--norm-eps", type=float, default=1e-6)
     parser.add_argument("--save-ckpt", type=Path, default=None)
     parser.add_argument("--save-ckpt-every", type=int, default=0)
     parser.add_argument("--resume-ckpt", type=Path, default=None)
@@ -425,10 +453,29 @@ def main() -> None:
         dense_decay_floor=args.dense_decay_floor,
         deterministic_tape=args.deterministic_tape,
         layer_schedule=args.layer_schedule,
+        read_topk_map=args.read_topk_map,
+        adaptive_k_mode=args.adaptive_k_mode,
+        adaptive_k_min=args.adaptive_k_min,
+        adaptive_k_tau=args.adaptive_k_tau,
+        adaptive_k_target=args.adaptive_k_target,
+        adaptive_k_tau_step=args.adaptive_k_tau_step,
+        expert_dt_bias_mode=args.expert_dt_bias_mode,
+        allow_neg_eigval=args.allow_neg_eigval,
+        hybrid_swa=args.hybrid_swa,
+        hybrid_swa_parity=args.hybrid_swa_parity,
+        swa_window_size=args.swa_window_size,
+        swa_num_heads=args.swa_num_heads,
+        swa_num_kv_heads=args.swa_num_kv_heads,
+        swa_qk_norm=not args.no_swa_qk_norm,
+        swa_rope_theta=args.swa_rope_theta,
+        gradient_checkpointing=args.gradient_checkpointing,
         hidden_size=args.hidden_size,
         num_hidden_layers=args.num_hidden_layers,
         num_heads=args.num_heads,
         head_dim=args.head_dim,
+        expand_v=args.expand_v,
+        intermediate_size=args.intermediate_size,
+        norm_eps=args.norm_eps,
         max_position_embeddings=max(4096, args.seq_len),
     ).to(device=device)
     param_count = sum(p.numel() for p in model.parameters())
@@ -520,8 +567,30 @@ def main() -> None:
         "dense_decay_floor": args.dense_decay_floor,
         "deterministic_tape": args.deterministic_tape,
         "layer_schedule": args.layer_schedule,
+        "read_topk_map": args.read_topk_map,
+        "adaptive_k_mode": args.adaptive_k_mode,
+        "adaptive_k_min": args.adaptive_k_min,
+        "adaptive_k_tau": args.adaptive_k_tau,
+        "adaptive_k_target": args.adaptive_k_target,
+        "adaptive_k_tau_step": args.adaptive_k_tau_step,
+        "expert_dt_bias_mode": args.expert_dt_bias_mode,
+        "allow_neg_eigval": args.allow_neg_eigval,
+        "hybrid_swa": args.hybrid_swa,
+        "hybrid_swa_parity": args.hybrid_swa_parity,
+        "swa_window_size": args.swa_window_size,
+        "swa_num_heads": args.swa_num_heads,
+        "swa_num_kv_heads": args.swa_num_kv_heads,
+        "swa_qk_norm": not args.no_swa_qk_norm,
+        "swa_rope_theta": args.swa_rope_theta,
+        "gradient_checkpointing": args.gradient_checkpointing,
+        "candidate": args.candidate,
         "hidden_size": args.hidden_size,
         "num_hidden_layers": args.num_hidden_layers,
+        "num_heads": args.num_heads,
+        "head_dim": args.head_dim,
+        "expand_v": args.expand_v,
+        "intermediate_size": args.intermediate_size,
+        "norm_eps": args.norm_eps,
         "wall_budget_seconds": args.wall_budget_seconds,
         "resume_ckpt": str(args.resume_ckpt) if args.resume_ckpt is not None else None,
         "init_weights_from": str(args.init_weights_from) if args.init_weights_from is not None else None,

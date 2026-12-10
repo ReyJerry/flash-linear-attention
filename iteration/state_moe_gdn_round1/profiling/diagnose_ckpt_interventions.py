@@ -222,7 +222,7 @@ def build_model_from_ckpt(
     cand = candidate_override or ckpt.get("candidate") or cfg.get("candidate")
     if cand is None and ckpt_path is not None:
         stem = ckpt_path.stem.lower()
-        for prefix, name in (("g64_opt", "g64_opt"), ("g64", "g64"), ("g128", "g128"), ("m1", "m1"), ("m2", "m2"), ("d_", "d"), ("b_", "b"), ("s_", "s")):
+        for prefix, name in (("g64_opt", "g64_opt"), ("gdn2", "gdn2"), ("kda", "kda"), ("mom", "mom"), ("g64", "g64"), ("g128", "g128"), ("m1", "m1"), ("m2", "m2"), ("d_", "d"), ("b_", "b"), ("s_", "s")):
             if stem.startswith(prefix):
                 cand = name
                 break
@@ -265,8 +265,29 @@ def build_model_from_ckpt(
         dense_decay_floor=float(cfg.get("dense_decay_floor", 0.0)),
         deterministic_tape=bool(cfg.get("deterministic_tape", False)),
         layer_schedule=str(cfg.get("layer_schedule", "all")),
+        read_topk_map=cfg.get("read_topk_map", None),
+        adaptive_k_mode=str(cfg.get("adaptive_k_mode", "none")),
+        adaptive_k_min=int(cfg.get("adaptive_k_min", 2)),
+        adaptive_k_tau=float(cfg.get("adaptive_k_tau", 0.75)),
+        adaptive_k_target=cfg.get("adaptive_k_target", None),
+        adaptive_k_tau_step=float(cfg.get("adaptive_k_tau_step", 0.01)),
+        expert_dt_bias_mode=str(cfg.get("expert_dt_bias_mode", "none")),
+        allow_neg_eigval=bool(cfg.get("allow_neg_eigval", False)),
+        hybrid_swa=bool(cfg.get("hybrid_swa", False)),
+        hybrid_swa_parity=str(cfg.get("hybrid_swa_parity", "odd")),
+        swa_window_size=int(cfg.get("swa_window_size", 2048)),
+        swa_num_heads=cfg.get("swa_num_heads", None),
+        swa_num_kv_heads=cfg.get("swa_num_kv_heads", None),
+        swa_qk_norm=bool(cfg.get("swa_qk_norm", True)),
+        swa_rope_theta=float(cfg.get("swa_rope_theta", 10000.0)),
         hidden_size=int(cfg.get("hidden_size", 1024)),
         num_hidden_layers=int(cfg.get("num_hidden_layers", 24)),
+        num_heads=cfg.get("num_heads", None),
+        head_dim=cfg.get("head_dim", None),
+        expand_v=float(cfg.get("expand_v", 2.0)),
+        intermediate_size=cfg.get("intermediate_size", None),
+        norm_eps=float(cfg.get("norm_eps", 1e-6)),
+        max_position_embeddings=max(4096, int(cfg.get("seq_len", 4096))),
     )
     model.load_state_dict(ckpt.get("model", ckpt.get("model_state_dict")), strict=True)
     return model

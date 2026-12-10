@@ -79,6 +79,14 @@ def _fused_router_decay_beta_fwd_kernel(
     if GATE_MODE == 1:
         sel_raw = tl.sum(tl.where(is_sel, raw_l, 0.0), axis=1)
         write_gate = GATE_SCALE * tl.sigmoid(sel_raw)
+    elif GATE_MODE == 3:
+        raw_masked = tl.where(valid_e[None, :], raw_l, -1e30)
+        max_l = tl.max(raw_masked, axis=1)
+        exp_l = tl.where(valid_e[None, :], tl.exp(raw_l - max_l[:, None]), 0.0)
+        sum_exp = tl.sum(exp_l, axis=1)
+        p_sel = tl.sum(tl.where(is_sel, exp_l, 0.0), axis=1) / sum_exp
+        sp = p_sel * E
+        write_gate = GATE_SCALE * (1.0 + sp / (1.0 + sp))
     else:
         raw_masked = tl.where(valid_e[None, :], raw_l, -1e30)
         max_l = tl.max(raw_masked, axis=1)
@@ -443,6 +451,7 @@ def _mega_static_route_prep_fwd_kernel(
     b_raw_ptr,
     A_log_ptr,
     dt_bias_ptr,
+    expert_dt_ptr,
     router_bias_ptr,
     pending_counts_ptr,
     q_out_ptr,
@@ -476,6 +485,7 @@ def _mega_static_route_prep_fwd_kernel(
     RECORD_COUNTS: tl.constexpr,
     COMPUTE_READ_TOP2: tl.constexpr,
     SHARED_ADDR: tl.constexpr,
+    HAS_EXPERT_DT: tl.constexpr,
 ):
     """Single-launch fused Q/K L2Norm + address logits + router bias + decay + beta + optional Top-2 read."""
     base_tok = tl.program_id(0).to(tl.int64) * BLOCK_T
@@ -540,6 +550,12 @@ def _mega_static_route_prep_fwd_kernel(
             if GATE_MODE == 1:
                 sel_raw = tl.sum(tl.where(is_sel, w_logits, 0.0), axis=0)
                 wg = GATE_SCALE * tl.sigmoid(sel_raw)
+            elif GATE_MODE == 3:
+                max_l = tl.max(tl.where(valid_e, w_logits, -1e30), axis=0)
+                exp_l = tl.where(valid_e, tl.exp(w_logits - max_l), 0.0)
+                p_sel = tl.sum(tl.where(is_sel, exp_l, 0.0), axis=0) / tl.sum(exp_l, axis=0)
+                sp = p_sel * E
+                wg = GATE_SCALE * (1.0 + sp / (1.0 + sp))
             else:
                 max_l = tl.max(tl.where(valid_e, w_logits, -1e30), axis=0)
                 exp_l = tl.where(valid_e, tl.exp(w_logits - max_l), 0.0)
@@ -550,7 +566,11 @@ def _mega_static_route_prep_fwd_kernel(
             tl.store(out_write_gate_ptr + pid, wg)
 
             a_raw = tl.load(a_raw_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
-            x_a = a_raw + dt_b
+            if HAS_EXPERT_DT:
+                edt = tl.load(expert_dt_ptr + h_off * E + w_idx, mask=valid_h, other=0.0).to(tl.float32)
+                x_a = a_raw + dt_b + edt
+            else:
+                x_a = a_raw + dt_b
             sp_a = tl.where(x_a > 20.0, x_a, tl.log(1.0 + tl.exp(x_a)))
             lg = -eA * sp_a
             tl.store(out_log_decay_ptr + pid * H + h_off, lg, mask=valid_h)
@@ -595,6 +615,7 @@ def _mega_static_route_prep_bwd_kernel(
     b_raw_ptr,
     A_log_ptr,
     dt_bias_ptr,
+    expert_dt_ptr,
     write_idx_ptr,
     write_gate_ptr,
     read_idx_ptr,
@@ -605,6 +626,7 @@ def _mega_static_route_prep_bwd_kernel(
     d_b_ptr,
     d_A_ptr,
     d_dt_ptr,
+    d_expert_dt_ptr,
     d_wl_ptr,
     d_rl_ptr,
     total_tokens,
@@ -625,6 +647,7 @@ def _mega_static_route_prep_bwd_kernel(
     HAS_EXT_WG: tl.constexpr,
     COMPUTE_READ_TOP2: tl.constexpr,
     SHARED_ADDR: tl.constexpr,
+    HAS_EXPERT_DT: tl.constexpr,
 ):
     """Single-launch fused backward for _mega_static_route_prep_fwd_kernel."""
     base_tok = tl.program_id(0).to(tl.int64) * BLOCK_T
@@ -648,22 +671,32 @@ def _mega_static_route_prep_bwd_kernel(
         dt_b = tl.load(dt_bias_ptr + h_off, mask=valid_h, other=0.0).to(tl.float32)
         d_dt_acc = tl.zeros((BH,), dtype=tl.float32)
         d_A_acc = tl.zeros((BH,), dtype=tl.float32)
+        if HAS_EXPERT_DT:
+            d_edt_acc = tl.zeros((BH, BE), dtype=tl.float32)
 
     for i in range(BLOCK_T):
         pid = base_tok + i
         if pid < total_tokens:
             base_hk = pid * H * K + h_off[:, None] * K + k_off[None, :]
+            w_idx = tl.load(write_idx_ptr + pid).to(tl.int32)
+            is_sel = (e_off == w_idx) & valid_e
             # 1. Decay backward
             if HAS_DLG:
                 dg = tl.load(d_lg_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
                 a_raw = tl.load(a_raw_ptr + pid * H + h_off, mask=valid_h, other=0.0).to(tl.float32)
-                x_a = a_raw + dt_b
+                if HAS_EXPERT_DT:
+                    edt = tl.load(expert_dt_ptr + h_off * E + w_idx, mask=valid_h, other=0.0).to(tl.float32)
+                    x_a = a_raw + dt_b + edt
+                else:
+                    x_a = a_raw + dt_b
                 sp_a = tl.where(x_a > 20.0, x_a, tl.log(1.0 + tl.exp(x_a)))
                 da = dg * (-eA * tl.sigmoid(x_a))
                 dA_tok = dg * (-eA * sp_a)
                 tl.store(d_a_ptr + pid * H + h_off, da.to(d_a_ptr.dtype.element_ty), mask=valid_h)
                 d_dt_acc = d_dt_acc + da
                 d_A_acc = d_A_acc + dA_tok
+                if HAS_EXPERT_DT:
+                    d_edt_acc = d_edt_acc + da[:, None] * is_sel[None, :].to(tl.float32)
             else:
                 tl.store(d_a_ptr + pid * H + h_off, tl.zeros((BH,), dtype=d_a_ptr.dtype.element_ty), mask=valid_h)
 
@@ -683,8 +716,6 @@ def _mega_static_route_prep_bwd_kernel(
                 d_wg = d_wg + tl.load(d_wg_ext_ptr + pid).to(tl.float32)
 
             w_logits = tl.load(w_logits_ptr + pid * E + e_off, mask=valid_e, other=0.0).to(tl.float32)
-            w_idx = tl.load(write_idx_ptr + pid).to(tl.int32)
-            is_sel = (e_off == w_idx) & valid_e
             if GATE_MODE == 1:
                 sel_raw = tl.sum(tl.where(is_sel, w_logits, 0.0), axis=0)
                 s_val = tl.sigmoid(sel_raw)
@@ -737,6 +768,9 @@ def _mega_static_route_prep_bwd_kernel(
     if HAS_DLG:
         tl.atomic_add(d_dt_ptr + h_off, d_dt_acc, mask=valid_h)
         tl.atomic_add(d_A_ptr + h_off, d_A_acc, mask=valid_h)
+        if HAS_EXPERT_DT:
+            he_mask = valid_h[:, None] & valid_e[None, :]
+            tl.atomic_add(d_expert_dt_ptr + h_off[:, None] * E + e_off[None, :], d_edt_acc, mask=he_mask)
 
 
 @triton.jit
@@ -751,6 +785,7 @@ def _fused_dyn_score_top2_fwd_kernel(
     out_read_idx_ptr,
     out_read_weight_ptr,
     scale,
+    adaptive_tau,
     total_tokens,
     H: tl.constexpr,
     E: tl.constexpr,
@@ -763,6 +798,8 @@ def _fused_dyn_score_top2_fwd_kernel(
     GAMMA_IS_3D: tl.constexpr,
     COMPUTE_TOP2: tl.constexpr,
     HAS_WRITTEN_MASK: tl.constexpr,
+    ADAPTIVE_K_MODE: tl.constexpr,
+    K_MIN: tl.constexpr,
 ):
     """Fused (base_mean, dynamic_raw, gamma, optional RMSNorm) -> (dyn_mean, scores, read_idx, read_weight)."""
     t_start = tl.program_id(0).to(tl.int64) * BLOCK_T
@@ -801,7 +838,7 @@ def _fused_dyn_score_top2_fwd_kernel(
             tl.store(out_scores_ptr + pid * E + e_off, scores, mask=valid_e)
 
             if COMPUTE_TOP2:
-                if KR == 2:
+                if KR == 2 and (ADAPTIVE_K_MODE == 0):
                     r0 = tl.argmax(tl.where(valid_e, scores, -1e30), axis=0).to(tl.int32)
                     r1 = tl.argmax(tl.where(valid_e & (e_off != r0), scores, -1e30), axis=0).to(tl.int32)
                     v0 = tl.sum(tl.where(valid_e & (e_off == r0), scores, 0.0), axis=0)
@@ -823,12 +860,59 @@ def _fused_dyn_score_top2_fwd_kernel(
                         rk_vec = tl.where(k_off == k_i, rk, rk_vec)
                         vk_vec = tl.where(k_off == k_i, vk, vk_vec)
                         avail = avail & (e_off != rk)
-                    vmax = tl.max(tl.where(valid_k, vk_vec, -1e30), axis=0)
-                    ex = tl.where(valid_k, tl.exp(vk_vec - vmax), 0.0)
-                    inv_s = 1.0 / tl.sum(ex, axis=0)
-                    w_vec = ex * inv_s
-                    tl.store(out_read_idx_ptr + pid * KR + k_off, rk_vec, mask=valid_k)
-                    tl.store(out_read_weight_ptr + pid * KR + k_off, w_vec, mask=valid_k)
+                    if ADAPTIVE_K_MODE == 2:
+                        # Continuous zero-at-boundary Scaled Sparsemax on Top-KR logits
+                        z_vec = tl.where(valid_k, vk_vec * adaptive_tau, 0.0)
+                        csum = tl.cumsum(z_vec, axis=0)
+                        k_1 = (k_off + 1).to(tl.float32)
+                        cond = valid_k & ((1.0 + k_1 * z_vec) > csum)
+                        k_star = tl.maximum(tl.max(tl.where(cond, k_off + 1, 0), axis=0), 1)
+                        sum_star = tl.sum(tl.where(k_off == (k_star - 1), csum, 0.0), axis=0)
+                        theta = (sum_star - 1.0) / k_star.to(tl.float32)
+                        act_k = valid_k & (k_off < k_star)
+                        w_vec = tl.where(act_k, tl.maximum(z_vec - theta, 0.0), 0.0)
+                        rk_out = tl.where(act_k, rk_vec, -1)
+                        tl.store(out_read_idx_ptr + pid * KR + k_off, rk_out, mask=valid_k)
+                        tl.store(out_read_weight_ptr + pid * KR + k_off, w_vec, mask=valid_k)
+                    elif ADAPTIVE_K_MODE == 3:
+                        # C^1 smooth exact-sparse Scaled 1.5-Entmax on Top-KR logits (closed-form quadratic)
+                        vmax = tl.max(tl.where(valid_k, vk_vec, -1e30), axis=0)
+                        u_vec = tl.where(valid_k, (vk_vec - vmax) * (0.5 * adaptive_tau), 0.0)
+                        k_1 = (k_off + 1).to(tl.float32)
+                        csum = tl.cumsum(u_vec, axis=0)
+                        csum2 = tl.cumsum(u_vec * u_vec, axis=0)
+                        mean_m = csum / k_1
+                        ss_m = tl.maximum(csum2 - k_1 * mean_m * mean_m, 0.0)
+                        diff_mu = mean_m - u_vec
+                        f_at_um = ss_m + k_1 * diff_mu * diff_mu
+                        cond = valid_k & (f_at_um < 1.0)
+                        k_star = tl.maximum(tl.max(tl.where(cond, k_off + 1, 0), axis=0), 1)
+                        is_star = k_off == (k_star - 1)
+                        mean_star = tl.sum(tl.where(is_star, mean_m, 0.0), axis=0)
+                        ss_star = tl.sum(tl.where(is_star, ss_m, 0.0), axis=0)
+                        theta = mean_star - tl.sqrt(tl.maximum(1.0 - ss_star, 0.0) / k_star.to(tl.float32))
+                        act_k = valid_k & (k_off < k_star)
+                        diff_pos = tl.where(act_k, tl.maximum(u_vec - theta, 0.0), 0.0)
+                        w_vec = diff_pos * diff_pos
+                        rk_out = tl.where(act_k, rk_vec, -1)
+                        tl.store(out_read_idx_ptr + pid * KR + k_off, rk_out, mask=valid_k)
+                        tl.store(out_read_weight_ptr + pid * KR + k_off, w_vec, mask=valid_k)
+                    else:
+                        vmax = tl.max(tl.where(valid_k, vk_vec, -1e30), axis=0)
+                        ex = tl.where(valid_k, tl.exp(vk_vec - vmax), 0.0)
+                        inv_s = 1.0 / tl.sum(ex, axis=0)
+                        p_vec = ex * inv_s
+                        if ADAPTIVE_K_MODE == 1:
+                            cum_before = tl.cumsum(p_vec, axis=0) - p_vec
+                            act_k = valid_k & ((k_off < K_MIN) | (cum_before < adaptive_tau))
+                            ex_act = tl.where(act_k, ex, 0.0)
+                            w_vec = ex_act / tl.sum(ex_act, axis=0)
+                            rk_out = tl.where(act_k, rk_vec, -1)
+                            tl.store(out_read_idx_ptr + pid * KR + k_off, rk_out, mask=valid_k)
+                            tl.store(out_read_weight_ptr + pid * KR + k_off, w_vec, mask=valid_k)
+                        else:
+                            tl.store(out_read_idx_ptr + pid * KR + k_off, rk_vec, mask=valid_k)
+                            tl.store(out_read_weight_ptr + pid * KR + k_off, p_vec, mask=valid_k)
 
 
 @triton.jit
@@ -847,6 +931,7 @@ def _fused_dyn_score_top2_bwd_kernel(
     d_dyn_raw_ptr,
     d_gamma_ptr,
     scale,
+    adaptive_tau,
     total_tokens,
     H: tl.constexpr,
     E: tl.constexpr,
@@ -862,6 +947,7 @@ def _fused_dyn_score_top2_bwd_kernel(
     HAS_DSTATIC: tl.constexpr,
     HAS_DDYN_MEAN: tl.constexpr,
     HAS_WRITTEN_MASK: tl.constexpr,
+    ADAPTIVE_K_MODE: tl.constexpr,
 ):
     """Fused backward for _fused_dyn_score_top2_fwd_kernel -> (d_base_mean, d_dyn_raw, d_gamma)."""
     t_start = tl.program_id(0).to(tl.int64) * BLOCK_T
@@ -879,7 +965,7 @@ def _fused_dyn_score_top2_bwd_kernel(
         pid = t_start + t_step
         if pid < total_tokens:
             if HAS_DRW:
-                if KR == 2:
+                if KR == 2 and (ADAPTIVE_K_MODE == 0):
                     r0 = tl.load(read_idx_ptr + pid * 2).to(tl.int32)
                     r1 = tl.load(read_idx_ptr + pid * 2 + 1).to(tl.int32)
                     w0 = tl.load(read_weight_ptr + pid * 2).to(tl.float32)
@@ -896,8 +982,20 @@ def _fused_dyn_score_top2_bwd_kernel(
                     rk_vec = tl.load(read_idx_ptr + pid * KR + k_off, mask=valid_k, other=-1).to(tl.int32)
                     w_vec = tl.load(read_weight_ptr + pid * KR + k_off, mask=valid_k, other=0.0).to(tl.float32)
                     dw_vec = tl.load(d_rw_ptr + pid * KR + k_off, mask=valid_k, other=0.0).to(tl.float32)
-                    dot = tl.sum(tl.where(valid_k, w_vec * dw_vec, 0.0), axis=0)
-                    dl_vec = tl.where(valid_k, w_vec * (dw_vec - dot), 0.0)
+                    if ADAPTIVE_K_MODE == 2:
+                        act_k = valid_k & (rk_vec >= 0)
+                        n_act = tl.maximum(tl.sum(act_k.to(tl.float32), axis=0), 1.0)
+                        mean_dw = tl.sum(tl.where(act_k, dw_vec, 0.0), axis=0) / n_act
+                        dl_vec = tl.where(act_k, adaptive_tau * (dw_vec - mean_dw), 0.0)
+                    elif ADAPTIVE_K_MODE == 3:
+                        act_k = valid_k & (rk_vec >= 0)
+                        sq_w = tl.where(act_k, tl.sqrt(tl.maximum(w_vec, 0.0)), 0.0)
+                        sum_sq = tl.maximum(tl.sum(sq_w, axis=0), 1e-12)
+                        mean_dw = tl.sum(sq_w * dw_vec, axis=0) / sum_sq
+                        dl_vec = tl.where(act_k, adaptive_tau * sq_w * (dw_vec - mean_dw), 0.0)
+                    else:
+                        dot = tl.sum(tl.where(valid_k, w_vec * dw_vec, 0.0), axis=0)
+                        dl_vec = tl.where(valid_k, w_vec * (dw_vec - dot), 0.0)
                     match = valid_k[:, None] & (e_off[None, :] == rk_vec[:, None])
                     d_shared = tl.sum(tl.where(match, dl_vec[:, None], 0.0), axis=0)
             else:
@@ -1182,7 +1280,7 @@ def _fused_concat_heads_bwd_kernel(
         tl.store(dor_ptr + (t_off[:, None] * HR + hr) * V + v_off[None, :], val.to(dor_ptr.dtype.element_ty), mask=mask)
 
 
-_MODE_MAP = {"softmax_top1": 0, "selected_sigmoid": 1, "softmax_calibrated": 2}
+_MODE_MAP = {"softmax_top1": 0, "selected_sigmoid": 1, "softmax_calibrated": 2, "neg_eig_top1": 3}
 
 
 class _FusedRouterDecayBetaFn(torch.autograd.Function):
@@ -1521,6 +1619,7 @@ class _FusedStaticRoutePrepFn(torch.autograd.Function):
         b_raw: torch.Tensor,
         A_log: torch.Tensor,
         dt_bias: torch.Tensor,
+        expert_dt_bias: torch.Tensor | None,
         router_bias: torch.Tensor,
         pending_counts: torch.Tensor,
         scale: float,
@@ -1569,6 +1668,8 @@ class _FusedStaticRoutePrepFn(torch.autograd.Function):
         b_c = b_raw.contiguous()
         A_c = A_log.float().contiguous()
         dt_c = dt_bias.float().contiguous()
+        has_expert_dt = expert_dt_bias is not None
+        edt_c = expert_dt_bias.float().contiguous() if has_expert_dt else dt_c
 
         q_n = torch.empty((batch, length, heads, key_dim), device=device, dtype=q.dtype)
         k_n = torch.empty((batch, length, heads, key_dim), device=device, dtype=k.dtype)
@@ -1598,6 +1699,7 @@ class _FusedStaticRoutePrepFn(torch.autograd.Function):
             b_c,
             A_c,
             dt_c,
+            edt_c,
             router_bias,
             pending_counts,
             q_n,
@@ -1631,12 +1733,13 @@ class _FusedStaticRoutePrepFn(torch.autograd.Function):
             RECORD_COUNTS=record_counts,
             COMPUTE_READ_TOP2=compute_read_top2,
             SHARED_ADDR=shared_addr,
+            HAS_EXPERT_DT=has_expert_dt,
             num_warps=4,
         )
         ctx.save_for_backward(
             q_n, q_rstd, k_n, k_rstd, q_mean, k_mean,
             c_w, c_w_rstd, c_r, c_r_rstd,
-            w_logits, a_c, b_c, A_c, dt_c,
+            w_logits, a_c, b_c, A_c, dt_c, edt_c,
             write_idx, write_gate, read_idx, read_weight,
         )
         ctx.scale = float(scale)
@@ -1644,6 +1747,7 @@ class _FusedStaticRoutePrepFn(torch.autograd.Function):
         ctx.gate_scale = gate_scale
         ctx.compute_read_top2 = compute_read_top2
         ctx.shared_addr = shared_addr
+        ctx.has_expert_dt = has_expert_dt
         ctx.q_dtype = q.dtype
         ctx.k_dtype = k.dtype
         ctx.rk_dtype = route_keys.dtype
@@ -1652,6 +1756,7 @@ class _FusedStaticRoutePrepFn(torch.autograd.Function):
         ctx.b_dtype = b_raw.dtype
         ctx.A_dtype = A_log.dtype
         ctx.dt_dtype = dt_bias.dtype
+        ctx.edt_dtype = expert_dt_bias.dtype if has_expert_dt else torch.float32
         ctx.mark_non_differentiable(write_idx, read_idx)
         return q_n, k_n, c_w, write_idx, write_gate, log_decay, beta_eff, read_idx, read_weight
 
@@ -1660,7 +1765,7 @@ class _FusedStaticRoutePrepFn(torch.autograd.Function):
         (
             q_n, q_rstd, k_n, k_rstd, q_mean, k_mean,
             c_w, c_w_rstd, c_r, c_r_rstd,
-            w_logits, a_c, b_c, A_c, dt_c,
+            w_logits, a_c, b_c, A_c, dt_c, edt_c,
             write_idx, write_gate, read_idx, read_weight,
         ) = ctx.saved_tensors
         batch, length, heads, key_dim = q_n.shape
@@ -1684,6 +1789,7 @@ class _FusedStaticRoutePrepFn(torch.autograd.Function):
         d_b = torch.empty((batch, length, heads), device=device, dtype=ctx.b_dtype)
         d_A = torch.zeros((heads,), device=device, dtype=torch.float32)
         d_dt = torch.zeros((heads,), device=device, dtype=torch.float32)
+        d_edt = torch.zeros((heads, num_experts), device=device, dtype=torch.float32) if ctx.has_expert_dt else d_dt
         d_wl = torch.empty((batch, length, num_experts), device=device, dtype=torch.float32)
         d_rl = torch.empty((batch, length, num_experts), device=device, dtype=torch.float32) if has_top2 else d_wl
 
@@ -1696,11 +1802,11 @@ class _FusedStaticRoutePrepFn(torch.autograd.Function):
             d_wg_ext.contiguous() if has_ext_wg else write_gate,
             d_rw.contiguous() if has_top2 else write_gate,
             q_n, q_rstd, k_n, k_rstd,
-            c_w, c_r, w_logits, a_c, b_c, A_c, dt_c,
+            c_w, c_r, w_logits, a_c, b_c, A_c, dt_c, edt_c,
             write_idx, write_gate,
             read_idx if has_top2 else write_idx,
             read_weight if has_top2 else write_gate,
-            dx_q, dx_k, d_a, d_b, d_A, d_dt, d_wl, d_rl,
+            dx_q, dx_k, d_a, d_b, d_A, d_dt, d_edt, d_wl, d_rl,
             total,
             ctx.scale,
             E=num_experts, H=heads, K=key_dim, BE=be, BH=bh, BK=bk, BLOCK_T=block_t,
@@ -1708,6 +1814,7 @@ class _FusedStaticRoutePrepFn(torch.autograd.Function):
             HAS_DQ_N=has_dq_n, HAS_DK_N=has_dk_n,
             HAS_DLG=has_dlg, HAS_DBE=has_dbe, HAS_EXT_WG=has_ext_wg,
             COMPUTE_READ_TOP2=has_top2, SHARED_ADDR=ctx.shared_addr,
+            HAS_EXPERT_DT=ctx.has_expert_dt,
             num_warps=4,
         )
         d_c_w = torch.matmul(d_wl.reshape(-1, num_experts).t(), k_mean.reshape(-1, key_dim)) * ctx.scale
@@ -1730,6 +1837,7 @@ class _FusedStaticRoutePrepFn(torch.autograd.Function):
         return (
             dx_q, dx_k, d_rk, d_read_rk, d_a, d_b,
             d_A.to(ctx.A_dtype), d_dt.to(ctx.dt_dtype),
+            d_edt.to(ctx.edt_dtype) if ctx.has_expert_dt else None,
             None, None, None, None, None, None, None, None, None,
         )
 
@@ -1753,11 +1861,12 @@ def fused_static_route_prep(
     use_bias: bool = True,
     record_counts: bool = False,
     compute_read_top2: bool = True,
+    expert_dt_bias: torch.Tensor | None = None,
 ):
     mode_id = _MODE_MAP[write_gate_mode]
     return _FusedStaticRoutePrepFn.apply(
         q, k, route_keys, read_route_keys,
-        a_raw, b_raw, A_log, dt_bias, router_bias, pending_counts,
+        a_raw, b_raw, A_log, dt_bias, expert_dt_bias, router_bias, pending_counts,
         float(scale), float(eps), mode_id, float(write_gate_scale),
         bool(use_bias), bool(record_counts), bool(compute_read_top2),
     )
@@ -1773,6 +1882,10 @@ def fused_dyn_score_top2_fwd(
     compute_top2: bool = True,
     written_mask: torch.Tensor | None = None,
     read_topk: int = 2,
+    adaptive_k: bool = False,
+    adaptive_k_mode: str | None = None,
+    adaptive_k_min: int = 2,
+    adaptive_k_tau: float = 0.75,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
     """Fused (base_mean, dynamic_raw, gamma) -> (dyn_inv_rms, dyn_mean, scores, read_idx, read_weight)."""
     batch, length, heads, num_experts = dynamic_raw.shape
@@ -1796,6 +1909,18 @@ def fused_dyn_score_top2_fwd(
         if has_wm
         else dyn_mean
     )
+    if adaptive_k_mode is None:
+        ak_mode_id = 1 if adaptive_k else 0
+    elif adaptive_k_mode == "none":
+        ak_mode_id = 0
+    elif adaptive_k_mode == "nucleus":
+        ak_mode_id = 1
+    elif adaptive_k_mode == "sparsemax":
+        ak_mode_id = 2
+    elif adaptive_k_mode == "entmax15":
+        ak_mode_id = 3
+    else:
+        raise ValueError(f"Unsupported adaptive_k_mode: {adaptive_k_mode}")
     _fused_dyn_score_top2_fwd_kernel[(triton.cdiv(total, block_t),)](
         base_mean.float().contiguous(),
         dynamic_raw.float().contiguous(),
@@ -1807,12 +1932,15 @@ def fused_dyn_score_top2_fwd(
         read_idx if compute_top2 else dyn_mean,
         read_weight if compute_top2 else dyn_mean,
         float(scale),
+        float(adaptive_k_tau),
         total,
         H=heads, E=num_experts, KR=kr, BH=bh, BE=be, BKR=bkr, BLOCK_T=block_t,
         RMS_NORM=rms_norm_dynamic,
         GAMMA_IS_3D=gamma_is_3d,
         COMPUTE_TOP2=compute_top2,
         HAS_WRITTEN_MASK=has_wm,
+        ADAPTIVE_K_MODE=ak_mode_id,
+        K_MIN=max(1, min(int(adaptive_k_min), kr)),
         num_warps=4,
     )
     return inv_rms, dyn_mean, scores, read_idx, read_weight
@@ -1832,6 +1960,8 @@ def fused_dyn_score_top2_bwd(
     scale: float,
     rms_norm_dynamic: bool,
     written_mask: torch.Tensor | None = None,
+    adaptive_k_mode: str = "none",
+    adaptive_k_tau: float = 0.75,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Fused backward for fused_dyn_score_top2_fwd -> (d_base_mean, d_dyn_raw, d_gamma)."""
     batch, length, heads, num_experts = dynamic_raw.shape
@@ -1857,6 +1987,16 @@ def fused_dyn_score_top2_bwd(
         if has_wm
         else d_base_mean
     )
+    if adaptive_k_mode == "none":
+        ak_mode_id = 0
+    elif adaptive_k_mode == "nucleus":
+        ak_mode_id = 1
+    elif adaptive_k_mode == "sparsemax":
+        ak_mode_id = 2
+    elif adaptive_k_mode == "entmax15":
+        ak_mode_id = 3
+    else:
+        raise ValueError(f"Unsupported adaptive_k_mode: {adaptive_k_mode}")
     _fused_dyn_score_top2_bwd_kernel[(triton.cdiv(total, block_t),)](
         d_rw.float().contiguous() if has_drw else read_weight,
         read_idx.contiguous(),
@@ -1872,6 +2012,7 @@ def fused_dyn_score_top2_bwd(
         d_dyn_raw,
         d_gamma,
         float(scale),
+        float(adaptive_k_tau),
         total,
         H=heads, E=num_experts, KR=kr, BH=bh, BE=be, BKR=bkr, BLOCK_T=block_t,
         RMS_NORM=rms_norm_dynamic,
@@ -1881,6 +2022,7 @@ def fused_dyn_score_top2_bwd(
         HAS_DSTATIC=has_dstatic,
         HAS_DDYN_MEAN=has_ddyn_m,
         HAS_WRITTEN_MASK=has_wm,
+        ADAPTIVE_K_MODE=ak_mode_id,
         num_warps=4,
     )
     return d_base_mean, d_dyn_raw, d_gamma.to(gamma.dtype)

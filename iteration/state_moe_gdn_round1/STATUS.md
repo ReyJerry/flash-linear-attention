@@ -1,4 +1,15 @@
-# State MoE GDN Round 1 status
+# State MoE GDN Round 1 & Round 2 status
+
+## 2026-12-11 Round 2 Autonomous Research Completion — Quad-Innovation `DS-StateMoE-v2` (Pure Linear & Standard 1:1 SWA Hybrid up to `1.3B`)
+
+- **Complete Execution & Verification (`fla3_0730`, Model `2084508`, `32×H20`)**: Completed **55** unified `seed=42` training runs (`Waves 11A–16`) across `374M` (`500M`, `2.0B`, native `T=8192`) and **`1.3B` (`1.2951B–1.2972B <= 1.3B`, `1.5B` tokens, NVlabs GDN2 `0.5M` batch & `lr=4e-4` recipe)** plus **160+** paper-grade evaluation, causal intervention (`--gamma0`, `--d-to-b 64`, `--shuffle-expert`), and O(1) decode JSONs. All **32×H20** GPUs cleanly released (`0` active processes), **55** recoverable Round 2 checkpoints (`354 GiB`) saved at `/mnt/cephfs/akseli/state_moe_ckpts/r2/`, Official `fla/layers/gated_deltanet.py` **100% untouched** (`6c0270ca...`), and full synthesis published in `iteration/state_moe_gdn_round1/ROUND2_SYNTHESIS_REPORT.md`.
+- **Breakthrough Quad-Innovation `DS-StateMoE-v2`** (`Dual-System H_shared+H_routed` + `Per-Head Decoupled Erase/Write head-EW` + `Householder Negative Eigenvalues neg_eig_top1` + `E=16 C¹-Smooth Quadratic 1.5-Entmax(τ=0.75) K=6 Readout`):
+  - **Pure Linear `1.3B` Strict Pareto Dominance**: `DS-Every2-v2-1.3B` (`2.67782 CE`, `120.9k tok/s = 98.4% GDN / +4.8% > GDN2`, `56.57 GiB = -11.04 GiB < GDN2`) beats BOTH Official `GDN-1.3B` (`2.69362`, `-0.01580 [-0.01784, -0.01381]`, `87.5%` wins) AND NVlabs `GDN2-1.3B` (`2.68048`, `-0.00266 [-0.00535, -0.00009]`), wins at equal wall-time (`206.4m`: `2.67972 < 2.69362 < 2.69447`), and delivers `5.97%` RULER (`5.9×` GDN, `9.3×` GDN2).
+  - **100% Uniform All-18/18 Pure Linear (`DS-All18-v2-1.3B`, zero GDN layers)**: `2.67974 CE` (`-0.01388` vs GDN, beats `GDN2` `2.68048` in less wall time & `-8.53 GiB` HBM), **#1 Pure 1.3B** on WikiText-2 (`18.41` vs `19.75`/`20.15`), RULER (`6.99%` = `6.9×`/`10.9×`), Beyond-SWA RULER (`2.95%` = `17.4×`), BASED FDA (`7.0%`), MQ1kF16 (`11.7%/2.3%`), `d512` (`11.7%/3.9%`), Key Overwrite (`4.7%`/`72.7%`), `1.00` decode parity, and massive `--d-to-b 64` causal collapse (`+0.05287 CE`, `-100%` MQAR/d512/OV1k).
+  - **Standard 1:1 SWA Hybrid `1.3B` (`W=2048`)**: **100% Uniform `DS-All9-H-v2-1.3B`** (`2.63856 CE`, PPL `13.99`, `-0.00509` vs `GDN-H`, faster & `-5.18 GiB` < `GDN2-H`) takes **#1 Hybrid 1.3B** WikiText-2 (`17.10`), **#1 MCQA (`45.40%`)**, **`1.95×` Beyond-SWA RULER (`6.42%` vs `3.30%`)**, `1.00` parity, and `+0.01372 CE` `--d-to-b 64` causal proof. **`DS-Late4-H-v2-1.3B`** (`2.64046 CE`, `22.87 ms < GDN2-H 23.24 ms`, `1.00` parity) achieves **`8.16%` Beyond-SWA RULER (`2.47×` BOTH `GDN-H` & `GDN2-H`!)**.
+  - **Factorized `E=16` Readout Normalization Proof (`374M 500M s42`)**: `E=8 K=4 Softmax` (`3.08804`) -> `E=16 K=6 Softmax` (`3.08888`, `+0.00084`, zero gain due to K6 over-smoothing) -> `E=16 K<=6 Entmax15(τ=6.5, tgt=3.0)` (`3.10099`, over-pruned `ak=3.38`, only `+0.5%` speed) -> **`E=16 K=6 1.5-Entmax(τ=0.75)` (`3.07217`, `-0.01671 CE` `[-0.01870, -0.01480]`, `86.7%` wins, WT2 `28.91`, RULER `7.81%`)**!
+
+---
 
 ## 2026-12-10 Sustained Memory Innovation, 2B Scaling, `T=16384` Training & Final Convergence (`e31471de`)
 

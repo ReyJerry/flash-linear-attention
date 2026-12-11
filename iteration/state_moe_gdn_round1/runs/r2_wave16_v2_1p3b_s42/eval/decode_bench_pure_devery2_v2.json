@@ -1,0 +1,19 @@
+{
+  "pure_devery2_v2_1p3b": {
+    "B1": {
+      "ms_per_step": 27.186,
+      "tok_per_s": 36.8,
+      "peak_alloc_gib": 6.965
+    },
+    "B8": {
+      "ms_per_step": 28.907,
+      "tok_per_s": 276.8,
+      "peak_alloc_gib": 7.322
+    },
+    "B32": {
+      "ms_per_step": 29.237,
+      "tok_per_s": 1094.5,
+      "peak_alloc_gib": 9.664
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "hyb_late4_v2_1p3b": {
+    "B1": {
+      "ms_per_step": 22.874,
+      "tok_per_s": 43.7,
+      "peak_alloc_gib": 7.055
+    },
+    "B8": {
+      "ms_per_step": 23.868,
+      "tok_per_s": 335.2,
+      "peak_alloc_gib": 7.74
+    },
+    "B32": {
+      "ms_per_step": 23.847,
+      "tok_per_s": 1341.9,
+      "peak_alloc_gib": 10.52
+    }
+  }
+}

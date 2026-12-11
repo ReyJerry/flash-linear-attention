@@ -1,0 +1,19 @@
+{
+  "pure_all18_v2_1p3b": {
+    "B1": {
+      "ms_per_step": 32.371,
+      "tok_per_s": 30.9,
+      "peak_alloc_gib": 2.861
+    },
+    "B8": {
+      "ms_per_step": 34.375,
+      "tok_per_s": 232.7,
+      "peak_alloc_gib": 3.33
+    },
+    "B32": {
+      "ms_per_step": 34.415,
+      "tok_per_s": 929.8,
+      "peak_alloc_gib": 6.0
+    }
+  }
+}

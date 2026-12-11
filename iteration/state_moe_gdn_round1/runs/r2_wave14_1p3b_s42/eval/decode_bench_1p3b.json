@@ -1,0 +1,121 @@
+{
+  "pure_g64_official_1p3b": {
+    "B1": {
+      "ms_per_step": 22.926,
+      "tok_per_s": 43.6,
+      "peak_alloc_gib": 7.447
+    },
+    "B8": {
+      "ms_per_step": 22.875,
+      "tok_per_s": 349.7,
+      "peak_alloc_gib": 7.561
+    },
+    "B32": {
+      "ms_per_step": 22.899,
+      "tok_per_s": 1397.4,
+      "peak_alloc_gib": 8.752
+    }
+  },
+  "pure_gdn2_1p3b": {
+    "B1": {
+      "ms_per_step": 26.378,
+      "tok_per_s": 37.9,
+      "peak_alloc_gib": 7.573
+    },
+    "B8": {
+      "ms_per_step": 27.148,
+      "tok_per_s": 294.7,
+      "peak_alloc_gib": 7.577
+    },
+    "B32": {
+      "ms_per_step": 26.285,
+      "tok_per_s": 1217.4,
+      "peak_alloc_gib": 8.794
+    }
+  },
+  "pure_devery2_h10_8_1p3b": {
+    "B1": {
+      "ms_per_step": 26.69,
+      "tok_per_s": 37.5,
+      "peak_alloc_gib": 7.042
+    },
+    "B8": {
+      "ms_per_step": 28.754,
+      "tok_per_s": 278.2,
+      "peak_alloc_gib": 7.16
+    },
+    "B32": {
+      "ms_per_step": 28.682,
+      "tok_per_s": 1115.7,
+      "peak_alloc_gib": 8.855
+    }
+  },
+  "pure_all18_h10_8_1p3b": {
+    "B1": {
+      "ms_per_step": 33.003,
+      "tok_per_s": 30.3,
+      "peak_alloc_gib": 7.574
+    },
+    "B8": {
+      "ms_per_step": 34.88,
+      "tok_per_s": 229.4,
+      "peak_alloc_gib": 7.303
+    },
+    "B32": {
+      "ms_per_step": 35.085,
+      "tok_per_s": 912.1,
+      "peak_alloc_gib": 9.493
+    }
+  },
+  "hyb_gdn_official_1p3b": {
+    "B1": {
+      "ms_per_step": 21.537,
+      "tok_per_s": 46.4,
+      "peak_alloc_gib": 8.65
+    },
+    "B8": {
+      "ms_per_step": 21.642,
+      "tok_per_s": 369.6,
+      "peak_alloc_gib": 7.878
+    },
+    "B32": {
+      "ms_per_step": 21.788,
+      "tok_per_s": 1468.7,
+      "peak_alloc_gib": 10.178
+    }
+  },
+  "hyb_late4_h10_8_1p3b": {
+    "B1": {
+      "ms_per_step": 23.227,
+      "tok_per_s": 43.1,
+      "peak_alloc_gib": 8.626
+    },
+    "B8": {
+      "ms_per_step": 24.073,
+      "tok_per_s": 332.3,
+      "peak_alloc_gib": 7.658
+    },
+    "B32": {
+      "ms_per_step": 24.18,
+      "tok_per_s": 1323.4,
+      "peak_alloc_gib": 10.192
+    }
+  },
+  "hyb_all9_h14_4_1p3b": {
+    "B1": {
+      "ms_per_step": 27.016,
+      "tok_per_s": 37.0,
+      "peak_alloc_gib": 8.856
+    },
+    "B8": {
+      "ms_per_step": 27.88,
+      "tok_per_s": 286.9,
+      "peak_alloc_gib": 7.668
+    },
+    "B32": {
+      "ms_per_step": 27.832,
+      "tok_per_s": 1149.8,
+      "peak_alloc_gib": 10.237
+    }
+  }
+}

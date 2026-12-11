@@ -1,0 +1,19 @@
+{
+  "hyb_gdn2_1p3b": {
+    "B1": {
+      "ms_per_step": 23.241,
+      "tok_per_s": 43.0,
+      "peak_alloc_gib": 7.268
+    },
+    "B8": {
+      "ms_per_step": 23.097,
+      "tok_per_s": 346.4,
+      "peak_alloc_gib": 7.887
+    },
+    "B32": {
+      "ms_per_step": 23.78,
+      "tok_per_s": 1345.7,
+      "peak_alloc_gib": 10.204
+    }
+  }
+}

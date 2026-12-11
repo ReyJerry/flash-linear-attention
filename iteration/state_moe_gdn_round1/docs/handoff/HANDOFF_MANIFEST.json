@@ -1,0 +1,138 @@
+{
+  "schema_version": "2.1",
+  "project": "State MoE (3D Content-Aware Sparse Gated DeltaNet)",
+  "generated_at": "2026-12-11T16:28:00+08:00",
+  "status": "ROUND2_GOAL_COMPLETED",
+  "sanitized_for_github": true,
+  "round2_constraints_verified": {
+    "two_systems_only_pure_and_1to1_swa_hybrid": true,
+    "no_sdm_aligned_hybrid": true,
+    "unified_seed_42": true,
+    "max_params_le_1p3b": true,
+    "max_train_context_le_8192": true,
+    "no_subagents": true,
+    "official_gdn_untouched": true,
+    "no_git_push_without_approval": true,
+    "no_secrets_recorded": true
+  },
+  "repository": {
+    "branch": "research/state_moe_gdn_round1",
+    "remote_origin_url": "https://github.com/ReyJerry/flash-linear-attention.git",
+    "round2_results_commit_sha": "3f64e44d9d40c1087a339a429436c6d1f48c3fe9",
+    "official_gdn_untouched_sha256": "6c0270ca32170687c547b599afedc64e56202a95a2b262f32b201b36acc5ca71",
+    "core_source_sha256_verified_20261211": {
+      "fla/layers/gated_deltanet.py": "6c0270ca32170687c547b599afedc64e56202a95a2b262f32b201b36acc5ca71",
+      "fla/layers/state_moe_unified.py": "62f91741839dc6430bc4f1ce4ef3f24e85e30bb0eff8a6e8f3a50e256418f9af",
+      "fla/ops/state_moe/exact_tc.py": "f949642a64a9d3b7e6117eab8ed08da1f08606a25b929144bb4431cec52176e2",
+      "fla/ops/state_moe/fused_router_gate.py": "14894dad99ceb4d21e806764768a65958bc4064a5547fe652be6780693e0bef0",
+      "fla/ops/state_moe/sparse_readout_tc.py": "ff7ecdb04f7c2ba0de518d6f64975d993dfcfec68b765482e8a46ab476f756ad",
+      "fla/ops/state_moe/recurrent_decode_tc.py": "e5182dea39f9fe11e1e0f59a68b515e9ef367c8e92277d0402a379dc32706405",
+      "iteration/state_moe_gdn_round1/profiling/unified_train_eval.py": "55e899c79d7e76d2ebd2cd25ca970219a2c3da0181aec67dd90ac749826fa7f6",
+      "iteration/state_moe_gdn_round1/eval/paper_eval_suite.py": "3586587e22e55c1dbbbfafa903a0e19f654ee707a8ad67eab17f39e1d8374567",
+      "tests/ops/test_state_moe_r2_wave10.py": "ad52bb8bc0ece7c78ac62cf00e12caf3e7a94c36ab51c3de31eae1393018dc1e"
+    },
+    "round2_synthesis_report": "iteration/state_moe_gdn_round1/ROUND2_SYNTHESIS_REPORT.md"
+  },
+  "cluster_summary": {
+    "verified_at": "2026-12-11T16:22:12+08:00",
+    "total_gpus": 32,
+    "idle_gpus": 32,
+    "active_gpu_processes": 0,
+    "r1_checkpoints_count": 59,
+    "r2_checkpoints_count": 55,
+    "r2_checkpoints_total_gib": 354
+  },
+  "round2_headline_results_1p3b_s42_1p5b_tokens": {
+    "pure_g64_official_1p3b": {
+      "params": 1295986176,
+      "val_ce": 2.69362,
+      "tok_s": 122900,
+      "hbm_gib": 59.15,
+      "wt2": 19.75,
+      "ruler_pct": 1.01,
+      "bswa_pct": 0.17
+    },
+    "pure_gdn2_1p3b": {
+      "params": 1297214976,
+      "val_ce": 2.68048,
+      "tok_s": 115300,
+      "hbm_gib": 67.61,
+      "wt2": 20.15,
+      "ruler_pct": 0.64,
+      "bswa_pct": 0.17
+    },
+    "pure_statemoe_devery2_v2_1p3b": {
+      "params": 1296165528,
+      "val_ce": 2.67782,
+      "tok_s": 120930,
+      "hbm_gib": 56.57,
+      "wt2": 19.01,
+      "ruler_pct": 5.97,
+      "bswa_pct": 0.87,
+      "d2b64_delta_ce": 0.02124
+    },
+    "pure_statemoe_all18_v2_1p3b": {
+      "params": 1296331440,
+      "val_ce": 2.67974,
+      "tok_s": 115100,
+      "hbm_gib": 59.08,
+      "wt2": 18.41,
+      "ruler_pct": 6.99,
+      "bswa_pct": 2.95,
+      "d2b64_delta_ce": 0.05287
+    },
+    "hyb_gdn_official_1p3b": {
+      "params": 1295081984,
+      "val_ce": 2.64365,
+      "tok_s": 117800,
+      "hbm_gib": 56.23,
+      "wt2": 17.5,
+      "mcqa_pct": 44.66,
+      "ruler_pct": 14.98,
+      "bswa_pct": 3.3
+    },
+    "hyb_gdn2_1p3b": {
+      "params": 1295694080,
+      "val_ce": 2.62971,
+      "tok_s": 113900,
+      "hbm_gib": 60.49,
+      "wt2": 17.26,
+      "mcqa_pct": 43.97,
+      "ruler_pct": 11.77,
+      "bswa_pct": 3.3
+    },
+    "hyb_statemoe_late4_v2_1p3b": {
+      "params": 1295154864,
+      "val_ce": 2.64046,
+      "tok_s": 116955,
+      "hbm_gib": 54.82,
+      "wt2": 17.23,
+      "mcqa_pct": 44.29,
+      "ruler_pct": 8.18,
+      "bswa_pct": 8.16,
+      "d2b64_delta_ce": 0.00187
+    },
+    "hyb_statemoe_all9_h14_v2_1p3b": {
+      "params": 1295172720,
+      "val_ce": 2.63856,
+      "tok_s": 115900,
+      "hbm_gib": 55.31,
+      "wt2": 17.1,
+      "mcqa_pct": 45.4,
+      "ruler_pct": 9.47,
+      "bswa_pct": 6.42,
+      "d2b64_delta_ce": 0.01372
+    }
+  },
+  "nine_guidance_docs_sha256_verified": {
+    "GOAL.md": "eb0d4d45aa923d46bc6794d787918d7025df1fc7c75b7ab68f5e5352081fc6f4",
+    "ARCHITECTURE_AND_TRITON.md": "1250d6718193a8b55d6dd6d70415c9e15f984bd31a485f54c49c242f681c2b93",
+    "TRAINING_AND_DECISION.md": "a8a3d5cb01fc8c6438cb7814b3cc861c3bb8a960442c66c8dd455e657be8ec74",
+    "ROUND1_REFINEMENT_GOAL.md": "67100d259092488e8875561515d41086fb31d198bd0db2f3b4d448f31f00c9f9",
+    "ROUND1_REFINEMENT_ARCHITECTURE.md": "5484163413919c8719c255f5d41086c978349d5a608dc5f3e7c33868cf1",
+    "ROUND1_REFINEMENT_VALIDATION.md": "85cdfdef90cf5cc36eb1d3dd314006b034712aa47b9641dc9c553129a9a7d20b9",
+    "ROUND1_KERNEL_REFERENCE_GUIDE.md": "13209134935455d18c7d2f2b82a23561689e3c6b99c62fb80f580747b604d734",
+    "ROUND1_KERNEL_CONVERGENCE_GOAL_V2.md": "ffa0132506d78a6a4d04628d4039784819a21ebdc369a10663646bb2a343b25a",
+    "ROUND1_KERNEL_EXECUTION_V2.md": "f43d0f97bf6a89a675db487a1c19f58f4f91b421265001614c17787e883e98d7"
+  }
+}

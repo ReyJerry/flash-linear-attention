@@ -1,6 +1,6 @@
 # State MoE — Scientific Context, Mathematical Formulations & Mechanism Understanding
 
-> Independently reconstructed and cross-verified from `/Users/lrj/Downloads/State-MoE开题报告.pdf`, the 9 original guidance docs, `/Users/lrj/Downloads/Moe State.md`, `/Users/lrj/Downloads/45447_PHBA_Prefix_State_Hybrid.pdf`, `fla/layers/state_moe_unified.py`, `fla/ops/state_moe/*.py`, and raw Wave 1–9E experimental JSONs.
+> Independently reconstructed and cross-verified from `<LOCAL_DOCS>/State-MoE开题报告.pdf`, the 9 original guidance docs, `<LOCAL_DOCS>/Moe State.md`, `<LOCAL_DOCS>/45447_PHBA_Prefix_State_Hybrid.pdf`, `fla/layers/state_moe_unified.py`, `fla/ops/state_moe/*.py`, and raw Wave 1–9E experimental JSONs.
 
 ---
 

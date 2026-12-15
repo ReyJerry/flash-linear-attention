@@ -4,12 +4,12 @@
 - **Repository / Branch**: `ReyJerry/flash-linear-attention` / `research/state_moe_gdn_round1` (built on Round 2 commit `74126ea85e09fbf4cb1a1b2de1ccd0c19e6fb3b1`)
 - **Hardware**: NiceData `fla3_0730` (`model_id=2084508`, `org_id=0`), 4 Pods × 8 NVIDIA H20 (96 GiB) = **32×H20** (`PyTorch 2.9.0+cu128`, `Triton 3.5.0`, `FlashAttention 2.8.3.post1`)
 - **Hard Round 3 Constraints Verified 100%**:
-  - Unified **`seed = 42`** across all **67** new Round 3 training runs (`Waves R3-17` through `R3-23`) and all new evaluation sampling (`--eval-seed 42`).
+  - Unified **`seed = 42`** across all **70** new Round 3 training runs (`Waves R3-17` through `R3-23`) and all new evaluation sampling (`--eval-seed 42`).
   - Model size strictly **`<= 1.3B`** (`1,287.2M–1,296.5M` actual parameters across all `19` `1.3B` runs).
   - Training context strictly **`T_train <= 8192`** (`T=4096` for rapid `374M` screening; **native `T=8192`** across all `19` `1.3B` runs and the `374M 2.0B` Equal-Wall-Time triad; length generalization evaluated up to `65,536`).
   - **Two paper-standard model systems ONLY**: **Pure Linear / Recurrent-Only** and **Standard 1:1 SWA Hybrid** (`W=2048`, 0-based even = Linear Memory, odd = Causal SWA). Zero SDM-aligned special hybrids; zero subagents.
   - **Official baseline untouched**: `fla/layers/gated_deltanet.py` SHA-256 remains **`6c0270ca32170687c547b599afedc64e56202a95a2b262f32b201b36acc5ca71`** (verified pre- and post-execution).
-  - **Zero numerical instabilities**: **`non_finite_count = 0`** across all 67 Round 3 training runs (`~140B+` cumulative training tokens across `112+` NiceData jobs, `~3,100` H20 GPU-hours).
+  - **Zero numerical instabilities**: **`non_finite_count = 0`** across all 70 Round 3 training runs (`112` NiceData jobs, `3,052.4` H20 GPU-hours).
 
 ---
 
@@ -83,7 +83,9 @@ Replacing Round 2's confounded `--d-to-b 64` and `--shuffle-expert` with six mat
 | Shared Only (`True / False`) | `0.0%` | `3.10897` | `-0.00750` |
 | **Both (`True / True`, production default)** | **`10–70%`** *(scales to `69.8%` at 1.3B 10B!)* | **`3.072–3.080`** *(with initfix/Entmax)* | **Strong synergy** |
 
-*Audit Verification*: Both Shared and Routed systems benefit independently from `allow_neg_eigval`, and at `1.3B × 10.0B` `Pure DS-KDA`, routed `beta_eff_mean = 1.173` with `Pr(β_erase > 1) = 69.8%` (real Householder negative eigenvalues actively engaged with zero divergence).
+*Audit Verification & Exact Source Formula (`§2C`)*:
+- **Exact `neg_eig_top1` Source Formula** (`fla/layers/state_moe_unified.py:193-198`, `fla/layers/ds_state_moe.py:1130-1133`): Letting $s_p = E \cdot \mathrm{softmax}(\ell_{\text{raw}})_{e^*}$, the routed write gate is **NOT** simply $2\times$ the old write gate, but rather $g_{\text{neg}} = 1 + \frac{s_p}{1 + s_p} \in (1, 2)$ (with $g_{\text{neg}} = 1.5$ at uniform routing $s_p = 1$). The routed erase gate is $\beta_{\text{erase}} = \sigma(b_{\text{raw}}) \cdot g_{\text{neg}} \in (0, 2)$, while the decoupled write gate rescales by $w_{\text{scale}} = 0.5 \cdot g_{\text{neg}} \in (0.5, 1)$ so $\omega_{\text{write}} = \sigma(w_{\text{raw}}) \cdot w_{\text{scale}} \in (0, 1)$.
+- **Channel-Wise Decay & EW Spectral Contraction Analysis**: Under channel-wise decay $D_t = \mathrm{diag}(e^{g_t})$ ($g_t \le 0$), the transition $A_t = (I - k_t (b_t \odot k_t)^\top) D_t$ is non-normal whenever $D_t$ is anisotropic. For **DS-KDA** (scalar $b_t \in (0,2)$, $\|k_t\|_2 = 1$), $(I - b_t k_t k_t^\top)$ remains an exact Householder contraction with $\|I - b_t k_t k_t^\top\|_2 = \max(1, |1 - b_t|) = 1$, so by submultiplicativity $\|A_t\|_2 \le \|I - b_t k_t k_t^\top\|_2 \|D_t\|_2 \le \max_i e^{g_{t,i}} \le 1$ **unconditionally**. For **DS-GDN2** (vector $b_t \in (0,2)^{d_k}$), the spectral radius $\rho(I - k_t (b_t \odot k_t)^\top) = \max(1, |1 - \sum_i b_{t,i} k_{t,i}^2|) = 1$ stays strictly contractive (eigenvalues in $(-1, 1]$), though non-normality allows transient singular-value amplification $>1$ before $D_t$ damping. Empirically, both Shared and Routed systems benefit independently from `allow_neg_eigval`, all 70 Round 3 runs recorded `non_finite_count = 0` with bounded state norms, and at `1.3B × 10.0B` `Pure DS-KDA`, routed `beta_eff_mean = 1.173` with `Pr(β_erase > 1) = 69.8%` (real Householder negative eigenvalues actively engaged).
 
 ### 2.4 `§2D` Deep Prefill-Decode Consistency Audit (`10.0B` Real Checkpoints)
 Verified across `512` prefill tokens + `64` recurrent decode steps × `8` sequences (`512` decode steps total) on real `10.0B`-trained `1.3B` weights (`r3_wave23_1p3b_10b_eval/samepod_bench_parity/`):

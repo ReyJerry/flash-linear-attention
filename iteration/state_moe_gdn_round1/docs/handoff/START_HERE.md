@@ -1,7 +1,7 @@
 # State MoE — Persistent Research Memory Entrypoint (`START_HERE.md`)
 
-> **Last Verified**: `2026-12-10` (Live local Git audit + live NiceData `2084508` 32×H20 read-only probe + 100% source/doc/raw-JSON verification).
-> **Current Phase**: **Preparation Complete — Awaiting User's Formal Long-Running Round 2 Research Goal.** Do NOT launch training/large benchmarks or push to GitHub until explicitly instructed.
+> **Last Verified**: `2026-12-15` (**Round 3 Formal `/goal` COMPLETED** — Universal `DS-GDN / DS-KDA / DS-GDN2`, Pass #5B Triton, `1.3B × 10.0B` Native-8K Showdown, 70 `seed=42` runs, all 32×H20 GPUs 100% idle).
+> **Current Phase**: **Round 3 Completed — Clean Local Commit Ready (`research/state_moe_gdn_round1`).** Do NOT push to GitHub until explicitly instructed by the user.
 
 ---
 
@@ -61,6 +61,10 @@ If conversation context is lost or a new session starts, read these files in ord
 
 ---
 
-## Round 2 Final Status Banner (2026-12-11)
+## Round 3 Final Status Banner (2026-12-15)
+
+- **Round 3 Formal `/goal` is COMPLETED!** Read **`iteration/state_moe_gdn_round1/ROUND3_SYNTHESIS_REPORT.md`** and **`<HANDOFF_DIR>/RESUME_STATE.md`** first for the complete universal Dual-System Memory framework (`DS-GDN / DS-KDA / DS-GDN2`), all §2A–§2E forensic fixes, Pass #5B Adaptive-Window Triton (`2.22×` fwd / `1.93×` VJP / `+6.9%` e2e `1.3B` training) + Zero-Sync CUDA-Graph decode (`2.381 ms/tok`, `12.1×` vs Eager), and the `1.3B × 10.0B` Native-8K showdown (`Pure DS-KDA 16S+2R`: #1 overall `P8K=2.21208 [-9.9σ]`, #1 WT2 `10.02`, #1 LAM `38.8%`, #1 MCQA `50.97%`, beats `1:1 SWA Hybrid` `4B–9B` at `3.1×` smaller cache, ONLY model `>0` at `d=3072` `9.4%`; `Hyb DS-KDA-H 16S+2R`: `4.32×` 4K RULER, `9.7×` 4K NIAH, #1 FDA `23.4%` / SWDE `82.0%` / `d1536 10.2%`, `99.8%` BF16 parity). All **70** Round 3 `seed=42` runs (`112` jobs, `3,052.4` H20 GPU-hours) finished with `non_finite_count=0`, all 32×H20 GPUs are 100% idle (`0 %, 0 MiB`), and Official `fla/layers/gated_deltanet.py` remains 100% untouched (`6c0270ca...`).
+
+## Round 2 Historical Status Banner (2026-12-11)
 
 - **Round 2 Formal `/goal` is COMPLETED!** Read **`iteration/state_moe_gdn_round1/ROUND2_SYNTHESIS_REPORT.md`** and **`<HANDOFF_DIR>/RESUME_STATE.md`** first for the complete `DS-StateMoE-v2` breakthrough across Pure Linear & Standard 1:1 SWA Hybrid up to `1.3B`, the 4-way `E=16` `1.5-Entmax` causal ablation proof, all `55` Round 2 checkpoints (`/mnt/cephfs/akseli/state_moe_ckpts/r2/`), and recommended Round 3 next steps. All 32×H20 GPUs are cleanly released (`0` active processes), and Official `fla/layers/gated_deltanet.py` remains 100% untouched.

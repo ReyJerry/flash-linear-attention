@@ -43,6 +43,7 @@ import torch
 import torch.nn.functional as F
 
 from fla.layers.attn import Attention as SWAAttention
+from fla.layers.ds_state_moe import DSStateMoELayer
 from fla.layers.state_moe_unified import UnifiedStateMoELayer
 from fla.models.cache_utils import Cache
 from iteration.state_moe_gdn_round1.eval.long_context_memory_eval import (
@@ -440,9 +441,9 @@ def eval_true_autoregressive_memory_suite(
     # B. Beyond-SWA-Window Distance Sweep (isolates local W=2048 SWA vs global recursive memory!)
     dist_sweep: dict[str, Any] = {}
     max_ctx = max(context_lengths)
-    distances = [d for d in (512, 1536, 2560, 3584, 6144) if d + 64 < max(4096, max_ctx)]
+    distances = [d for d in (512, 1536, 2560, 3584, 6144, 10240) if d + 64 < max(4096, max_ctx)]
     for dist in distances:
-        ctx_d = 4096 if dist < 3800 else 8192
+        ctx_d = 4096 if dist < 3800 else (8192 if dist < 7800 else 12288)
         raw_trials = []
         for _ in range(num_trials):
             # Place 8 distractor facts across the sequence + 1 target fact at exact distance `dist` before query
@@ -525,10 +526,17 @@ def eval_ruler_and_based(
     """Evaluate offline RULER JSONLs and Based real-world recall (FDA/SWDE) via true AR generation."""
     model.eval()
     ruler_out: dict[str, Any] = {}
+    evaluated_by_length: dict[str, list[str]] = {}
+    missing_by_length: dict[str, list[str]] = {}
+    avg_by_length: dict[str, dict[str, Any]] = {}
     for L in ruler_lengths:
+        eval_tasks_l: list[str] = []
+        miss_tasks_l: list[str] = []
+        accs_l: list[float] = []
         for task in ruler_tasks:
             fs = sorted(glob.glob(str(eval_root / "ruler" / "data" / str(L) / task / "*.jsonl")))
             if not fs:
+                miss_tasks_l.append(task)
                 continue
             hits: list[int] = []
             with open(fs[0], encoding="utf-8") as fh:
@@ -547,10 +555,21 @@ def eval_ruler_and_based(
                     pred = tokenizer.decode(gen_ids, skip_special_tokens=True).lower()
                     ok = int(all(str(o).lower() in pred for o in outputs)) if outputs else 0
                     hits.append(ok)
+            acc = round(sum(hits) / max(1, len(hits)), 4)
             ruler_out[f"L{L}_{task}"] = {
                 "n_items": len(hits),
-                "acc": round(sum(hits) / max(1, len(hits)), 4),
+                "acc": acc,
                 "per_item_hit": hits,
+            }
+            eval_tasks_l.append(task)
+            accs_l.append(acc)
+        evaluated_by_length[str(L)] = eval_tasks_l
+        missing_by_length[str(L)] = miss_tasks_l
+        if accs_l:
+            avg_by_length[str(L)] = {
+                "n_tasks_evaluated": len(eval_tasks_l),
+                "n_tasks_requested": len(ruler_tasks),
+                "mean_acc": round(statistics.mean(accs_l), 4),
             }
 
     based_out: dict[str, Any] = {}
@@ -587,7 +606,17 @@ def eval_ruler_and_based(
             "mean_val_nll": round(statistics.mean(nlls), 5) if nlls else None,
             "per_item_hit": hits,
         }
-    return {"ruler": ruler_out, "based": based_out}
+    return {
+        "ruler": ruler_out,
+        "ruler_coverage": {
+            "requested_lengths": ruler_lengths,
+            "requested_tasks": ruler_tasks,
+            "evaluated_by_length": evaluated_by_length,
+            "missing_by_length": missing_by_length,
+            "avg_by_length": avg_by_length,
+        },
+        "based": based_out,
+    }
 
 
 def compute_cache_footprint_bytes(model: torch.nn.Module, *, batch_size: int = 1, seq_len: int = 4096) -> dict[str, Any]:
@@ -606,7 +635,7 @@ def compute_cache_footprint_bytes(model: torch.nn.Module, *, batch_size: int = 1
             hd = int(getattr(attn, "head_dim", 128))
             # K and V in BF16 (2 bytes each)
             swa_kv_bytes += batch_size * 2 * n_kv * eff_w * hd * 2
-        elif isinstance(attn, UnifiedStateMoELayer):
+        elif isinstance(attn, (UnifiedStateMoELayer, DSStateMoELayer)):
             counts["state_moe"] += 1
             # FP32 routed_state [B, H_r, E, K, V] + compact FP32 index_state [B, H_r, E, K, R]
             statemoe_state_bytes += batch_size * attn.num_routed_heads * attn.num_experts * attn.head_dim * attn.head_v_dim * 4
@@ -653,33 +682,54 @@ def main() -> None:
     parser.add_argument("--ruler-limit", type=int, default=64)
     parser.add_argument("--based-limit", type=int, default=128)
     parser.add_argument("--long-lengths", type=str, default="4096,8192,16384,32768,65536")
+    parser.add_argument("--chunk-len", type=int, default=4096)
+    parser.add_argument("--eval-8k", action="store_true", help="Also evaluate Primary & Confirmatory Val CE at native T=8192 (auto-enabled when ckpt seq_len>=8192).")
+    parser.add_argument("--truncate-swa-window", type=int, default=0, help="If >0, override SWA window_size at eval time to isolate multi-hop SWA receptive field.")
     parser.add_argument("--gamma0", action="store_true")
-    parser.add_argument("--d-to-b", type=int, default=0)
-    parser.add_argument("--shuffle-expert", action="store_true")
+    parser.add_argument("--d-to-b", "--exact-to-boundary", dest="d_to_b", type=int, default=0)
+    parser.add_argument("--shuffle-expert", "--dyn-score-shuffle", dest="dyn_score_shuffle", action="store_true")
+    parser.add_argument("--state-content-shuffle", action="store_true")
+    parser.add_argument("--zero-shared", action="store_true")
+    parser.add_argument("--zero-routed", action="store_true")
+    parser.add_argument("--intervene-layers", type=str, default=None, help="Comma-separated layer indices to intervene on (default: all).")
+    parser.add_argument("--eval-seed", type=int, default=42)
     parser.add_argument("--output-json", type=Path, required=True)
     args = parser.parse_args()
 
     t0 = time.perf_counter()
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     tasks = {t.strip() for t in args.tasks.split(",") if t.strip()}
+    target_layers = (
+        {int(x.strip()) for x in args.intervene_layers.split(",") if x.strip()}
+        if args.intervene_layers
+        else None
+    )
 
     ckpt = torch.load(args.ckpt, map_location="cpu", weights_only=False)
     model = build_model_from_ckpt(ckpt, candidate_override=args.candidate, ckpt_path=args.ckpt).to(device=device).eval()
 
-    if args.gamma0:
-        with torch.no_grad():
-            for m in model.modules():
-                if isinstance(m, UnifiedStateMoELayer) and hasattr(m, "gamma") and m.gamma is not None:
-                    m.gamma.zero_()
-    if args.d_to_b > 0:
-        for m in model.modules():
-            if isinstance(m, UnifiedStateMoELayer) and m.arch_mode == "d":
-                m._override_arch_mode = "b"
-                m._override_refresh_interval = int(args.d_to_b)
-    if args.shuffle_expert:
-        for m in model.modules():
-            if isinstance(m, UnifiedStateMoELayer):
-                m._dynamic_intervention = "shuffle_expert"
+    for m in model.modules():
+        if args.truncate_swa_window > 0 and isinstance(m, SWAAttention):
+            m.window_size = int(args.truncate_swa_window)
+        if not isinstance(m, (UnifiedStateMoELayer, DSStateMoELayer)):
+            continue
+        if target_layers is not None and int(m.layer_idx or 0) not in target_layers:
+            continue
+        if args.gamma0:
+            m._dynamic_intervention = "gamma_zero"
+        if args.d_to_b > 0 and m.arch_mode == "d":
+            # Strict single-mechanism Exact-to-Boundary: preserves EW, NegEig, Decay, RMS, Entmax15
+            m._exact_to_boundary_interval = int(args.d_to_b)
+        if args.dyn_score_shuffle:
+            m._dynamic_intervention = "dyn_score_shuffle"
+            m._intervention_seed = int(args.eval_seed)
+        if args.state_content_shuffle:
+            m._dynamic_intervention = "state_content_shuffle"
+            m._intervention_seed = int(args.eval_seed)
+        if args.zero_shared:
+            m._override_zero_shared = True
+        if args.zero_routed:
+            m._override_zero_routed = True
 
     tot_params = sum(p.numel() for p in model.parameters())
     non_emb_params = tot_params - sum(
@@ -690,10 +740,20 @@ def main() -> None:
         "candidate": args.candidate or ckpt.get("config", {}).get("candidate"),
         "next_step": ckpt.get("next_step"),
         "effective_tokens": ckpt.get("effective_tokens"),
+        "eval_seed": int(args.eval_seed),
         "total_params": tot_params,
         "non_emb_params": non_emb_params,
         "config": ckpt.get("config", {}),
-        "intervention": {"gamma0": args.gamma0, "d_to_b": args.d_to_b, "shuffle_expert": args.shuffle_expert},
+        "intervention": {
+            "gamma0": args.gamma0,
+            "exact_to_boundary": args.d_to_b,
+            "dyn_score_shuffle": args.dyn_score_shuffle,
+            "state_content_shuffle": args.state_content_shuffle,
+            "zero_shared": args.zero_shared,
+            "zero_routed": args.zero_routed,
+            "truncate_swa_window": int(args.truncate_swa_window),
+            "intervene_layers": sorted(target_layers) if target_layers is not None else None,
+        },
         "cache_footprint_b1_4k": compute_cache_footprint_bytes(model, batch_size=1, seq_len=4096),
         "cache_footprint_b8_16k": compute_cache_footprint_bytes(model, batch_size=8, seq_len=16384),
         "device": torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu",
@@ -708,8 +768,12 @@ def main() -> None:
         conf_tok = np.memmap(conf_m["val"]["path"], dtype=np.uint16, mode="r")
         report["primary_val"] = eval_val_ce(model, prim_tok, num_seqs=264, seq_len=4096, batch_size=4, device=device)
         report["confirmatory_val"] = eval_val_ce(model, conf_tok, num_seqs=264, seq_len=4096, batch_size=4, device=device)
+        ckpt_seq_len = int(ckpt.get("config", {}).get("seq_len", 4096) or 4096)
+        if args.eval_8k or ckpt_seq_len >= 8192:
+            report["primary_val_8k"] = eval_val_ce(model, prim_tok, num_seqs=132, seq_len=8192, batch_size=2, device=device)
+            report["confirmatory_val_8k"] = eval_val_ce(model, conf_tok, num_seqs=132, seq_len=8192, batch_size=2, device=device)
         report["lm_benchmarks"] = eval_wikitext2_and_lambada(
-            model, tokenizer, eval_root=args.eval_root, lambada_limit=args.lambada_limit, device=device
+            model, tokenizer, eval_root=args.eval_root, lambada_limit=args.lambada_limit, chunk_len=args.chunk_len, device=device
         )
 
     if "downstream" in tasks:
@@ -726,6 +790,8 @@ def main() -> None:
             context_lengths=[int(x) for x in args.memory_lengths.split(",") if x.strip()],
             num_facts_list=[int(x) for x in args.memory_facts.split(",") if x.strip()],
             num_trials=args.memory_trials,
+            chunk_len=args.chunk_len,
+            seed=int(args.eval_seed),
             device=device,
         )
 
@@ -738,6 +804,7 @@ def main() -> None:
             ruler_tasks=[x.strip() for x in args.ruler_tasks.split(",") if x.strip()],
             ruler_limit=args.ruler_limit,
             based_limit=args.based_limit,
+            chunk_len=args.chunk_len,
             device=device,
         )
 
@@ -748,7 +815,7 @@ def main() -> None:
             model,
             long_tok,
             eval_lengths=[int(x) for x in args.long_lengths.split(",") if x.strip()],
-            chunk_len=4096,
+            chunk_len=args.chunk_len,
             max_seqs_per_len=16,
             device=device,
         )

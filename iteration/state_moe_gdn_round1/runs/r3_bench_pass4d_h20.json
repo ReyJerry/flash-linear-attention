@@ -1,0 +1,54 @@
+{
+  "374M_K64_V128": {
+    "Dense-KDA": {
+      "wall_ms": 5.332,
+      "cuda_ms": 5.327
+    },
+    "Dense-GDN2": {
+      "wall_ms": 5.553,
+      "cuda_ms": 5.548
+    },
+    "DS-GDN": {
+      "wall_ms": 8.25,
+      "cuda_ms": 8.242
+    },
+    "DS-KDA": {
+      "wall_ms": 11.212,
+      "cuda_ms": 11.207
+    },
+    "DS-GDN2": {
+      "wall_ms": 11.609,
+      "cuda_ms": 11.603
+    },
+    "DS-ShKDA-RtGDN2": {
+      "wall_ms": 11.78,
+      "cuda_ms": 11.774
+    }
+  },
+  "1p3B_K128_V128": {
+    "Dense-KDA": {
+      "wall_ms": 13.523,
+      "cuda_ms": 13.513
+    },
+    "Dense-GDN2": {
+      "wall_ms": 19.661,
+      "cuda_ms": 19.649
+    },
+    "DS-GDN": {
+      "wall_ms": 19.12,
+      "cuda_ms": 19.108
+    },
+    "DS-KDA": {
+      "wall_ms": 28.925,
+      "cuda_ms": 28.918
+    },
+    "DS-GDN2": {
+      "wall_ms": 35.2,
+      "cuda_ms": 35.193
+    },
+    "DS-ShKDA-RtGDN2": {
+      "wall_ms": 31.523,
+      "cuda_ms": 31.516
+    }
+  }
+}

@@ -1,0 +1,171 @@
+{
+  "ckpt": "/mnt/cephfs/akseli/state_moe_ckpts/r3/wave21_1p3b_5b_t8192/r3_h1p3b_ds_kda_h16r2_t8192_5b_s42.pt",
+  "num_seqs": 32,
+  "base": {
+    "val_ce": 2.29258,
+    "b4_ce": 2.304229
+  },
+  "per_layer": [
+    {
+      "layer_idx": 0,
+      "num_shared": 16,
+      "num_routed": 2,
+      "zero_routed_dCE": 0.003568,
+      "zero_routed_dB4": 0.003446,
+      "zero_shared_dCE": 0.880179,
+      "zero_shared_dB4": 0.881512,
+      "gamma0_dCE": 9.1e-05,
+      "gamma0_dB4": 0.000107,
+      "state_shuf_dCE": 0.00012,
+      "state_shuf_dB4": 4.9e-05,
+      "routed_share_of_total": 0.004
+    },
+    {
+      "layer_idx": 2,
+      "num_shared": 16,
+      "num_routed": 2,
+      "zero_routed_dCE": 0.000399,
+      "zero_routed_dB4": 0.000404,
+      "zero_shared_dCE": 0.069636,
+      "zero_shared_dB4": 0.071903,
+      "gamma0_dCE": 9e-06,
+      "gamma0_dB4": 1.6e-05,
+      "state_shuf_dCE": 8e-05,
+      "state_shuf_dB4": 4.3e-05,
+      "routed_share_of_total": 0.0057
+    },
+    {
+      "layer_idx": 4,
+      "num_shared": 16,
+      "num_routed": 2,
+      "zero_routed_dCE": 0.001083,
+      "zero_routed_dB4": 0.00087,
+      "zero_shared_dCE": 0.140658,
+      "zero_shared_dB4": 0.142413,
+      "gamma0_dCE": -1.1e-05,
+      "gamma0_dB4": -6.8e-05,
+      "state_shuf_dCE": 7e-06,
+      "state_shuf_dB4": -6.2e-05,
+      "routed_share_of_total": 0.0076
+    },
+    {
+      "layer_idx": 6,
+      "num_shared": 16,
+      "num_routed": 2,
+      "zero_routed_dCE": 0.000594,
+      "zero_routed_dB4": 0.000577,
+      "zero_shared_dCE": 0.076147,
+      "zero_shared_dB4": 0.076355,
+      "gamma0_dCE": 6.6e-05,
+      "gamma0_dB4": -2e-06,
+      "state_shuf_dCE": 0.000104,
+      "state_shuf_dB4": 4.7e-05,
+      "routed_share_of_total": 0.0077
+    },
+    {
+      "layer_idx": 8,
+      "num_shared": 16,
+      "num_routed": 2,
+      "zero_routed_dCE": 0.000468,
+      "zero_routed_dB4": 0.000511,
+      "zero_shared_dCE": 0.064208,
+      "zero_shared_dB4": 0.063119,
+      "gamma0_dCE": 5.2e-05,
+      "gamma0_dB4": -2.1e-05,
+      "state_shuf_dCE": 6e-05,
+      "state_shuf_dB4": 3.3e-05,
+      "routed_share_of_total": 0.0072
+    },
+    {
+      "layer_idx": 10,
+      "num_shared": 16,
+      "num_routed": 2,
+      "zero_routed_dCE": 0.000234,
+      "zero_routed_dB4": 0.000255,
+      "zero_shared_dCE": 0.042921,
+      "zero_shared_dB4": 0.041538,
+      "gamma0_dCE": 4.3e-05,
+      "gamma0_dB4": -2.1e-05,
+      "state_shuf_dCE": 1.3e-05,
+      "state_shuf_dB4": 3e-06,
+      "routed_share_of_total": 0.0054
+    },
+    {
+      "layer_idx": 12,
+      "num_shared": 16,
+      "num_routed": 2,
+      "zero_routed_dCE": 0.000425,
+      "zero_routed_dB4": 0.000244,
+      "zero_shared_dCE": 0.027195,
+      "zero_shared_dB4": 0.026779,
+      "gamma0_dCE": 1.1e-05,
+      "gamma0_dB4": 6.3e-05,
+      "state_shuf_dCE": 3.6e-05,
+      "state_shuf_dB4": -6e-06,
+      "routed_share_of_total": 0.0154
+    },
+    {
+      "layer_idx": 14,
+      "num_shared": 16,
+      "num_routed": 2,
+      "zero_routed_dCE": 0.000281,
+      "zero_routed_dB4": 0.000284,
+      "zero_shared_dCE": 0.014404,
+      "zero_shared_dB4": 0.013165,
+      "gamma0_dCE": -1e-06,
+      "gamma0_dB4": -2.8e-05,
+      "state_shuf_dCE": 1.6e-05,
+      "state_shuf_dB4": 2.5e-05,
+      "routed_share_of_total": 0.0191
+    },
+    {
+      "layer_idx": 16,
+      "num_shared": 16,
+      "num_routed": 2,
+      "zero_routed_dCE": 0.000616,
+      "zero_routed_dB4": 0.000494,
+      "zero_shared_dCE": 0.014353,
+      "zero_shared_dB4": 0.014137,
+      "gamma0_dCE": 4.1e-05,
+      "gamma0_dB4": 7.8e-05,
+      "state_shuf_dCE": 6.2e-05,
+      "state_shuf_dB4": 6.3e-05,
+      "routed_share_of_total": 0.0412
+    }
+  ],
+  "blocks": {
+    "early": {
+      "layers": [
+        0,
+        2,
+        4
+      ],
+      "zero_routed_dCE": 0.005146,
+      "zero_routed_dB4": 0.004996,
+      "zero_shared_dCE": 1.670107,
+      "state_shuf_dCE": 0.00011
+    },
+    "mid": {
+      "layers": [
+        6,
+        8,
+        10
+      ],
+      "zero_routed_dCE": 0.001438,
+      "zero_routed_dB4": 0.001446,
+      "zero_shared_dCE": 0.42592,
+      "state_shuf_dCE": 7.7e-05
+    },
+    "late": {
+      "layers": [
+        12,
+        14,
+        16
+      ],
+      "zero_routed_dCE": 0.001649,
+      "zero_routed_dB4": 0.001322,
+      "zero_shared_dCE": 0.087956,
+      "state_shuf_dCE": 5.7e-05
+    }
+  }
+}

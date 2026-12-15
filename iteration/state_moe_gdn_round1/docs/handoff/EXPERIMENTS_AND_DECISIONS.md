@@ -132,3 +132,10 @@ All **55** Round 2 training runs (`EXPERIMENTS.csv`) and **143** NiceData jobs (
 - **Factorized `E=16` Readout Ablation (`374M 500M s42`)**: `E=8 K=4 Softmax` (`3.08804`) vs `E=16 K=6 Softmax` (`3.08888`, `+0.00084`, zero gain) vs `E=16 K<=6 Entmax15(τ=6.5, tgt=3.0)` (`3.10099`, over-pruned `ak=3.38`, only `+0.5%` speed) vs **`E=16 K=6 1.5-Entmax(τ=0.75)` (`3.07217`, `-0.01671 CE` `[-0.01870, -0.01480]`, `86.7%` wins, WT2 `28.91`, RULER `7.81%`)**.
 - **Wave 12 `2.0B` Tokens (`374M`)**: Pure `DS-Every2-v1` (`2.65184 < GDN 2.65845 & G64_opt 2.65674`, WT2 `17.72`, RULER `7.08%`, 64K `2.6202`), Pure `DS-All24-v1` (`9×` `d512` AR EM, `5×` OV1k, `25.8%` SWDE); Hybrid `Late5-H-v1` (`17.36%` BSWA = `1.47×` GDN2-H, #1 MCQA `44.63%`, #1 SWDE `75.8%`, #1 OV1k `17.2%`).
 - **Wave 13 Native `T=8192` (`374M 500M`)**: `Pure-Devery2-8K` sweeps `Pure-GDN-8K` by **`-0.01287 CE`** (`3.08364 < 3.09651`), WT2 `30.37 < 32.22`, RULER `1.83×`, 64K `2.9745 < 2.9821`.
+
+---
+
+## Round 3 Update (2026-12-15): 70 `seed=42` Runs, 3 Families × Pure & Hybrid, & `1.3B × 10.0B` Native `8K` Showdown
+- See full tables & paired 95% CIs in `iteration/state_moe_gdn_round1/ROUND3_SYNTHESIS_REPORT.md` (`EXPERIMENTS.csv`: 401 rows; `GPU_JOBS.csv`: 494 rows, 112 R3 jobs = `3,052.4 GPU-h`).
+- **Key Decisions**: (1) `normal` init over `simplex` (`-0.03756 CE` DS-GDN); (2) Asymmetric head-ratio sweet spot `~11–12.5%` routed (`7S+1R` at `374M`, `16S+2R` at `1.3B`); (3) `DS-KDA` selected over `DS-GDN2` at `1.3B` because `GDN2` `b_proj`/`w_proj` forces `-25%` narrower FFN under `<=1.3B`; (4) `E=32`, `archival dt`, `12S+6R` Hybrid, and heuristic `hubmap` stopped cleanly with full evidence.
+- **Headline `1.3B × 10.0B` Native `8K` Winners**: `Pure DS-KDA 16S+2R` (`P8K 2.21208 [-9.9σ]`, #1 WT2 `10.02`, #1 LAM `38.8%`, #1 MCQA `50.97%`, beats `Hyb Dense KDA-H` `4B–9B` at `3.1×` smaller cache, ONLY model >0 at `d=3072` `9.4%`); `Hyb DS-KDA-H 16S+2R` (`4.32×` 4K RULER, `9.7×` 4K NIAH, #1 FDA `23.4%` / SWDE `82.0%` / `d1536 10.2%`, `99.8%` BF16 parity).

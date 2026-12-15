@@ -131,6 +131,8 @@ if triton is not None:
         static_out_ptr,
         dyn_raw_ptr,
         route_scale,
+        stride_qb,
+        stride_qh,
         H: tl.constexpr,
         E: tl.constexpr,
         K: tl.constexpr,
@@ -157,7 +159,11 @@ if triton is not None:
             h_off = tl.arange(0, BH)
             mh = h_off < H
             mhk = mh[:, None] & mk[None, :]
-            q_hk = tl.load(q_ptr + (b * H + h_off[:, None]) * K + k_off[None, :], mask=mhk, other=0.0).to(tl.float32)
+            q_hk = tl.load(
+                q_ptr + b * stride_qb + h_off[:, None] * stride_qh + k_off[None, :],
+                mask=mhk,
+                other=0.0,
+            ).to(tl.float32)
             if ADDR_3D:
                 a_hk = tl.load(addr_ptr + (h_off[:, None] * E + e) * K + k_off[None, :], mask=mhk, other=0.0).to(tl.float32)
                 st = tl.sum(tl.where(mhk, q_hk * a_hk, 0.0)) * (route_scale / H)
@@ -167,7 +173,7 @@ if triton is not None:
                 st = tl.sum(tl.where(mk, q_mean * a_k, 0.0)) * route_scale
             tl.store(static_out_ptr + b * E + e, st)
 
-        q_k = tl.load(q_ptr + bh * K + k_off, mask=mk, other=0.0).to(tl.float32)
+        q_k = tl.load(q_ptr + b * stride_qb + h_i * stride_qh + k_off, mask=mk, other=0.0).to(tl.float32)
         if IP_3D:
             ip_use = tl.load(ip_ptr + (h_i * K + k_off[:, None]) * R + r_off[None, :], mask=mkr, other=0.0).to(tl.float32)
         else:
@@ -215,6 +221,10 @@ if triton is not None:
         read_weight_ptr,
         out_ptr,
         scale,
+        stride_qb,
+        stride_qh,
+        stride_ob,
+        stride_oh,
         H: tl.constexpr,
         E: tl.constexpr,
         K: tl.constexpr,
@@ -226,13 +236,14 @@ if triton is not None:
         bh = tl.program_id(0).to(tl.int64)
         v_tile = tl.program_id(1).to(tl.int64)
         b = bh // H
+        h_i = bh % H
         k_off = tl.arange(0, BK)
         v_off = v_tile * BV + tl.arange(0, BV)
         mk = k_off < K
         mv = v_off < V
         mkv = mk[:, None] & mv[None, :]
 
-        q_k = tl.load(q_ptr + bh * K + k_off, mask=mk, other=0.0).to(tl.float32)
+        q_k = tl.load(q_ptr + b * stride_qb + h_i * stride_qh + k_off, mask=mk, other=0.0).to(tl.float32)
         out_acc = tl.zeros((BV,), dtype=tl.float32)
         for r in tl.static_range(KR):
             e_r = tl.load(read_idx_ptr + b * KR + r).to(tl.int64)
@@ -242,7 +253,7 @@ if triton is not None:
                 s = tl.load(routed_state_ptr + s_base + k_off[:, None] * V + v_off[None, :], mask=mkv, other=0.0).to(tl.float32)
                 out_acc += w_r * tl.sum(s * q_k[:, None], axis=0)
         out_acc = out_acc * scale
-        tl.store(out_ptr + bh * V + v_off, out_acc.to(out_ptr.dtype.element_ty), mask=mv)
+        tl.store(out_ptr + b * stride_ob + h_i * stride_oh + v_off, out_acc.to(out_ptr.dtype.element_ty), mask=mv)
 
 
 def triton_gdn_single_step_inplace(
@@ -354,14 +365,19 @@ def triton_state_moe_decode_static_and_index(
     bh = max(2, triton.next_power_of_2(heads))
     bk = max(16, triton.next_power_of_2(key_dim))
     br = max(4, triton.next_power_of_2(index_dim))
+    q_use = q if q.stride(-1) == 1 else q.contiguous()
+    addr_use = address if address.is_contiguous() else address.contiguous()
+    ip_use = index_proj if index_proj.is_contiguous() else index_proj.contiguous()
     _triton_state_moe_decode_static_and_index_kernel[(batch * heads, num_experts)](
-        q.contiguous(),
-        address.contiguous(),
-        index_proj.contiguous(),
+        q_use,
+        addr_use,
+        ip_use,
         index_state,
         static_out,
         dyn_raw,
         float(route_scale),
+        q_use.stride(0),
+        q_use.stride(1),
         H=heads,
         E=num_experts,
         K=key_dim,
@@ -369,8 +385,8 @@ def triton_state_moe_decode_static_and_index(
         BH=bh,
         BK=bk,
         BR=br,
-        ADDR_3D=(address.ndim == 3),
-        IP_3D=(index_proj.ndim == 3),
+        ADDR_3D=(addr_use.ndim == 3),
+        IP_3D=(ip_use.ndim == 3),
         num_warps=2,
     )
     return static_out, dyn_raw
@@ -411,23 +427,37 @@ def triton_state_moe_sparse_read(
     *,
     scale: float,
     out_dtype: torch.dtype,
+    out: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Read ONLY the active k_t experts (skipping read_idx < 0) into [B, 1, H, V]."""
+    """Read ONLY the active k_t experts (skipping read_idx < 0) into ``[B, 1, H, V]`` (or preallocated ``out``)."""
     batch, heads, key_dim = q.shape
     num_experts = routed_state.shape[2]
     value_dim = routed_state.shape[-1]
     kr = int(read_idx.shape[-1])
-    out = torch.empty((batch, 1, heads, value_dim), device=q.device, dtype=out_dtype)
+    if out is None:
+        out_ret = torch.empty((batch, 1, heads, value_dim), device=q.device, dtype=out_dtype)
+        out_3d = out_ret[:, 0]
+    else:
+        out_ret = out
+        out_3d = out[:, 0] if out.ndim == 4 else out
+    q_use = q if q.stride(-1) == 1 else q.contiguous()
+    ridx_use = read_idx if (read_idx.dtype == torch.int32 and read_idx.is_contiguous()) else read_idx.to(torch.int32).contiguous()
+    rw_use = read_weight if (read_weight.dtype == torch.float32 and read_weight.is_contiguous()) else read_weight.float().contiguous()
     bk = max(16, triton.next_power_of_2(key_dim))
-    bv = min(64, max(16, triton.next_power_of_2(value_dim)))
+    # BV=32 doubles CTA parallelism across Hopper SMs on single-token decode (B=1)
+    bv = 32 if (batch <= 4 and value_dim >= 64) else min(64, max(16, triton.next_power_of_2(value_dim)))
     nv = triton.cdiv(value_dim, bv)
     _triton_state_moe_sparse_read_kernel[(batch * heads, nv)](
-        q.contiguous(),
+        q_use,
         routed_state,
-        (read_idx if read_idx.dtype == torch.int32 else read_idx.to(torch.int32)).contiguous(),
-        (read_weight if read_weight.dtype == torch.float32 else read_weight.float()).contiguous(),
-        out[:, 0],
+        ridx_use,
+        rw_use,
+        out_3d,
         float(scale),
+        q_use.stride(0),
+        q_use.stride(1),
+        out_3d.stride(0),
+        out_3d.stride(1),
         H=heads,
         E=num_experts,
         K=key_dim,
@@ -437,7 +467,7 @@ def triton_state_moe_sparse_read(
         BV=bv,
         num_warps=4,
     )
-    return out
+    return out_ret
 
 
 __all__ = [

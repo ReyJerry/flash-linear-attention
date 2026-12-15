@@ -1,9 +1,8 @@
 {
-  "schema_version": "2.1",
+  "schema_version": "3.0",
   "project": "State MoE (3D Content-Aware Sparse Gated DeltaNet)",
-  "generated_at": "2026-12-11T16:28:00+08:00",
-  "status": "ROUND2_GOAL_COMPLETED",
-  "sanitized_for_github": true,
+  "generated_at": "2026-12-15T21:38:00+08:00",
+  "status": "ROUND3_GOAL_COMPLETED",
   "round2_constraints_verified": {
     "two_systems_only_pure_and_1to1_swa_hybrid": true,
     "no_sdm_aligned_hybrid": true,
@@ -15,10 +14,13 @@
     "no_git_push_without_approval": true,
     "no_secrets_recorded": true
   },
-  "repository": {
+  "local_repository": {
+    "path": "<REPO_ROOT>",
     "branch": "research/state_moe_gdn_round1",
+    "head_sha": "74126ea85e09fbf4cb1a1b2de1ccd0c19e6fb3b1",
     "remote_origin_url": "https://github.com/ReyJerry/flash-linear-attention.git",
-    "round2_results_commit_sha": "3f64e44d9d40c1087a339a429436c6d1f48c3fe9",
+    "remote_origin_head_sha": "74126ea85e09fbf4cb1a1b2de1ccd0c19e6fb3b1",
+    "unpushed_commit_count": 0,
     "official_gdn_untouched_sha256": "6c0270ca32170687c547b599afedc64e56202a95a2b262f32b201b36acc5ca71",
     "core_source_sha256_verified_20261211": {
       "fla/layers/gated_deltanet.py": "6c0270ca32170687c547b599afedc64e56202a95a2b262f32b201b36acc5ca71",
@@ -31,16 +33,47 @@
       "iteration/state_moe_gdn_round1/eval/paper_eval_suite.py": "3586587e22e55c1dbbbfafa903a0e19f654ee707a8ad67eab17f39e1d8374567",
       "tests/ops/test_state_moe_r2_wave10.py": "ad52bb8bc0ece7c78ac62cf00e12caf3e7a94c36ab51c3de31eae1393018dc1e"
     },
-    "round2_synthesis_report": "iteration/state_moe_gdn_round1/ROUND2_SYNTHESIS_REPORT.md"
+    "round2_synthesis_report": "iteration/state_moe_gdn_round1/ROUND2_SYNTHESIS_REPORT.md",
+    "core_source_sha256_verified_20261215": {
+      "fla/layers/gated_deltanet.py": "6c0270ca32170687c547b599afedc64e56202a95a2b262f32b201b36acc5ca71",
+      "fla/layers/ds_state_moe.py": "ce5af2449b0cfa6fa72e2c3f317762d718f85aa68edcc63c3e11321d52fb9f69",
+      "fla/layers/state_moe_unified.py": "259d09105b00d9db27c58722a8205c6b437ad1abd7a6622c3d0c8ebf4c60d8b6",
+      "fla/ops/state_moe/exact_gk_tc.py": "96b103f6642af84698657b5e2753d47a462d402d379abbd51a8dee9c953494de",
+      "fla/ops/state_moe/write_only_gk.py": "451640542bd54685e36bc8ec26c6a6768c0a2fb018a8281cccd4058bdf3994c8",
+      "fla/ops/state_moe/recurrent_decode_gk_tc.py": "f6c0a310dc185fce31422ebe748f3781303431347ca0e3c4c29cd08f84b18683",
+      "fla/ops/state_moe/exact_tc.py": "8db3896b68da84685b9218c3e10768f395fae4810f8169bd3c2ea0c4860e4889",
+      "fla/ops/state_moe/fused_router_gate.py": "1bcf91bdf5a3afb1afa7c5acdae38f241bcd824bb2407d49a09c49efde08bb12",
+      "fla/ops/state_moe/recurrent_decode_tc.py": "a7b042a74ccbdfbfdbeedab972fb675929bfe7376f27792d0f97e7c2b1cf3a68",
+      "iteration/state_moe_gdn_round1/profiling/unified_train_eval.py": "718f77bada7bb5ec64f20e91767059e36c12d52f4401ac70a960e3c34e0ab0ee",
+      "iteration/state_moe_gdn_round1/eval/paper_eval_suite.py": "92ddddd7123f87ff3750a561195a4382d26a8b4de0c12dc46d80671165898a3a",
+      "iteration/state_moe_gdn_round1/eval/audit_prefill_decode_and_memory.py": "11c8628ad38519fdb6f660d9f6b82e66a98bc31a0cd62778b48ab0f3f8dd11b8",
+      "iteration/state_moe_gdn_round1/eval/layerwise_head_ablation.py": "89c111bc8dc2eb545457e25ce80fbdb8656dd0ef8d9f36c904810611514cc983",
+      "tests/ops/test_state_moe_r3_gk.py": "e25d786f0ef76f88686b07a3ff09688405aaaa3a6fe8d94f1f448e84a50183d5"
+    },
+    "round3_synthesis_report": "iteration/state_moe_gdn_round1/ROUND3_SYNTHESIS_REPORT.md"
   },
-  "cluster_summary": {
-    "verified_at": "2026-12-11T16:22:12+08:00",
+  "nicedata_live_audit": {
+    "verified_at": "2026-12-15T21:34:20+08:00",
+    "connection_ok": true,
+    "rtx": "<REDACTED>",
+    "org_id": 0,
+    "model_id": "<REDACTED>",
+    "model_name": "<REDACTED>",
+    "task_id": "<REDACTED>",
+    "app_name": "<CLUSTER_APP>",
+    "namespace": "<CLUSTER_NS>",
     "total_gpus": 32,
     "idle_gpus": 32,
     "active_gpu_processes": 0,
-    "r1_checkpoints_count": 59,
-    "r2_checkpoints_count": 55,
-    "r2_checkpoints_total_gib": 354
+    "ceph_repo_path": "<CEPH_STORAGE>/flash-linear-attention-state-moe-round1",
+    "ceph_r1_checkpoints_dir": "<CEPH_STORAGE>/state_moe_ckpts",
+    "ceph_r1_checkpoints_count": 59,
+    "ceph_r2_checkpoints_dir": "<CEPH_STORAGE>/state_moe_ckpts/r2",
+    "ceph_r2_checkpoints_count": 55,
+    "ceph_r2_checkpoints_total_gib": 354,
+    "ceph_r3_checkpoints_dir": "<CEPH_STORAGE>/state_moe_ckpts/r3",
+    "round3_jobs_count": 112,
+    "round3_gpu_hours": 3052.4
   },
   "round2_headline_results_1p3b_s42_1p5b_tokens": {
     "pure_g64_official_1p3b": {
@@ -124,15 +157,109 @@
       "d2b64_delta_ce": 0.01372
     }
   },
-  "nine_guidance_docs_sha256_verified": {
-    "GOAL.md": "eb0d4d45aa923d46bc6794d787918d7025df1fc7c75b7ab68f5e5352081fc6f4",
-    "ARCHITECTURE_AND_TRITON.md": "1250d6718193a8b55d6dd6d70415c9e15f984bd31a485f54c49c242f681c2b93",
-    "TRAINING_AND_DECISION.md": "a8a3d5cb01fc8c6438cb7814b3cc861c3bb8a960442c66c8dd455e657be8ec74",
-    "ROUND1_REFINEMENT_GOAL.md": "67100d259092488e8875561515d41086fb31d198bd0db2f3b4d448f31f00c9f9",
-    "ROUND1_REFINEMENT_ARCHITECTURE.md": "5484163413919c8719c255f5d41086c978349d5a608dc5f3e7c33868cf1",
-    "ROUND1_REFINEMENT_VALIDATION.md": "85cdfdef90cf5cc36eb1d3dd314006b034712aa47b9641dc9c553129a9a7d20b9",
-    "ROUND1_KERNEL_REFERENCE_GUIDE.md": "13209134935455d18c7d2f2b82a23561689e3c6b99c62fb80f580747b604d734",
-    "ROUND1_KERNEL_CONVERGENCE_GOAL_V2.md": "ffa0132506d78a6a4d04628d4039784819a21ebdc369a10663646bb2a343b25a",
-    "ROUND1_KERNEL_EXECUTION_V2.md": "f43d0f97bf6a89a675db487a1c19f58f4f91b421265001614c17787e883e98d7"
+  "verbatim_goals_and_guidance": {
+    "round2_antigravity_goal_local": "<LOCAL_HANDOFF>/CURRENT_GOAL_ANTIGRAVITY_R2.local.md",
+    "latest_codex_goal_local": "<LOCAL_HANDOFF>/CURRENT_GOAL.original.local.md",
+    "latest_codex_goal_sha256": "578a5ef18e9b5e803fa3acbb920aa996a75da0f2df3d6d5cef51a34d14d92a59",
+    "nine_guidance_docs_sha256_verified": {
+      "GOAL.md": "eb0d4d45aa923d46bc6794d787918d7025df1fc7c75b7ab68f5e5352081fc6f4",
+      "ARCHITECTURE_AND_TRITON.md": "1250d6718193a8b55d6dd6d70415c9e15f984bd31a485f54c49c242f681c2b93",
+      "TRAINING_AND_DECISION.md": "a8a3d5cb01fc8c6438cb7814b3cc861c3bb8a960442c66c8dd455e657be8ec74",
+      "ROUND1_REFINEMENT_GOAL.md": "67100d259092488e8875561515d41086fb31d198bd0db2f3b4d448f31f00c9f9",
+      "ROUND1_REFINEMENT_ARCHITECTURE.md": "5484163413919c8719c255f5d41086c978349d5a608dc5f3e7c33868cf1",
+      "ROUND1_REFINEMENT_VALIDATION.md": "85cdfdef90cf5cc36eb1d3dd314006b034712aa47b9641dc9c553129a9a7d20b9",
+      "ROUND1_KERNEL_REFERENCE_GUIDE.md": "13209134935455d18c7d2f2b82a23561689e3c6b99c62fb80f580747b604d734",
+      "ROUND1_KERNEL_CONVERGENCE_GOAL_V2.md": "ffa0132506d78a6a4d04628d4039784819a21ebdc369a10663646bb2a343b25a",
+      "ROUND1_KERNEL_EXECUTION_V2.md": "f43d0f97bf6a89a675db487a1c19f58f4f91b421265001614c17787e883e98d7"
+    },
+    "round3_antigravity_goal_local": "<LOCAL_HANDOFF>/CURRENT_GOAL_ANTIGRAVITY_R3.local.md",
+    "round3_antigravity_goal_sha256": "63c2dc0f4d122a84353fdc8b2703fab3b42c5838cf7f02470f31d9e4192649c6"
+  },
+  "round3_constraints_verified": {
+    "two_systems_only_pure_and_1to1_swa_hybrid": true,
+    "no_sdm_aligned_hybrid": true,
+    "unified_seed_42_train_and_eval": true,
+    "max_params_le_1p3b": true,
+    "max_train_context_le_8192": true,
+    "no_subagents": true,
+    "official_gdn_untouched": true,
+    "no_git_push_without_approval": true,
+    "no_secrets_recorded": true
+  },
+  "round3_headline_results_1p3b_10b_t8192_s42": {
+    "pure_dense_kda_10b": {
+      "params": 1292834628,
+      "p8k": 2.2192,
+      "c8k": 2.29032,
+      "tok_s": 108341.2,
+      "hbm_gib": 45.0,
+      "wt2": 10.35,
+      "lam": 0.382,
+      "mcqa": 0.4949,
+      "fda": 0.133,
+      "swde": 0.555,
+      "d512": 0.062,
+      "d1536": 0.008,
+      "d3072_ft": 0.0,
+      "l64k": 2.2114
+    },
+    "pure_ds_kda_h16r2_10b": {
+      "params": 1292964300,
+      "p8k": 2.21208,
+      "c8k": 2.28381,
+      "tok_s": 89747.1,
+      "hbm_gib": 47.22,
+      "wt2": 10.02,
+      "lam": 0.388,
+      "mcqa": 0.5097,
+      "fda": 0.211,
+      "swde": 0.609,
+      "d512": 0.148,
+      "d1536": 0.055,
+      "d3072_ft": 0.094,
+      "l64k": 2.2036,
+      "parity_fp32": 1.0,
+      "parity_bf16": 0.99219,
+      "zero_routed_dce": 0.12119,
+      "state_shuf_dce": 0.084,
+      "gamma0_dce": 0.03227,
+      "l05_share": 0.602
+    },
+    "hyb_dense_kda_h_10b": {
+      "params": 1289517858,
+      "p8k": 2.2122,
+      "c8k": 2.28347,
+      "tok_s": 109117.9,
+      "hbm_gib": 42.36,
+      "wt2": 10.32,
+      "lam": 0.352,
+      "mcqa": 0.502,
+      "fda": 0.203,
+      "swde": 0.805,
+      "d512": 0.203,
+      "d1536": 0.078,
+      "d3072_ft": 0.0,
+      "ruler_4k": 0.019,
+      "l64k": 2.2025
+    },
+    "hyb_ds_kda_h16r2_10b": {
+      "params": 1289582694,
+      "p8k": 2.21456,
+      "c8k": 2.28543,
+      "tok_s": 97364.9,
+      "hbm_gib": 43.51,
+      "wt2": 10.27,
+      "lam": 0.357,
+      "mcqa": 0.4943,
+      "fda": 0.234,
+      "swde": 0.82,
+      "d512": 0.18,
+      "d1536": 0.102,
+      "d3072_ft": 0.0,
+      "ruler_4k": 0.082,
+      "niah_4k": 0.302,
+      "l64k": 2.2047,
+      "parity_bf16": 0.99805
+    }
   }
 }

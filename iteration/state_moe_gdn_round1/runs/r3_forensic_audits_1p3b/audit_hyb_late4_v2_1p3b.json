@@ -1,0 +1,173 @@
+{
+  "ckpt": "/mnt/cephfs/akseli/state_moe_ckpts/r2/hyb_statemoe_late4_v2_1p3b_s42_1p5b.pt",
+  "candidate": "d",
+  "eval_seed": 42,
+  "parity_bf16": {
+    "dtype_mode": "bf16",
+    "prefill_len": 256,
+    "decode_steps": 64,
+    "num_seqs": 4,
+    "top1_match_rate": 1.0,
+    "top1_hits": 256,
+    "total_steps": 256,
+    "top5_match_rate": 1.0,
+    "max_logit_diff_worst": 0.125,
+    "mean_logit_diff": 0.0059,
+    "mean_kl_div": 0.00011,
+    "first_mismatches": [],
+    "per_layer_max_out_err": {
+      "L10": 0.14453,
+      "L12": 0.32812,
+      "L14": 0.3125,
+      "L16": 0.26953
+    },
+    "per_layer_max_routed_state_err": {
+      "L10": 0.00153,
+      "L12": 0.05537,
+      "L14": 0.00314,
+      "L16": 0.08716
+    },
+    "per_layer_max_index_state_err": {
+      "L10": 0.0011,
+      "L12": 0.03793,
+      "L14": 0.00118,
+      "L16": 0.02423
+    },
+    "per_layer_max_shared_state_err": {
+      "L10": 0.00345,
+      "L12": 0.00345,
+      "L14": 0.00231,
+      "L16": 0.00415
+    }
+  },
+  "parity_fp32": {
+    "skipped": "SWA FlashAttention requires BF16/FP16"
+  },
+  "memory_4stage_attribution": {
+    "d256": {
+      "distance": 256,
+      "num_trials": 64,
+      "normal_first_tok_acc": 0.3125,
+      "normal_tf_4tok_em": 0.0469,
+      "normal_val_nll": 5.5053,
+      "oracle_read_first_tok_acc": 0.3438,
+      "oracle_read_tf_4tok_em": 0.0469,
+      "oracle_read_val_nll": 5.6209,
+      "router_hit_rate_mean": 0.8633,
+      "same_expert_writes_between_mean": 26.31,
+      "decay_survival_mean": 0.47944,
+      "per_layer_router_hit": {
+        "L10": 0.8438,
+        "L12": 0.9688,
+        "L14": 0.9844,
+        "L16": 0.6562
+      },
+      "per_layer_decay_survival": {
+        "L10": 0.59313,
+        "L12": 0.53928,
+        "L14": 0.37174,
+        "L16": 0.41361
+      }
+    },
+    "d512": {
+      "distance": 512,
+      "num_trials": 64,
+      "normal_first_tok_acc": 0.2031,
+      "normal_tf_4tok_em": 0.0469,
+      "normal_val_nll": 6.6549,
+      "oracle_read_first_tok_acc": 0.2656,
+      "oracle_read_tf_4tok_em": 0.0469,
+      "oracle_read_val_nll": 6.7013,
+      "router_hit_rate_mean": 0.8633,
+      "same_expert_writes_between_mean": 44.3,
+      "decay_survival_mean": 0.36447,
+      "per_layer_router_hit": {
+        "L10": 0.9219,
+        "L12": 0.9688,
+        "L14": 0.9531,
+        "L16": 0.6094
+      },
+      "per_layer_decay_survival": {
+        "L10": 0.48807,
+        "L12": 0.37948,
+        "L14": 0.29562,
+        "L16": 0.29473
+      }
+    },
+    "d1024": {
+      "distance": 1024,
+      "num_trials": 64,
+      "normal_first_tok_acc": 0.2344,
+      "normal_tf_4tok_em": 0.0156,
+      "normal_val_nll": 8.5316,
+      "oracle_read_first_tok_acc": 0.2812,
+      "oracle_read_tf_4tok_em": 0.0156,
+      "oracle_read_val_nll": 8.6333,
+      "router_hit_rate_mean": 0.8633,
+      "same_expert_writes_between_mean": 77.98,
+      "decay_survival_mean": 0.2482,
+      "per_layer_router_hit": {
+        "L10": 0.9375,
+        "L12": 0.9688,
+        "L14": 0.8906,
+        "L16": 0.6562
+      },
+      "per_layer_decay_survival": {
+        "L10": 0.39955,
+        "L12": 0.21722,
+        "L14": 0.20273,
+        "L16": 0.17332
+      }
+    },
+    "d2048": {
+      "distance": 2048,
+      "num_trials": 64,
+      "normal_first_tok_acc": 0.0,
+      "normal_tf_4tok_em": 0.0,
+      "normal_val_nll": 14.0756,
+      "oracle_read_first_tok_acc": 0.0,
+      "oracle_read_tf_4tok_em": 0.0,
+      "oracle_read_val_nll": 14.041,
+      "router_hit_rate_mean": 0.8086,
+      "same_expert_writes_between_mean": 128.67,
+      "decay_survival_mean": 0.15537,
+      "per_layer_router_hit": {
+        "L10": 0.7812,
+        "L12": 0.9062,
+        "L14": 0.9219,
+        "L16": 0.625
+      },
+      "per_layer_decay_survival": {
+        "L10": 0.22938,
+        "L12": 0.12036,
+        "L14": 0.12356,
+        "L16": 0.14817
+      }
+    },
+    "d3072": {
+      "distance": 3072,
+      "num_trials": 64,
+      "normal_first_tok_acc": 0.0,
+      "normal_tf_4tok_em": 0.0,
+      "normal_val_nll": 14.0893,
+      "oracle_read_first_tok_acc": 0.0,
+      "oracle_read_tf_4tok_em": 0.0,
+      "oracle_read_val_nll": 14.121,
+      "router_hit_rate_mean": 0.8555,
+      "same_expert_writes_between_mean": 179.7,
+      "decay_survival_mean": 0.09267,
+      "per_layer_router_hit": {
+        "L10": 0.8594,
+        "L12": 0.9062,
+        "L14": 0.9531,
+        "L16": 0.7031
+      },
+      "per_layer_decay_survival": {
+        "L10": 0.1809,
+        "L12": 0.05818,
+        "L14": 0.06543,
+        "L16": 0.06616
+      }
+    }
+  }
+}

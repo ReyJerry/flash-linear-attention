@@ -1,0 +1,75 @@
+{
+  "ckpt": "/mnt/cephfs/akseli/state_moe_ckpts/r3/wave23_1p3b_10b_t8192/r3_h1p3b_ds_kda_h16r2_t8192_10b_s42.pt",
+  "candidate": "ds_kda",
+  "eval_seed": 42,
+  "parity_bf16": {
+    "dtype_mode": "bf16",
+    "prefill_len": 512,
+    "decode_steps": 64,
+    "num_seqs": 8,
+    "top1_match_rate": 0.99805,
+    "top1_hits": 511,
+    "total_steps": 512,
+    "top5_match_rate": 1.0,
+    "max_logit_diff_worst": 0.14062,
+    "mean_logit_diff": 0.00877,
+    "mean_kl_div": 0.000122,
+    "first_mismatches": [
+      {
+        "seq": 1,
+        "decode_step": 44,
+        "full_tok": 2913,
+        "dec_tok": 278,
+        "full_top1_top2_margin": 0.0625,
+        "step_max_logit_diff": 0.0625
+      }
+    ],
+    "per_layer_max_out_err": {
+      "L0": 0.01562,
+      "L2": 0.3125,
+      "L4": 0.125,
+      "L6": 0.125,
+      "L8": 0.375,
+      "L10": 0.375,
+      "L12": 0.5,
+      "L14": 0.25,
+      "L16": 0.5625
+    },
+    "per_layer_max_routed_state_err": {
+      "L0": 0.06827,
+      "L2": 0.12029,
+      "L4": 0.09754,
+      "L6": 0.10055,
+      "L8": 0.17379,
+      "L10": 0.21581,
+      "L12": 0.2898,
+      "L14": 0.20049,
+      "L16": 0.18884
+    },
+    "per_layer_max_index_state_err": {
+      "L0": 0.06827,
+      "L2": 0.05127,
+      "L4": 0.05571,
+      "L6": 0.09597,
+      "L8": 0.0695,
+      "L10": 0.14327,
+      "L12": 0.08,
+      "L14": 0.1004,
+      "L16": 0.0853
+    },
+    "per_layer_max_shared_state_err": {
+      "L0": 0.00093,
+      "L2": 0.0115,
+      "L4": 0.01392,
+      "L6": 0.01869,
+      "L8": 0.01655,
+      "L10": 0.0065,
+      "L12": 0.00594,
+      "L14": 0.01193,
+      "L16": 0.02171
+    }
+  },
+  "parity_fp32": {
+    "skipped": "SWA FlashAttention requires BF16/FP16"
+  }
+}

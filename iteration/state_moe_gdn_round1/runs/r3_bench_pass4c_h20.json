@@ -1,0 +1,34 @@
+{
+  "374M_K64_V128": {
+    "DS-KDA": {
+      "wall_ms": 20.368,
+      "cuda_ms": 4.508,
+      "dyn_bwd_ms": 0.36,
+      "dqdk_ms": 0.53,
+      "dhdu_ms": 0.393
+    },
+    "DS-GDN2": {
+      "wall_ms": 15.717,
+      "cuda_ms": 5.171,
+      "dyn_bwd_ms": 0.358,
+      "dqdk_ms": 0.525,
+      "dhdu_ms": 0.39
+    }
+  },
+  "1p3B_K128_V128": {
+    "DS-KDA": {
+      "wall_ms": 20.3,
+      "cuda_ms": 14.835,
+      "dyn_bwd_ms": 1.343,
+      "dqdk_ms": 2.127,
+      "dhdu_ms": 1.12
+    },
+    "DS-GDN2": {
+      "wall_ms": 23.707,
+      "cuda_ms": 18.124,
+      "dyn_bwd_ms": 1.348,
+      "dqdk_ms": 2.097,
+      "dhdu_ms": 1.1
+    }
+  }
+}

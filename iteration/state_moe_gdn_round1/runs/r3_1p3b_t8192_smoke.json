@@ -1,0 +1,50 @@
+{
+  "Pure Dense KDA": {
+    "params_M": 1292.83,
+    "micro_T8192_ms": 581.3,
+    "peak_gib": 25.23,
+    "est_8h20_tok_s": 103715.0
+  },
+  "Pure Dense GDN2": {
+    "params_M": 1296.07,
+    "micro_T8192_ms": 634.9,
+    "peak_gib": 41.08,
+    "est_8h20_tok_s": 94970.0
+  },
+  "Pure DS-GDN2 16S+2R": {
+    "params_M": 1296.12,
+    "micro_T8192_ms": 738.3,
+    "peak_gib": 38.96,
+    "est_8h20_tok_s": 81663.0
+  },
+  "Pure DS-KDA  16S+2R": {
+    "params_M": 1292.96,
+    "micro_T8192_ms": 701.9,
+    "peak_gib": 37.26,
+    "est_8h20_tok_s": 85906.0
+  },
+  "Pure DS-GDN  10S+8R": {
+    "params_M": 1296.53,
+    "micro_T8192_ms": 651.1,
+    "peak_gib": 36.82,
+    "est_8h20_tok_s": 92598.0
+  },
+  "Hyb  Dense KDA-H": {
+    "params_M": 1289.52,
+    "micro_T8192_ms": 587.7,
+    "peak_gib": 32.3,
+    "est_8h20_tok_s": 102590.0
+  },
+  "Hyb  DS-KDA-H 16S+2R": {
+    "params_M": 1289.58,
+    "micro_T8192_ms": 651.4,
+    "peak_gib": 33.3,
+    "est_8h20_tok_s": 92558.0
+  },
+  "Hyb  DS-GDN2-H 16S+2R": {
+    "params_M": 1289.17,
+    "micro_T8192_ms": 666.5,
+    "peak_gib": 34.16,
+    "est_8h20_tok_s": 90466.0
+  }
+}

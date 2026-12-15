@@ -1,0 +1,260 @@
+{
+  "ckpt": "/mnt/cephfs/akseli/state_moe_ckpts/r2/hyb_statemoe_all9_h14_v2_1p3b_s42_1p5b.pt",
+  "candidate": "d",
+  "eval_seed": 42,
+  "parity_bf16": {
+    "dtype_mode": "bf16",
+    "prefill_len": 256,
+    "decode_steps": 64,
+    "num_seqs": 4,
+    "top1_match_rate": 0.98828,
+    "top1_hits": 253,
+    "total_steps": 256,
+    "top5_match_rate": 1.0,
+    "max_logit_diff_worst": 0.125,
+    "mean_logit_diff": 0.00571,
+    "mean_kl_div": 0.000101,
+    "first_mismatches": [
+      {
+        "seq": 0,
+        "decode_step": 57,
+        "full_tok": 937,
+        "dec_tok": 4783,
+        "full_top1_top2_margin": 0.0,
+        "step_max_logit_diff": 0.0625
+      },
+      {
+        "seq": 2,
+        "decode_step": 37,
+        "full_tok": 4056,
+        "dec_tok": 1050,
+        "full_top1_top2_margin": 0.125,
+        "step_max_logit_diff": 0.125
+      }
+    ],
+    "per_layer_max_out_err": {
+      "L0": 0.07764,
+      "L2": 0.08203,
+      "L4": 0.13672,
+      "L6": 0.16797,
+      "L8": 0.125,
+      "L10": 0.17188,
+      "L12": 0.375,
+      "L14": 0.14844,
+      "L16": 0.10156
+    },
+    "per_layer_max_routed_state_err": {
+      "L0": 0.00251,
+      "L2": 0.02873,
+      "L4": 0.03125,
+      "L6": 0.07425,
+      "L8": 0.08354,
+      "L10": 0.26376,
+      "L12": 0.00187,
+      "L14": 0.06711,
+      "L16": 0.08363
+    },
+    "per_layer_max_index_state_err": {
+      "L0": 0.00235,
+      "L2": 0.02573,
+      "L4": 0.01264,
+      "L6": 0.03644,
+      "L8": 0.03155,
+      "L10": 0.05741,
+      "L12": 0.00114,
+      "L14": 0.04585,
+      "L16": 0.05076
+    },
+    "per_layer_max_shared_state_err": {
+      "L0": 0.00103,
+      "L2": 0.00141,
+      "L4": 0.00193,
+      "L6": 0.0017,
+      "L8": 0.00312,
+      "L10": 0.00232,
+      "L12": 0.00213,
+      "L14": 0.00213,
+      "L16": 0.00287
+    }
+  },
+  "parity_fp32": {
+    "skipped": "SWA FlashAttention requires BF16/FP16"
+  },
+  "memory_4stage_attribution": {
+    "d256": {
+      "distance": 256,
+      "num_trials": 64,
+      "normal_first_tok_acc": 0.4062,
+      "normal_tf_4tok_em": 0.0625,
+      "normal_val_nll": 5.6208,
+      "oracle_read_first_tok_acc": 0.1406,
+      "oracle_read_tf_4tok_em": 0.0,
+      "oracle_read_val_nll": 9.3787,
+      "router_hit_rate_mean": 0.691,
+      "same_expert_writes_between_mean": 26.46,
+      "decay_survival_mean": 0.51693,
+      "per_layer_router_hit": {
+        "L0": 0.4688,
+        "L2": 0.5,
+        "L4": 0.6094,
+        "L6": 0.5938,
+        "L8": 0.7969,
+        "L10": 0.7656,
+        "L12": 0.8594,
+        "L14": 0.6719,
+        "L16": 0.9531
+      },
+      "per_layer_decay_survival": {
+        "L0": 0.5581,
+        "L2": 0.4761,
+        "L4": 0.49914,
+        "L6": 0.75307,
+        "L8": 0.812,
+        "L10": 0.52102,
+        "L12": 0.5041,
+        "L14": 0.15334,
+        "L16": 0.37553
+      }
+    },
+    "d512": {
+      "distance": 512,
+      "num_trials": 64,
+      "normal_first_tok_acc": 0.2031,
+      "normal_tf_4tok_em": 0.0312,
+      "normal_val_nll": 6.9653,
+      "oracle_read_first_tok_acc": 0.0469,
+      "oracle_read_tf_4tok_em": 0.0,
+      "oracle_read_val_nll": 10.3901,
+      "router_hit_rate_mean": 0.6892,
+      "same_expert_writes_between_mean": 48.86,
+      "decay_survival_mean": 0.37635,
+      "per_layer_router_hit": {
+        "L0": 0.4531,
+        "L2": 0.6719,
+        "L4": 0.5625,
+        "L6": 0.6094,
+        "L8": 0.7812,
+        "L10": 0.6406,
+        "L12": 0.8438,
+        "L14": 0.7188,
+        "L16": 0.9219
+      },
+      "per_layer_decay_survival": {
+        "L0": 0.43675,
+        "L2": 0.27642,
+        "L4": 0.37679,
+        "L6": 0.59346,
+        "L8": 0.69656,
+        "L10": 0.31917,
+        "L12": 0.34936,
+        "L14": 0.08673,
+        "L16": 0.25192
+      }
+    },
+    "d1024": {
+      "distance": 1024,
+      "num_trials": 64,
+      "normal_first_tok_acc": 0.1562,
+      "normal_tf_4tok_em": 0.0312,
+      "normal_val_nll": 9.189,
+      "oracle_read_first_tok_acc": 0.0312,
+      "oracle_read_tf_4tok_em": 0.0,
+      "oracle_read_val_nll": 11.745,
+      "router_hit_rate_mean": 0.7031,
+      "same_expert_writes_between_mean": 86.49,
+      "decay_survival_mean": 0.25351,
+      "per_layer_router_hit": {
+        "L0": 0.4531,
+        "L2": 0.625,
+        "L4": 0.6094,
+        "L6": 0.3906,
+        "L8": 0.875,
+        "L10": 0.7969,
+        "L12": 0.9219,
+        "L14": 0.6875,
+        "L16": 0.9688
+      },
+      "per_layer_decay_survival": {
+        "L0": 0.2768,
+        "L2": 0.13582,
+        "L4": 0.21056,
+        "L6": 0.44134,
+        "L8": 0.57378,
+        "L10": 0.17067,
+        "L12": 0.19475,
+        "L14": 0.06306,
+        "L16": 0.2148
+      }
+    },
+    "d2048": {
+      "distance": 2048,
+      "num_trials": 64,
+      "normal_first_tok_acc": 0.0,
+      "normal_tf_4tok_em": 0.0,
+      "normal_val_nll": 14.0852,
+      "oracle_read_first_tok_acc": 0.0,
+      "oracle_read_tf_4tok_em": 0.0,
+      "oracle_read_val_nll": 14.0293,
+      "router_hit_rate_mean": 0.6962,
+      "same_expert_writes_between_mean": 171.46,
+      "decay_survival_mean": 0.13842,
+      "per_layer_router_hit": {
+        "L0": 0.5469,
+        "L2": 0.625,
+        "L4": 0.5,
+        "L6": 0.4219,
+        "L8": 0.7656,
+        "L10": 0.8594,
+        "L12": 0.9062,
+        "L14": 0.7031,
+        "L16": 0.9375
+      },
+      "per_layer_decay_survival": {
+        "L0": 0.15369,
+        "L2": 0.04874,
+        "L4": 0.09633,
+        "L6": 0.23713,
+        "L8": 0.36856,
+        "L10": 0.0998,
+        "L12": 0.09142,
+        "L14": 0.01725,
+        "L16": 0.13282
+      }
+    },
+    "d3072": {
+      "distance": 3072,
+      "num_trials": 64,
+      "normal_first_tok_acc": 0.0,
+      "normal_tf_4tok_em": 0.0,
+      "normal_val_nll": 14.0367,
+      "oracle_read_first_tok_acc": 0.0,
+      "oracle_read_tf_4tok_em": 0.0,
+      "oracle_read_val_nll": 14.0325,
+      "router_hit_rate_mean": 0.684,
+      "same_expert_writes_between_mean": 241.13,
+      "decay_survival_mean": 0.08312,
+      "per_layer_router_hit": {
+        "L0": 0.4062,
+        "L2": 0.6719,
+        "L4": 0.5156,
+        "L6": 0.5781,
+        "L8": 0.7344,
+        "L10": 0.8438,
+        "L12": 0.875,
+        "L14": 0.6562,
+        "L16": 0.875
+      },
+      "per_layer_decay_survival": {
+        "L0": 0.07802,
+        "L2": 0.01812,
+        "L4": 0.06173,
+        "L6": 0.15667,
+        "L8": 0.26212,
+        "L10": 0.06173,
+        "L12": 0.03847,
+        "L14": 0.01151,
+        "L16": 0.05969
+      }
+    }
+  }
+}

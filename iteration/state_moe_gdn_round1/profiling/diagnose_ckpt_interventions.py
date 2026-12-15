@@ -222,7 +222,7 @@ def build_model_from_ckpt(
     cand = candidate_override or ckpt.get("candidate") or cfg.get("candidate")
     if cand is None and ckpt_path is not None:
         stem = ckpt_path.stem.lower()
-        for prefix, name in (("g64_opt", "g64_opt"), ("gdn2", "gdn2"), ("kda", "kda"), ("mom", "mom"), ("g64", "g64"), ("g128", "g128"), ("m1", "m1"), ("m2", "m2"), ("d_", "d"), ("b_", "b"), ("s_", "s")):
+        for prefix, name in (("ds_state_moe", "ds_state_moe"), ("ds_gdn2", "ds_gdn2"), ("ds_kda", "ds_kda"), ("ds_gdn", "ds_gdn"), ("g64_opt", "g64_opt"), ("gdn2", "gdn2"), ("kda", "kda"), ("mom", "mom"), ("g64", "g64"), ("g128", "g128"), ("m1", "m1"), ("m2", "m2"), ("d_", "d"), ("b_", "b"), ("s_", "s")):
             if stem.startswith(prefix):
                 cand = name
                 break
@@ -258,6 +258,8 @@ def build_model_from_ckpt(
         fuse_abg_proj=bool(cfg.get("fuse_abg_proj", False)),
         opt_gdn_layers=bool(cfg.get("opt_gdn_layers", False)),
         mask_unwritten_reads=bool(cfg.get("mask_unwritten_reads", False)),
+        routed_dt_scale=float(cfg.get("routed_dt_scale", 1.0)),
+        shared_dt_scale=float(cfg.get("shared_dt_scale", 1.0)),
         route_keys_init=str(cfg.get("route_keys_init", "normal")),
         parallel_gdn_stream=bool(cfg.get("parallel_gdn_stream", False)),
         episodic_dt_scale=float(cfg.get("episodic_dt_scale", 1.0)),
@@ -273,6 +275,13 @@ def build_model_from_ckpt(
         adaptive_k_tau_step=float(cfg.get("adaptive_k_tau_step", 0.01)),
         expert_dt_bias_mode=str(cfg.get("expert_dt_bias_mode", "none")),
         allow_neg_eigval=bool(cfg.get("allow_neg_eigval", False)),
+        shared_allow_neg_eigval=cfg.get("shared_allow_neg_eigval", None),
+        routed_allow_neg_eigval=cfg.get("routed_allow_neg_eigval", None),
+        gdn_layer_allow_neg_eigval=cfg.get("gdn_layer_allow_neg_eigval", None),
+        shared_backend=str(cfg.get("shared_backend", "gdn")),
+        routed_backend=str(cfg.get("routed_backend", "gdn_ew")),
+        out_gate_mode=str(cfg.get("out_gate_mode", "gdn")),
+        shared_heads_map=cfg.get("shared_heads_map", None),
         decoupled_write_gate=bool(cfg.get("decoupled_write_gate", False)),
         ew_gate_granularity=str(cfg.get("ew_gate_granularity", "channel")),
         hybrid_swa=bool(cfg.get("hybrid_swa", False)),

@@ -39,7 +39,7 @@
 - **Round 2 Upgrade Path** (respecting max `1.3B`, max `T_train=8192`, `seed=42`):
   1. Screen architectural innovations at `374M` (`T=4096`, `seed=42`) across Pure Linear and 1:1 SWA Hybrid against Official `GDN`, `G64_opt`, `GDN2`, `KDA`, and `MoM`.
   2. Scale verified winners to **`1.3B`** and **`T_train=8192`** (leveraging 32×H20 and `fineweb-edu` 268G).
-  3. Evaluate with statistical rigor on **pre-staged Ceph `/mnt/cephfs/akseli/eval/{ruler,longbench,datasets}`** (NIAH, Multi-Query AR / RULER `4K→32K`, Key Overwrite `n>=128`, LongBench, and standard zero-shot LM benchmarks) PLUS causal `gamma=0`/`content_shuffle`/`D→B` mechanism verification!
+  3. Evaluate with statistical rigor on **pre-staged Ceph `<CEPH_STORAGE>/eval/{ruler,longbench,datasets}`** (NIAH, Multi-Query AR / RULER `4K→32K`, Key Overwrite `n>=128`, LongBench, and standard zero-shot LM benchmarks) PLUS causal `gamma=0`/`content_shuffle`/`D→B` mechanism verification!
 
 
 ---
@@ -54,6 +54,12 @@
 
 ### High-Value Open Questions for Round 3 / Camera-Ready
 1. **Dual-System `v2.1` (Upgrading `H_shared` with `head-EW + NegEig`)**: Can upgrading the `H_shared` dense working-memory heads inside `DS-All9-H-v2` / `DS-Late4-H-v2` close the remaining `-0.00886 CE` Hybrid short-range gap vs `GDN2-H-1.3B` while preserving `2×–2.5×` Beyond-SWA RULER and `-5 GiB` HBM savings?
-2. **Long-Horizon `1.3B` Continuation (`1.5B → 5B–15B` tokens)**: Resuming from `/mnt/cephfs/akseli/state_moe_ckpts/r2/` to test whether Hybrid in-window + beyond-SWA RULER both emerge together at `5B+` tokens (as seen at 374M `500M → 2.0B`) and whether Pure Linear `DS-All18-v2` widens its lead over `GDN2-1.3B`.
+2. **Long-Horizon `1.3B` Continuation (`1.5B → 5B–15B` tokens)**: Resuming from `<CEPH_STORAGE>/state_moe_ckpts/r2/` to test whether Hybrid in-window + beyond-SWA RULER both emerge together at `5B+` tokens (as seen at 374M `500M → 2.0B`) and whether Pure Linear `DS-All18-v2` widens its lead over `GDN2-1.3B`.
 3. **BF16-Matched Decode Score Rounding**: Guaranteeing `1.00` prefill-decode parity on `DS-Every2-v2` (currently `0.88`, while `DS-All18-v2`, `DS-Late4-H-v2`, `DS-All9-H-v2` are already `1.00`) by rounding FP32 decode routing scores to BF16 before top-6 `1.5-Entmax`.
 4. **Native `T=8192` Scaling of `DS-StateMoE-v2` at `1.3B`** and **Multi-Seed Confirmation** on the top two flagship architectures (`DS-Every2-v2` / `DS-All18-v2` and `DS-All9-H-v2`).
+
+---
+
+## Round 3 Resolution & Remaining Frontier (2026-12-15)
+- **Resolved in Round 3**: (1) Single-variable `Entmax15` attribution (`-0.01618` vs matched Softmax K6); (2) Strict single-mechanism causal isolation; (3) 4-way NegEig scope; (4) `10.0B` deep FP32 (`100%`) & BF16 (`99.2–99.8%`) parity; (5) Complete 3-family (GDN/KDA/GDN2) & 6-point Head-Ratio curves; (6) Why Pure vs Hybrid differ mechanistically (`L05` `60.2%` induction hub vs SWA preemption); (7) 4-stage memory bottleneck attribution (Stage 2+4 write interference, NOT Stage 3 routing failure); (8) Pass #5B real-training fast-decay kernel fix + CUDA-Graph decode.
+- **Remaining Open Frontier (Round 4)**: (1) Closing remaining `1.20×` Equal-Wall-Time throughput gap on `Pure DS-KDA 16S+2R` (`82.8%` of Dense KDA); (2) Gentle late-training `router_bias_max` ramp (`2.0 -> 3.0`) to eliminate 1-layer concentration (`pmax=0.948`) and preserve synthetic RULER NIAH over `>10B` tokens; (3) Surprise-gated / selective write filtering to break Stage 2+4 intra-expert write interference (`154+` writes at `d=1024`) for high 4-token AR exact match beyond `d=2048`.

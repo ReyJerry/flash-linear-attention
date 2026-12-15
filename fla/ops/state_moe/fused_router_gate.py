@@ -897,6 +897,14 @@ def _fused_dyn_score_top2_fwd_kernel(
                         rk_out = tl.where(act_k, rk_vec, -1)
                         tl.store(out_read_idx_ptr + pid * KR + k_off, rk_out, mask=valid_k)
                         tl.store(out_read_weight_ptr + pid * KR + k_off, w_vec, mask=valid_k)
+                    elif ADAPTIVE_K_MODE == 4:
+                        # Temperature / score-scale-matched Softmax on Top-KR logits
+                        vmax = tl.max(tl.where(valid_k, vk_vec, -1e30), axis=0)
+                        ex = tl.where(valid_k, tl.exp((vk_vec - vmax) * adaptive_tau), 0.0)
+                        inv_s = 1.0 / tl.sum(ex, axis=0)
+                        w_vec = ex * inv_s
+                        tl.store(out_read_idx_ptr + pid * KR + k_off, rk_vec, mask=valid_k)
+                        tl.store(out_read_weight_ptr + pid * KR + k_off, w_vec, mask=valid_k)
                     else:
                         vmax = tl.max(tl.where(valid_k, vk_vec, -1e30), axis=0)
                         ex = tl.where(valid_k, tl.exp(vk_vec - vmax), 0.0)
@@ -993,6 +1001,9 @@ def _fused_dyn_score_top2_bwd_kernel(
                         sum_sq = tl.maximum(tl.sum(sq_w, axis=0), 1e-12)
                         mean_dw = tl.sum(sq_w * dw_vec, axis=0) / sum_sq
                         dl_vec = tl.where(act_k, adaptive_tau * sq_w * (dw_vec - mean_dw), 0.0)
+                    elif ADAPTIVE_K_MODE == 4:
+                        dot = tl.sum(tl.where(valid_k, w_vec * dw_vec, 0.0), axis=0)
+                        dl_vec = tl.where(valid_k, adaptive_tau * w_vec * (dw_vec - dot), 0.0)
                     else:
                         dot = tl.sum(tl.where(valid_k, w_vec * dw_vec, 0.0), axis=0)
                         dl_vec = tl.where(valid_k, w_vec * (dw_vec - dot), 0.0)
@@ -1919,6 +1930,8 @@ def fused_dyn_score_top2_fwd(
         ak_mode_id = 2
     elif adaptive_k_mode == "entmax15":
         ak_mode_id = 3
+    elif adaptive_k_mode == "softmax_scaled":
+        ak_mode_id = 4
     else:
         raise ValueError(f"Unsupported adaptive_k_mode: {adaptive_k_mode}")
     _fused_dyn_score_top2_fwd_kernel[(triton.cdiv(total, block_t),)](
@@ -1995,6 +2008,8 @@ def fused_dyn_score_top2_bwd(
         ak_mode_id = 2
     elif adaptive_k_mode == "entmax15":
         ak_mode_id = 3
+    elif adaptive_k_mode == "softmax_scaled":
+        ak_mode_id = 4
     else:
         raise ValueError(f"Unsupported adaptive_k_mode: {adaptive_k_mode}")
     _fused_dyn_score_top2_bwd_kernel[(triton.cdiv(total, block_t),)](

@@ -633,6 +633,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
         initial_state: torch.Tensor | None,
         write_idx: torch.Tensor,
         forced_read_idx: torch.Tensor | None,
+        forced_read_weight: torch.Tensor | None,
         read_topk: int,
         routing_chunk_size: int,
         write_chunk_size: int,
@@ -655,6 +656,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
         adaptive_k_tau: float = 0.75,
         pending_active_edges: torch.Tensor | None = None,
         v_pregated: bool = False,
+        boundary_only_index: bool = False,
     ):
         batch, length, heads, key_dim = q.shape
         value_dim = v.shape[-1]
@@ -667,7 +669,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             raise ValueError(f"Unsupported dyn_norm_mode: {eff_dyn_mode}")
         if rerank_mode not in ("mask", "cand_sparse", "exact_margin_prune"):
             raise ValueError(f"Unsupported rerank_mode: {rerank_mode}")
-        if adaptive_k_mode not in ("none", "nucleus", "sparsemax", "entmax15"):
+        if adaptive_k_mode not in ("none", "nucleus", "sparsemax", "entmax15", "softmax_scaled"):
             raise ValueError(f"Unsupported adaptive_k_mode: {adaptive_k_mode}")
         use_adaptive_k = (adaptive_k_mode != "none") and (forced_read_idx is None) and (read_topk > 1)
 
@@ -832,7 +834,18 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             and q.is_cuda
             and triton is not None
         )
-        if use_cand_sparse:
+        if boundary_only_index:
+            # Strict single-mechanism Exact-to-Boundary intervention: freeze index refresh to
+            # tile boundaries while keeping write-only EW, NegEig, Decay, RMS, and Entmax15 intact.
+            g_orig = torch.empty(0, device=q.device, dtype=torch.float32)
+            cand_valid_i8 = torch.empty(0, device=q.device, dtype=torch.int8)
+            g_tile = torch.zeros((batch, length, heads, num_experts), device=q.device, dtype=torch.float32)
+            dyn_all = window_proj_dyn_fwd(q, m_io, boundary_z, routing_chunk_size).float()
+            if use_rerank:
+                dynamic_raw = dyn_all.gather(-1, cand_idx.long().unsqueeze(2).expand(batch, length, heads, score_e)).contiguous()
+            else:
+                dynamic_raw = dyn_all.contiguous()
+        elif use_cand_sparse:
             g_orig = g.float().contiguous()
             g_tile = torch.empty((batch, length, heads, score_e), device=q.device, dtype=torch.float32)
             has_valid_mask = cand_valid is not None
@@ -914,6 +927,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             and triton is not None
             and 2 <= read_topk <= 8
             and forced_read_idx is None
+            and forced_read_weight is None
             and eff_dyn_mode in ("none", "rms")
             and cand_valid is None
             and (
@@ -967,7 +981,9 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             else:
                 rel_read_idx = forced_read_idx.to(device=q.device, dtype=torch.int32).contiguous()
             sel_vals = shared_in.gather(-1, rel_read_idx.long().clamp_min(0))
-            if use_adaptive_k:
+            if forced_read_weight is not None:
+                read_weight = forced_read_weight.to(device=q.device, dtype=torch.float32).contiguous()
+            elif use_adaptive_k:
                 if adaptive_k_mode == "sparsemax":
                     z = sel_vals * float(adaptive_k_tau)
                     csum = torch.cumsum(z, dim=-1)
@@ -997,6 +1013,8 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
                     act_mask = k_pos < k_star
                     read_weight = torch.where(act_mask, (u - theta).clamp_min(0.0).square(), torch.zeros_like(u))
                     rel_read_idx = torch.where(act_mask, rel_read_idx, torch.full_like(rel_read_idx, -1))
+                elif adaptive_k_mode == "softmax_scaled":
+                    read_weight = torch.softmax(sel_vals * float(adaptive_k_tau), dim=-1)
                 else:
                     p_top = torch.softmax(sel_vals, dim=-1)
                     cum_before = torch.cumsum(p_top, dim=-1) - p_top
@@ -1147,6 +1165,7 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
         ctx.adaptive_k_mode = str(adaptive_k_mode) if use_adaptive_k else "none"
         ctx.adaptive_k_tau = float(adaptive_k_tau)
         ctx.v_pregated = bool(v_pregated)
+        ctx.boundary_only_index = bool(boundary_only_index)
         ctx.mark_non_differentiable(read_idx)
         return output, final_state, read_idx, read_weight, shared_scores, static_mean, dyn_mean
 
@@ -1296,6 +1315,9 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
                 sum_sq = sq_w.sum(dim=-1, keepdim=True).clamp_min(1e-12)
                 mean_dw = (sq_w * d_rw_total).sum(dim=-1, keepdim=True) / sum_sq
                 d_sel = torch.where(act_m, float(ctx.adaptive_k_tau) * sq_w * (d_rw_total - mean_dw), torch.zeros_like(d_rw_total))
+            elif ctx.adaptive_k_mode == "softmax_scaled":
+                dot_rw = (read_weight * d_rw_total).sum(dim=-1, keepdim=True)
+                d_sel = float(ctx.adaptive_k_tau) * read_weight * (d_rw_total - dot_rw)
             else:
                 dot_rw = (read_weight * d_rw_total).sum(dim=-1, keepdim=True)
                 d_sel = read_weight * (d_rw_total - dot_rw)
@@ -1367,14 +1389,30 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
 
         # 3. Dual-Chunk analytic Triton VJP
         num_tiles = ceil(length / routing_chunk_size)
-        d_q_dyn = torch.empty((batch, length, heads, key_dim), device=q.device, dtype=torch.float32)
-        d_k_local = torch.empty((batch, length, heads, key_dim), device=q.device, dtype=torch.float32)
-        d_m_io = torch.empty((batch, length, heads, index_dim), device=q.device, dtype=q.dtype)
-        d_ur_local = torch.empty((batch, length, heads, index_dim), device=q.device, dtype=torch.float32)
-        d_g_local = torch.empty((batch, length, heads), device=q.device, dtype=torch.float32)
-
         bk = max(16, triton.next_power_of_2(key_dim))
-        if ctx.use_cand_sparse:
+        if ctx.boundary_only_index:
+            if use_rerank:
+                d_dyn_full = torch.zeros((batch, length, heads, num_experts), device=q.device, dtype=torch.float32)
+                d_dyn_full.scatter_add_(
+                    -1,
+                    cand_idx.long().unsqueeze(2).expand(batch, length, heads, ctx.rerank_topk),
+                    d_dyn.float(),
+                )
+            else:
+                d_dyn_full = d_dyn.float()
+            d_q_dyn, d_m_f32, d_boundary_z = window_proj_dyn_bwd(
+                d_dyn_full, q, m_io, boundary_z, routing_chunk_size
+            )
+            d_m_io = d_m_f32.to(q.dtype)
+            d_k_local = torch.zeros((batch, length, heads, key_dim), device=q.device, dtype=torch.float32)
+            d_ur_local = torch.zeros((batch, length, heads, index_dim), device=q.device, dtype=torch.float32)
+            d_g_local = torch.zeros((batch, length, heads), device=q.device, dtype=torch.float32)
+        elif ctx.use_cand_sparse:
+            d_q_dyn = torch.empty((batch, length, heads, key_dim), device=q.device, dtype=torch.float32)
+            d_k_local = torch.empty((batch, length, heads, key_dim), device=q.device, dtype=torch.float32)
+            d_m_io = torch.empty((batch, length, heads, index_dim), device=q.device, dtype=q.dtype)
+            d_ur_local = torch.empty((batch, length, heads, index_dim), device=q.device, dtype=torch.float32)
+            d_g_local = torch.empty((batch, length, heads), device=q.device, dtype=torch.float32)
             d_boundary_z = torch.zeros(
                 (batch, num_tiles, heads, key_dim, num_experts, index_dim),
                 device=q.device,
@@ -1413,6 +1451,11 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
                 num_warps=4,
             )
         else:
+            d_q_dyn = torch.empty((batch, length, heads, key_dim), device=q.device, dtype=torch.float32)
+            d_k_local = torch.empty((batch, length, heads, key_dim), device=q.device, dtype=torch.float32)
+            d_m_io = torch.empty((batch, length, heads, index_dim), device=q.device, dtype=q.dtype)
+            d_ur_local = torch.empty((batch, length, heads, index_dim), device=q.device, dtype=torch.float32)
+            d_g_local = torch.empty((batch, length, heads), device=q.device, dtype=torch.float32)
             d_boundary_z = torch.empty(
                 (batch, num_tiles, heads, key_dim, num_experts, index_dim),
                 device=q.device,
@@ -1590,6 +1633,8 @@ class _FastExactProjectedRoutingFn(torch.autograd.Function):
             None,
             None,
             None,
+            None,
+            None,
         )
 
 
@@ -1618,6 +1663,7 @@ def fast_exact_projected_state_routing(
     write_idx: torch.Tensor | None = None,
     write_gate: torch.Tensor | None = None,
     forced_read_idx: torch.Tensor | None = None,
+    forced_read_weight: torch.Tensor | None = None,
     deterministic_tape: bool = False,
     rms_norm_dynamic: bool = False,
     beta_is_effective: bool = False,
@@ -1635,6 +1681,7 @@ def fast_exact_projected_state_routing(
     adaptive_k_tau: float = 0.75,
     pending_active_edges: torch.Tensor | None = None,
     v_pregated: bool = False,
+    boundary_only_index: bool = False,
 ):
     """Dual-Chunk BF16 Tensor Core Exact Projected State Routing (D)."""
     if index_dim is None:
@@ -1683,6 +1730,7 @@ def fast_exact_projected_state_routing(
             initial_state,
             write_idx_i32,
             forced_read_idx,
+            forced_read_weight,
             int(read_topk),
             int(routing_chunk_size),
             int(write_chunk_size),
@@ -1705,6 +1753,7 @@ def fast_exact_projected_state_routing(
             float(adaptive_k_tau),
             pending_active_edges,
             bool(v_pregated),
+            bool(boundary_only_index),
         )
     )
     if not return_metadata:

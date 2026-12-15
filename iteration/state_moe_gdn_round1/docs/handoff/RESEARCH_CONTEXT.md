@@ -1,6 +1,6 @@
 # State MoE — Scientific Context, Mathematical Formulations & Mechanism Understanding
 
-> Independently reconstructed and cross-verified from `<LOCAL_DOCS>/State-MoE开题报告.pdf`, the 9 original guidance docs, `<LOCAL_DOCS>/Moe State.md`, `<LOCAL_DOCS>/45447_PHBA_Prefix_State_Hybrid.pdf`, `fla/layers/state_moe_unified.py`, `fla/ops/state_moe/*.py`, and raw Wave 1–9E experimental JSONs.
+> Independently reconstructed and cross-verified from `/Users/lrj/Downloads/State-MoE开题报告.pdf`, the 9 original guidance docs, `/Users/lrj/Downloads/Moe State.md`, `/Users/lrj/Downloads/45447_PHBA_Prefix_State_Hybrid.pdf`, `fla/layers/state_moe_unified.py`, `fla/ops/state_moe/*.py`, and raw Wave 1–9E experimental JSONs.
 
 ---
 
@@ -115,3 +115,8 @@ Round 2 resolved the core Round 1 bottleneck (why uniform all-layer State MoE pr
    - Pure Linear `1.3B`: `DS-Every2-v2` (`2.67782 CE`, equal-wall-time #1, `5.9×`/`9.3×` RULER) Pareto-dominates BOTH Official `GDN` (`2.69362`) AND NVlabs `GDN2` (`2.68048`, `-11.04 GiB` HBM, `+4.8%` faster); 100% Uniform `DS-All18-v2` (`2.67974 CE`) takes #1 WT2 (`18.41`), #1 RULER (`6.99%` = `6.9×`/`10.9×`), #1 MQAR/`d512`/Overwrite, and suffers `+0.05287 CE` / `-100%` memory collapse under `--d-to-b 64`.
    - Standard 1:1 SWA Hybrid `1.3B` (`W=2048`): 100% Uniform `DS-All9-H-v2` (`2.63856 CE`, `-0.00509` vs `GDN-H`, #1 WT2 `17.10`, #1 MCQA `45.40%`, `1.95×` Beyond-SWA RULER, `+0.01372 CE` `--d-to-b 64`) and `DS-Late4-H-v2` (`2.64046 CE`, **`8.16%` Beyond-SWA RULER = `2.47×` BOTH `GDN-H` & `GDN2-H`**) prove independent global memory value beyond SWA.
    - See full synthesis: `iteration/state_moe_gdn_round1/ROUND2_SYNTHESIS_REPORT.md`.
+
+---
+
+## Round 3 Milestone Summary (2026-12-15)
+Round 3 established `DS-StateMoE` as a universal dual-system memory mechanism across GDN, KDA, and GDN2, culminating in `1.3B × 10.0B` native `T=8192` validation where zero-softmax **`Pure DS-KDA 16S+2R`** (`55.1 MiB` cache) achieves `#1` overall LM/WT2/LAMBADA/MCQA and uniquely retains retrieval at `d=3072` (`9.4%` vs `0.0%`), while **`Hyb DS-KDA-H 16S+2R`** delivers `4.32×` 4K RULER (`9.7×` 4K NIAH) and `#1` FDA/SWDE/`d1536`. Full details in `iteration/state_moe_gdn_round1/ROUND3_SYNTHESIS_REPORT.md`.

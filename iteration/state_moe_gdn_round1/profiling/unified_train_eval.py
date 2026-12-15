@@ -70,6 +70,7 @@ def collect_source_sha256() -> dict[str, str]:
         repo_root / "fla" / "layers" / "gated_deltanet.py",
         repo_root / "fla" / "models" / "gated_deltanet" / "modeling_gated_deltanet.py",
         repo_root / "fla" / "layers" / "state_moe_unified.py",
+        repo_root / "fla" / "layers" / "ds_state_moe.py",
         Path(__file__).resolve(),
         *sorted((repo_root / "fla" / "ops" / "state_moe").glob("*.py")),
     ]
@@ -121,6 +122,15 @@ def _verify_resume_compatibility(ckpt_cfg: dict[str, Any], cur_cfg: dict[str, An
         "adaptive_k_mode",
         "expert_dt_bias_mode",
         "allow_neg_eigval",
+        "shared_allow_neg_eigval",
+        "routed_allow_neg_eigval",
+        "gdn_layer_allow_neg_eigval",
+        "shared_backend",
+        "routed_backend",
+        "out_gate_mode",
+        "shared_heads_map",
+        "routed_dt_scale",
+        "shared_dt_scale",
         "decoupled_write_gate",
         "ew_gate_granularity",
         "read_topk_map",
@@ -351,13 +361,23 @@ def main() -> None:
     parser.add_argument("--deterministic-tape", action="store_true")
     parser.add_argument("--layer-schedule", type=str, default="all")
     parser.add_argument("--read-topk-map", type=str, default=None)
-    parser.add_argument("--adaptive-k-mode", choices=("none", "nucleus", "sparsemax", "entmax15"), default="none")
+    parser.add_argument("--shared-heads-map", type=str, default=None)
+    parser.add_argument("--shared-backend", choices=("gdn", "kda", "gdn2"), default="gdn")
+    parser.add_argument("--routed-backend", choices=("gdn_ew", "kda_ew", "gdn2"), default="gdn_ew")
+    parser.add_argument("--out-gate-mode", choices=("gdn", "lowrank_sigmoid"), default="gdn")
+    parser.add_argument("--adaptive-k-mode", choices=("none", "nucleus", "sparsemax", "entmax15", "softmax_scaled"), default="none")
     parser.add_argument("--adaptive-k-min", type=int, default=2)
     parser.add_argument("--adaptive-k-tau", type=float, default=0.75)
     parser.add_argument("--adaptive-k-target", type=float, default=None)
     parser.add_argument("--adaptive-k-tau-step", type=float, default=0.01)
     parser.add_argument("--expert-dt-bias-mode", choices=("none", "zeros", "multiscale", "archival"), default="none")
     parser.add_argument("--allow-neg-eigval", action="store_true")
+    parser.add_argument("--shared-neg-eig", dest="shared_allow_neg_eigval", action="store_true", default=None)
+    parser.add_argument("--no-shared-neg-eig", dest="shared_allow_neg_eigval", action="store_false")
+    parser.add_argument("--routed-neg-eig", dest="routed_allow_neg_eigval", action="store_true", default=None)
+    parser.add_argument("--no-routed-neg-eig", dest="routed_allow_neg_eigval", action="store_false")
+    parser.add_argument("--gdn-layer-neg-eig", dest="gdn_layer_allow_neg_eigval", action="store_true", default=None)
+    parser.add_argument("--no-gdn-layer-neg-eig", dest="gdn_layer_allow_neg_eigval", action="store_false")
     parser.add_argument("--decoupled-write-gate", action="store_true")
     parser.add_argument("--ew-gate-granularity", choices=("channel", "head"), default="channel")
     parser.add_argument("--hybrid-swa", action="store_true")
@@ -465,6 +485,13 @@ def main() -> None:
         adaptive_k_tau_step=args.adaptive_k_tau_step,
         expert_dt_bias_mode=args.expert_dt_bias_mode,
         allow_neg_eigval=args.allow_neg_eigval,
+        shared_allow_neg_eigval=args.shared_allow_neg_eigval,
+        routed_allow_neg_eigval=args.routed_allow_neg_eigval,
+        gdn_layer_allow_neg_eigval=args.gdn_layer_allow_neg_eigval,
+        shared_backend=args.shared_backend,
+        routed_backend=args.routed_backend,
+        out_gate_mode=args.out_gate_mode,
+        shared_heads_map=args.shared_heads_map,
         decoupled_write_gate=args.decoupled_write_gate,
         ew_gate_granularity=args.ew_gate_granularity,
         hybrid_swa=args.hybrid_swa,
@@ -581,6 +608,13 @@ def main() -> None:
         "adaptive_k_tau_step": args.adaptive_k_tau_step,
         "expert_dt_bias_mode": args.expert_dt_bias_mode,
         "allow_neg_eigval": args.allow_neg_eigval,
+        "shared_allow_neg_eigval": args.shared_allow_neg_eigval,
+        "routed_allow_neg_eigval": args.routed_allow_neg_eigval,
+        "gdn_layer_allow_neg_eigval": args.gdn_layer_allow_neg_eigval,
+        "shared_backend": args.shared_backend,
+        "routed_backend": args.routed_backend,
+        "out_gate_mode": args.out_gate_mode,
+        "shared_heads_map": args.shared_heads_map,
         "decoupled_write_gate": args.decoupled_write_gate,
         "ew_gate_granularity": args.ew_gate_granularity,
         "hybrid_swa": args.hybrid_swa,

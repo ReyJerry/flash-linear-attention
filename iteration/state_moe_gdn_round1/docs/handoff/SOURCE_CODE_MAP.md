@@ -92,3 +92,12 @@
   - `fla/ops/state_moe/recurrent_decode_tc.py`: `e5182dea39f9fe11e1e0f59a68b515e9ef367c8e92277d0402a379dc32706405`
   - `iteration/state_moe_gdn_round1/profiling/unified_train_eval.py`: `55e899c79d7e76d2ebd2cd25ca970219a2c3da0181aec67dd90ac749826fa7f6`
   - `tests/ops/test_state_moe_r2_wave10.py`: `ad52bb8bc0ece7c78ac62cf00e12caf3e7a94c36ab51c3de31eae1393018dc1e`
+
+---
+
+## Round 3 New Core Files (2026-12-15)
+- `fla/layers/ds_state_moe.py`: Unified pluggable `DSStateMoELayer` (`gdn`, `kda`, `gdn2`), layer-wise `shared_heads_map` (`hr=0` support), strict single-mechanism interventions, zero-sync CUDA-Graph decode.
+- `fla/ops/state_moe/exact_gk_tc.py`: Channel-wise decay exact-GK Triton forward & VJP with **Pass #5B Adaptive-Window Sorted-Rank Anchoring** + `BV=128`.
+- `fla/ops/state_moe/write_only_gk.py`: Compact channel-decay/EW WY/UT transition kernels & fused decay/gate prep.
+- `fla/ops/state_moe/recurrent_decode_gk_tc.py`: Selected-only O(1) inplace Triton decode kernels for `kda_ew` and `gdn2`.
+- `iteration/state_moe_gdn_round1/eval/{audit_prefill_decode_and_memory.py, layerwise_head_ablation.py}` & `tests/ops/test_state_moe_r3_gk.py`.
